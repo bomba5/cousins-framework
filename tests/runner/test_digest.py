@@ -2,6 +2,8 @@
 import json
 import os
 import pathlib
+import re
+import sqlite3
 import tempfile
 import time
 import unittest
@@ -105,8 +107,9 @@ class TestDigestOwnRules(DigestCase):
                 fh.write(json.dumps({"topic": "t%d" % i, "content": "m" * 200}) + "\n")
         with mock.patch.object(prompt, "DIGEST_MAX_CHARS", 9000):
             d = self.digest()
-        self.assertIn("memories (overflow)", d["text"])
-        self.assertNotIn("active_state (overflow)", d["text"])
+        self.assertIn("more not shown (in memory/raw/", d["text"])
+        self.assertIn("keep-me " * 149 + "keep-me", d["text"])   # the handoff, whole
+        self.assertNotIn("budget hit", d["text"])
 
     def test_the_prompt_layers_are_not_in_the_digest(self):
         self.healthy()
@@ -129,6 +132,68 @@ class TestDigestOwnRules(DigestCase):
         boot.bump_generation(self.home); boot.bump_generation(self.home)
         self.assertEqual(prompt.state_digest(self.home, root=self.root, slug="wren")["generation"], 2)
 
+
+
+class TestEveryLayerGivesWayByWholeEntries(DigestCase):
+    """A digest over budget in every layer drops whole entries, never a
+    slice, and each shortened block says how many it left out and where
+    they are: the next session knows what it did not see."""
+
+    END = " <end>"
+
+    def overflow_everything(self):
+        self.healthy()
+        loops = "".join("- loop %02d %s%s\n" % (i, "l" * 120, self.END) for i in range(60))
+        (self.home / "STATUS.md").write_text("# Wren\n\n## Open loops\n\n" + loops)
+        (self.home / "data" / "handoff.md").write_text("\n\n".join(
+            "para %02d %s%s" % (i, "h" * 150, self.END) for i in range(20)))
+        (self.root / "data").mkdir(exist_ok=True)
+        con = sqlite3.connect(self.root / "data" / "trace-ledger.db")
+        con.execute("CREATE TABLE trace_ledger (id INTEGER PRIMARY KEY, ts INTEGER, cousin TEXT,"
+                    " tool TEXT, args_summary TEXT, result_summary TEXT)")
+        for i in reversed(range(30)):                     # oldest first: ids grow with time
+            con.execute("INSERT INTO trace_ledger (ts, cousin, tool, args_summary, result_summary)"
+                        " VALUES (?, 'wren', 'cousin-job', ?, ?)",
+                        (int(time.time()) - i, "call %02d %s" % (i, "a" * 150), "rc=0" + self.END))
+        con.commit(); con.close()
+        raw = self.home / "memory" / "raw"; raw.mkdir()
+        with open(raw / "2026-08-06.jsonl", "w") as fh:
+            for i in range(400):
+                fh.write(json.dumps({"topic": "t%d" % i, "content": "m" * 150 + self.END}) + "\n")
+        (self.home / "MEMORY.md").write_text("".join(
+            "- index %02d %s%s\n" % (i, "i" * 100, self.END) for i in range(40)))
+        shared = self.root / "shared"; shared.mkdir()
+        for i in range(60):
+            (shared / ("ref_%02d.md" % i)).write_text(
+                "---\ndescription: entry %02d %s%s\n---\nx\n" % (i, "s" * 80, self.END))
+
+    def test_no_layer_is_sliced_and_every_cut_says_where_the_rest_is(self):
+        self.overflow_everything()
+        with mock.patch.object(prompt, "DIGEST_MAX_CHARS", 12000):
+            text = self.digest()["text"]
+        self.assertNotIn("budget hit", text)
+        self.assertNotIn("(overflow)", text)
+        planted = re.compile(r"(loop \d\d|para \d\d|call \d\d|\[t\d+\]|index \d\d|entry \d\d)")
+        for line in text.splitlines():
+            if planted.search(line):
+                self.assertTrue(line.endswith(self.END.strip()) or line.endswith(")"), line)
+                self.assertIn(self.END.strip(), line)
+        more = [l for l in text.splitlines() if "more not shown" in l]
+        wheres = ("(in STATUS.md)", "(in data/handoff.md)", "(in data/activity/<date>.log",
+                  "(in memory/raw/", "(in MEMORY.md)", "(`cousin-shared list`")
+        for where in wheres:
+            self.assertTrue(any(where in l for l in more), where)
+        for line in more:
+            self.assertRegex(line, r"^- \.\.\. \d+ more not shown \(")
+        self.assertLessEqual(len(text), 12000 + prompt.DIGEST_HEADER_ALLOWANCE)
+
+    def test_a_layer_keeps_its_newest_entries(self):
+        self.overflow_everything()
+        with mock.patch.object(prompt, "DIGEST_MAX_CHARS", 12000):
+            text = self.digest()["text"]
+        self.assertIn("call 00 ", text)                  # the newest call
+        self.assertIn("loop 00 ", text)                  # the first loop
+        self.assertIn("para 00 ", text)                  # the handoff's head
 
 
 class TestCalibrationGivesWayByWholeEntries(DigestCase):

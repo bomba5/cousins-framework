@@ -85,6 +85,92 @@ def _truncate(text, max_chars, label):
     return text[:max_chars - len(marker)] + marker
 
 
+# A layer that gives way by whole entries closes each block it shortened
+# with this line: how many entries it left out and where they are, so the
+# next session knows what it did not see and how to read it.
+MORE = "- ... %d more not shown%s"
+
+
+def _block(heading, kept, more, where):
+    lines = ([heading, ""] if heading else []) + list(kept)
+    if more:
+        lines.append(MORE % (more, where))
+    return "\n".join(lines)
+
+
+def _block_size(heading, kept_chars, kept_n, more, where):
+    """len(_block(...)) without building it: the packer asks once per
+    entry, and a layer can hold thousands."""
+    chars = (len(heading) if heading else 0) + kept_chars
+    count = (2 if heading else 0) + kept_n
+    if more:
+        chars += len(MORE % (more, where))
+        count += 1
+    return chars + max(count - 1, 0)
+
+
+def pack_blocks(blocks, max_chars=None):
+    """A layer as blocks of whole entries, within max_chars (None: all of
+    it). A block is (heading, entries, where[, cap[, reserve]]): each
+    keeps its first entries while they fit, never an entry cut in the
+    middle, and a block that left some out closes with the MORE line
+    naming how many and `where` they are. Room is held for every later
+    block's heading and that line, so a long first block never silences
+    the next; a later block with a `reserve` also has room held for its
+    first entry when that entry is no longer than the reserve. `cap`
+    bounds one block on its own. "" when nothing fits. Put the entries a
+    session needs most first."""
+    blocks = [tuple(b) + (None,) * (5 - len(b)) for b in blocks]
+    total = float("inf") if max_chars is None else max_chars
+    floor = []
+    for heading, entries, where, _cap, reserve in blocks:
+        bare = 2 + _block_size(heading, 0, 0, len(entries), where)
+        if reserve and entries and len(entries[0]) <= reserve:
+            bare = 2 + _block_size(heading, len(entries[0]), 1, len(entries) - 1, where)
+        floor.append(bare)
+    parts, used = [], 0
+    for n, (heading, entries, where, cap, _reserve) in enumerate(blocks):
+        room = total - used - (2 if parts else 0) - sum(floor[n + 1:])
+        if cap is not None:
+            room = min(room, cap)
+        kept_chars = 0
+        kept = []
+        for i, entry in enumerate(entries):
+            if _block_size(heading, kept_chars + len(entry), len(kept) + 1,
+                           len(entries) - i - 1, where) > room:
+                break
+            kept.append(entry)
+            kept_chars += len(entry)
+        block = _block(heading, kept, len(entries) - len(kept), where)
+        if not block or len(block) > room:
+            continue        # nothing to say, or not even the heading and its MORE line
+        used += (2 if parts else 0) + len(block)
+        parts.append(block)
+    return "\n\n".join(parts)
+
+
+def _entries(text):
+    """Markdown as its leading lines and its list entries: a line starting
+    "- " or "* " opens an entry, and the lines under it up to the next one
+    belong to it, so the entries joined back with the lead give the text."""
+    lead, entries = [], []
+    for line in text.splitlines():
+        if line.startswith(("- ", "* ")):
+            entries.append(line)
+        elif entries:
+            entries[-1] += "\n" + line
+        else:
+            lead.append(line)
+    return "\n".join(lead).strip(), entries
+
+
+def _paragraphs(text):
+    """Text as its paragraphs, each whole, the blank line between them kept."""
+    paras = [p.strip("\n") for p in re.split(r"\n\s*\n", text.strip())]
+    paras = [p for p in paras if p.strip()]
+    return [p + "\n" for p in paras[:-1]] + paras[-1:]
+
+
 def read_generation(home):
     try:
         return int((Path(home) / "data" / "generation.txt")
@@ -286,25 +372,41 @@ def _open_loops_section(status):
     return status_sections.open_loops_section(status)
 
 
-def _active_state(home, *, open_loops=_open_loops_section):
-    parts = []
+ACTIVE_STATE_DEGRADED = "(no active state - degraded boot)"
+HANDOFF_RESERVE = 800
+
+
+def active_state_blocks(home, *, open_loops=_open_loops_section):
+    """The active-state layer as pack_blocks blocks: the stale warning,
+    STATUS.md's open loops one loop per entry (or the whole STATUS.md by
+    paragraph when it has no live section), then the handoff by
+    paragraph. Each names its file, so a loop or paragraph left out is
+    one read away."""
+    blocks = []
     stale = _staleness_header(home)
     if stale:
-        parts.append(stale.rstrip())
+        blocks.append(("", [stale.rstrip()], ""))
     status = _read(Path(home) / "STATUS.md")
     if status:
         section = open_loops(status)
         if section and section.strip() != "## Open loops":
-            parts.append("### STATUS.md (open loops)")
-            parts.append(section.strip())
+            lead, loops = _entries(section.strip())
+            heading = "### STATUS.md (open loops)" + ("\n\n" + lead if lead else "")
+            blocks.append((heading, loops, " (in STATUS.md)"))
         else:
-            parts.append("### STATUS.md")
-            parts.append(status[:1500])
+            blocks.append(("### STATUS.md", _paragraphs(status), " (in STATUS.md)", 1500))
     handoff = _read(Path(home) / "data" / "handoff.md")
     if handoff:
-        parts.append("### handoff.md (most recent snapshot)")
-        parts.append(handoff[:1500])
-    return "\n\n".join(parts) if parts else "(no active state - degraded boot)"
+        # the reserve keeps the handoff's first paragraph (its position)
+        # beside a long list of open loops
+        blocks.append(("### handoff.md (most recent snapshot)", _paragraphs(handoff),
+                       " (in data/handoff.md)", 1500, HANDOFF_RESERVE))
+    return blocks
+
+
+def _active_state(home, *, open_loops=_open_loops_section, max_chars=None):
+    text = pack_blocks(active_state_blocks(home, open_loops=open_loops), max_chars)
+    return text or ACTIVE_STATE_DEGRADED
 
 
 def _distilled_body(path):
@@ -354,23 +456,25 @@ def _order_view(body, cited=""):
     return "\n".join(head + entries)
 
 
-def _memories(home, max_chars):
-    """The durable floor (memory/distilled, regenerated from raw by
-    its consumer, the state digest), recent raw-memory
-    entries (the decide bridge is their producer) and the memory index
-    head. Empty is the legitimate
-    starting condition of a new cousin. Each view is ordered (_order_view)
-    so the budget cut falls on old conclusions."""
-    parts = []
+def memory_blocks(home):
+    """The memories layer as pack_blocks blocks: the durable floor
+    (memory/distilled, regenerated from raw by its consumer, the state
+    digest) one entry per line, recent raw-memory entries newest first
+    (the decide bridge is their producer), the review gate's held count
+    and the memory index head. Empty is the legitimate starting condition
+    of a new cousin. Each view is ordered (_order_view) so the cut falls
+    on old conclusions, and each block names where the rest are."""
+    blocks = []
     loops = status_sections.open_loops_body(_read(Path(home) / "STATUS.md") or "")
     for fname in memory.DISTILLED_FILES:
         if fname == "operator-calibration.md":
             continue  # the calibration layer carries it
         body = _distilled_body(Path(home) / "memory" / "distilled" / fname)
         if body:
-            body = _order_view(body, loops)
-            parts.append("## %s" % fname)
-            parts.append(body)
+            lead, entries = _entries(_order_view(body, loops))
+            heading = "## %s" % fname + ("\n\n" + lead if lead else "")
+            blocks.append((heading, entries,
+                           " (in memory/distilled/%s; the memory tool's search finds them)" % fname))
     raw_dir = Path(home) / "memory" / "raw"
     if raw_dir.is_dir():
         # the same exclusions as the distilled views: a retired or held
@@ -404,19 +508,22 @@ def _memories(home, max_chars):
                              % (entry.get("topic", "?"),
                                 entry.get("content", "")[:200]))
         if lines:
-            parts.append("### recent raw memory (newest last)")
-            parts.append("\n".join(lines[-60:]))
+            blocks.append(("### recent raw memory (newest first)", lines[::-1],
+                           " (in memory/raw/; the memory tool's recall lists them)"))
         if held:
-            parts.append("%d memory entr%s held by the review gate, out of this"
-                         " packet until the operator keeps or drops %s"
-                         " (`cousin-memory review`)." % (held, "y is" if held == 1 else "ies are",
-                                                         "it" if held == 1 else "them"))
+            blocks.append(("", ["%d memory entr%s held by the review gate, out of this"
+                                " packet until the operator keeps or drops %s"
+                                " (`cousin-memory review`)."
+                                % (held, "y is" if held == 1 else "ies are",
+                                   "it" if held == 1 else "them")], ""))
     index = _read(Path(home) / "MEMORY.md").strip()
     if index:
-        parts.append("### memory index (head)")
-        parts.append(index[:1000])
-    out = "\n\n".join(parts)
-    return _truncate(out, max_chars, "memories")
+        blocks.append(("### memory index (head)", index.splitlines(), " (in MEMORY.md)", 1000))
+    return blocks
+
+
+def _memories(home, max_chars):
+    return pack_blocks(memory_blocks(home), max_chars)
 
 
 _FRONTMATTER = re.compile(r"\A---\n(.*?)\n---\n?", re.DOTALL)

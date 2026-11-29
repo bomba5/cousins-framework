@@ -751,7 +751,7 @@ The state digest, the session's first message, has a ceiling of about
 6. Active state: the open loops from `STATUS.md` and the latest
    `data/handoff.md`.
 7. Tool trace summary.
-8. Retrieved memories: the other five distilled files, recent raw entries (up to the last 60 lines
+8. Retrieved memories: the other five distilled files, recent raw entries (newest first,
    from the newest 14 raw files, without the framework's own log:
    `episode:`, `job:` and `framework:` topics) and the head of
    `MEMORY.md`. Each distilled file's lines come in the order the budget
@@ -759,6 +759,15 @@ The state digest, the session's first message, has a ceiling of about
    names, then operator, framework and tool lines (L0-L2), then the rest
    newest first. Nothing is dropped; the cut falls on old conclusions.
 9. Shared reference: a one-line index of the rest of the shared tier.
+
+Every layer gives way the way the calibration does: whole entries (a
+loop, a paragraph of the handoff, a tool call, a memory line) are left
+out from the end, and the block closes with "N more not shown" and
+where they are (`STATUS.md`, `data/handoff.md`, the activity log, the
+distilled file, `memory/raw/`, `MEMORY.md`, `cousin-shared list`). No
+layer is cut in the middle of an entry, so the next session knows what
+it didn't see and where to read it. The handoff always keeps its first
+paragraph beside a long list of open loops.
 
 When the digest is too big, the memories are cut first. A
 layer that's missing (no identity, no active

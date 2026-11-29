@@ -94,9 +94,21 @@ def recent_calls(cousin, *, n=30, since_hours=24, root=None):
 def summary_for_boot(cousin, *, n=30, since_hours=24, root=None):
     """The boot layer's view: newest first, one line per call, or the
     idle marker the degraded rules already know is legitimate."""
+    return "\n".join(_boot_lines(cousin, n=n, since_hours=since_hours, root=root))
+
+
+def boot_blocks(cousin, *, n=30, since_hours=24, root=None):
+    """summary_for_boot as boot.pack_blocks blocks, so the digest drops
+    the oldest whole calls and says where every call is: the cousin's
+    activity log has each one, the ledger only the cousin-* commands."""
+    return [("", _boot_lines(cousin, n=n, since_hours=since_hours, root=root),
+             " (in data/activity/<date>.log, one line per tool call)")]
+
+
+def _boot_lines(cousin, *, n, since_hours, root):
     rows = recent_calls(cousin, n=n, since_hours=since_hours, root=root)
     if not rows:
-        return "(no substantive tool traces in last %dh)" % since_hours
+        return ["(no substantive tool traces in last %dh)" % since_hours]
     lines = []
     for row in rows:
         stamp = datetime.fromtimestamp(row["ts"]).strftime("%H:%M")
@@ -106,7 +118,7 @@ def summary_for_boot(cousin, *, n=30, since_hours=24, root=None):
         if row["result_summary"]:
             line += " -> " + row["result_summary"]
         lines.append(line)
-    return "\n".join(lines)
+    return lines
 
 
 def traced_cli(tool):

@@ -3,6 +3,20 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.12.0 - 2026-11-28
+
+### Changed
+
+- **The state digest never cuts an entry in the middle.** Every layer
+  (active state, tool trace, memories, shared index) now gives way the
+  way the calibration did: whole entries are left out from the end and
+  the block closes with `- ... N more not shown (<where>)`, naming the
+  file or command that has the rest. Before, those layers were sliced
+  mid-text with `(truncated, <layer>, budget hit)`, so a fresh session
+  lost the tail of its memories without knowing what or where. The
+  handoff keeps its first paragraph beside a long list of open loops,
+  and recent raw memory is listed newest first.
+
 ## 4.11.1 - 2026-11-23
 
 ### Fixed

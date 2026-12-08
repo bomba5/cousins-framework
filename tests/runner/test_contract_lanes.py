@@ -40,7 +40,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 # purpose: update the hash in the same commit, knowing every SDK and
 # opencode cousin's prompt cache resets when the edit is in text both lanes
 # render; a lane-only paragraph, like SHELL_TOOL, moves only its lane's.
-SDK_CONTRACT_SHA256 = "9e70bdd3d48a44649688559e7fd8ed772bf8434f2d12eb849a5224ab8fa26867"
+SDK_CONTRACT_SHA256 = "64260781986dca2110837f0d3ddb4e8d4acdac47ad3e45cf24ab069b63b9e223"
 
 
 def as_opencode(sdk_text):

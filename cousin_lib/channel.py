@@ -12,7 +12,12 @@ The cousin answers a channel with the tool that opened it, never with
 cousin's own (an MCP server it runs, a script of its home): the home comes
 from --home or COUSIN_HOME, and nothing crosses to another cousin.
 
-    cousin-channel post <name> <text>     (text "-" reads it from stdin)
+    cousin-channel post <name> -          (the line on stdin: the way for a tool)
+    cousin-channel post <name> -- <text>  (the line as an argument)
+
+Pass the line on stdin. As an argument it shows in the process list, and a
+line that starts with "-" is read as an option unless "--" comes before it
+("-hi" is taken for -h, --help).
 """
 import argparse
 import os
@@ -46,7 +51,8 @@ def main(argv=None):
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("post", help="post a line on a channel into the cousin's running turn")
     p.add_argument("name", help="the channel: the tool's own name, e.g. novel")
-    p.add_argument("text", help='the line; "-" reads it from stdin')
+    p.add_argument("text", help='the line; "-" reads it from stdin (the way for a tool: a line can start with "-",'
+                                ' and stdin keeps it out of the process list); else put "--" before it')
     p.add_argument("--home", help="the cousin's home (default: COUSIN_HOME)")
     args = parser.parse_args(argv)
     home = args.home or os.environ.get("COUSIN_HOME")

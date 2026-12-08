@@ -176,6 +176,16 @@ class TestAdmit(HermeticCase):
         self.assertTrue(all(e["over"] and "refused" not in e for e in allowed))
         self.assertIsNone(cost_cap.read_notice(self.home))     # nothing refused: no notice
 
+    def test_a_tools_channel_runs_over_the_cap_as_a_person_does(self):
+        # a player talking through a tool (cousin-channel): the tool already said "queued", and a refused line
+        # would leave them waiting with no answer
+        _set_cap(self.home, 2)
+        _spend(self.home, 4.1)
+        row = self._claimed("channel:novel", sender="novel")
+        out = self._admit(row)
+        self.assertIsNotNone(out)
+        self.assertEqual(self.stream.kinds("cap")[-1]["allowed"], "person")
+
     def test_the_note_goes_ahead_of_an_existing_context(self):
         _set_cap(self.home, 1)
         _spend(self.home, 1.5)

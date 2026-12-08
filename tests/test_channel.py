@@ -1,6 +1,7 @@
 """cousin-channel: a tool's live line into the cousin's own inbox (cousin_lib/channel.py)."""
 import io
 import os
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stderr, redirect_stdout
@@ -54,6 +55,19 @@ class ChannelTest(unittest.TestCase):
                 self.assertEqual(rc, 2)
                 self.assertTrue(err.startswith("cousin-channel: "))
         self.assertEqual(Inbox(self.home).pending(), 0)
+
+    def test_a_line_that_starts_with_a_dash_posts_from_stdin_or_after_two_dashes(self):
+        # the review: "-hello there" as a bare argument was read as -h and posted nothing
+        real_stdin = sys.stdin
+        sys.stdin = io.StringIO("-hello there")
+        try:
+            rc, out, _ = self.run_cli("post", "novel", "-")
+        finally:
+            sys.stdin = real_stdin
+        self.assertEqual((rc, out.strip()), (0, delivery.QUEUED))
+        rc, out, _ = self.run_cli("post", "novel", "--", "-x marks it")
+        self.assertEqual((rc, out.strip()), (0, delivery.QUEUED))
+        self.assertEqual([r["body"] for r in Inbox(self.home).open_rows("chat")], ["-hello there", "-x marks it"])
 
     def test_the_channel_kind_is_a_thread_kind(self):
         self.assertIn("channel", delivery.THREAD_KINDS)

@@ -134,11 +134,14 @@ def read_notice(home):
 
 
 def _person(row):
+    """A person waits on this row: operator or person chat, or a tool's
+    channel (cousin-channel: someone talking with the cousin through a
+    tool it runs, whose tool has already said the line was queued)."""
     try:
         kind, _ = parse_thread(row["thread_id"])
     except DeliveryError:
         return False
-    return kind in SURFACE_KINDS
+    return kind in SURFACE_KINDS + ("channel",)
 
 
 def admit(home, row, *, inbox, stream, root, now=None):

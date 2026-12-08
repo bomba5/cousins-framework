@@ -587,15 +587,18 @@ peer's own install checks.
 cousin-chat send kestrel "the greenhouse report is ready" --from Wren
 ```
 
-`cousin-channel post <name> <text>` is for a tool the cousin runs (an MCP
+`cousin-channel post <name> -` is for a tool the cousin runs (an MCP
 server, a script of its home) that talks with someone on the cousin's behalf.
 Each line becomes a `channel:<name>` chat row in the cousin's own inbox, and
 the runner [folds](glossary.md#fold) it into the turn already running, as it folds an operator's
 message; the cousin answers it with that tool, never with `reply`. The home is
-`--home` or `COUSIN_HOME`; `-` as the text reads it from stdin.
+`--home` or `COUSIN_HOME`. A tool passes the line on stdin (`-` as the text):
+as an argument it shows in the process list, and a line that starts with `-`
+is read as an option unless `--` comes before it.
 
 ```
-cousin-channel post novel "the player wrote: \"go on\" (14:31 UTC)"
+printf '%s' "$line" | cousin-channel post novel -
+cousin-channel post novel -- "-the player wrote: go on"
 ```
 
 `cousin-chat-import` imports a cousin's chat history from the previous

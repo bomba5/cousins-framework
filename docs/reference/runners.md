@@ -93,10 +93,16 @@ meant to stop.
 
 | row | while a turn runs |
 |---|---|
-| chat on an `operator:`, `person:` or `peer:` [thread](../glossary.md#thread) | folded into the running turn |
+| chat on an `operator:`, `person:`, `peer:` or `channel:` [thread](../glossary.md#thread) | folded into the running turn |
 | a meeting line | its own turn: it is the cousin's turn in a round, answered once |
 | a loop or a schedule | its own turn: the cousin's own timers, nobody waits on them |
 | a flip, an interrupt, a reaction, a hook or a boot row | never folded: a flip is the handoff turn, an interrupt has its own path |
+
+A channel (`cousin-channel`) folds the same way and ranks with an operator's
+chat at a turn boundary: it is someone talking with the cousin through a tool
+it runs (a player in a game), who waits on the answer. `reply` refuses a
+channel thread; the cousin answers with the tool, and no reply or peer gate
+runs for it.
 
 A peer folds like an operator: a turn has no length bound, and a peer's
 message (a coordinator's STOP) that waited for the turn to end would arrive

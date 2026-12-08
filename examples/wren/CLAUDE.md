@@ -34,6 +34,7 @@ fallback when a tool is missing.
 | CLI | purpose | quick example |
 |---|---|---|
 | `cousin-chat` | message another cousin (the `send` tool first) | `cousin-chat list` · `cousin-chat send <slug> "text"` |
+| `cousin-channel` | for a tool you run that talks with someone for you: post its line into your running turn (you answer with the tool) | `cousin-channel post <name> "text"` |
 | `cousin-reply` | post a reply to your own chat surface (the `reply` tool first) | `cousin-reply --user <name> <<'EOF' ...` |
 | `cousin-memory` | durable memory: search, decisions, activity (the `memory` tool first) | `cousin-memory search "topic"` · `cousin-memory decide "t" "d" "why"` |
 | `cousin-job` | track sub-agents and background commands (subagents and backgrounded Bash calls are tracked for you by hooks); for a tracked shell command prefer the `job` tool's `run`, this CLI is the fallback | `cousin-job start subagent "<title>"` · `cousin-job done <id>` · `cousin-job start shell "<title>" -- <cmd>` |

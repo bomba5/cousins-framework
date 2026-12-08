@@ -98,8 +98,11 @@ SURFACE_KINDS = ("operator", "person")
 # - system rows (flip, interrupt, reaction, hook, boot, propose): a flip
 #   is a turn of its own (the handoff), an interrupt has its own path
 #   (`_take_interrupts`), the rest are bookkeeping for the boundary.
+# A channel (cousin_lib/channel.py) folds too: a tool's live line, someone
+# talking with the cousin through it (a player in a game), who waits on the
+# answer as an operator does.
 # Only `source == "chat"` folds, so a reaction on an operator thread waits.
-FOLDED_KINDS = SURFACE_KINDS + ("peer",)
+FOLDED_KINDS = SURFACE_KINDS + ("peer", "channel")
 
 # The interrupt a process without the runner object asks for
 # (the console's interrupt route, and any process that enqueues one; not
@@ -124,7 +127,7 @@ def folds_into_turn(source, thread_id):
 
 def priority(source, thread_id):
     kind, _ = parse_thread(thread_id)
-    if source == "chat" and kind in SURFACE_KINDS:
+    if source == "chat" and kind in SURFACE_KINDS + ("channel",):
         return 1
     return SOURCE_PRIORITY.get(source, 3)
 

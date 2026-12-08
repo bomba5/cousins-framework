@@ -1002,7 +1002,8 @@ class SdkRunner:
         envelope the prompt starts with (an attachment placeholder block
         after the first). The body comes back verbatim, not stripped. ""
         for a row on a thread that is not operator or person chat (recall
-        is only for those) and for a prompt no row
+        is only for those: a peer's or a tool channel's line is left out on
+        purpose, its words are not the cousin's own people's) and for a prompt no row
         matches. Runs on the loop thread, the only writer of `_sent`."""
         match = self._row_for_prompt(prompt)
         if match is None:
@@ -2005,8 +2006,8 @@ class SdkRunner:
             await gen.aclose()
 
     async def _fold(self, sdk, open_rows):
-        """Operator, person and peer chat that arrived during the live
-        turn is handed to the turn's writer, each through
+        """Operator, person, peer and channel chat that arrived during the
+        live turn is handed to the turn's writer, each through
         `_send_later`, never awaited here; a row that cannot be rendered is
         failed and the rest of the claim folds on; anything else goes back
         to the queue (`base.FOLDED_KINDS` says why)."""

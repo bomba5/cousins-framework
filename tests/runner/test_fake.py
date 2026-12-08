@@ -317,6 +317,24 @@ class TestFakeRunner(HermeticCase):
         self.assertTrue(_wait(lambda: r.state() == "idle"))
         self.assertFalse(r.turn.active)
 
+    def test_a_channel_line_folds_into_the_running_turn(self):
+        # a player's line through a tool (cousin-channel) reaches the turn that runs, not the one after it
+        r = FakeRunner(self.home, turn_seconds=1.0)
+        self.addCleanup(lambda: r.stop(timeout=5))
+        seen = {}
+        real_append = r.stream.append
+        def spy_append(kind, payload):
+            if kind == "result":
+                seen.setdefault("threads", r.turn.threads)
+            return real_append(kind, payload)
+        r.stream.append = spy_append
+        r.start()
+        r.enqueue(Item("operator:priya", "chat", "first", sender="Priya"))
+        self.assertTrue(_wait(lambda: r.state() == "running"))
+        r.enqueue(Item("channel:novel", "chat", "the player wrote: go on", sender="novel"))
+        self.assertTrue(_wait(lambda: "threads" in seen, timeout=6))
+        self.assertEqual(set(seen["threads"]), {"operator:priya", "channel:novel"})
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -69,6 +69,7 @@ Each command has one class, so you know which ones to learn first:
 | `cousin-voice` | optional | generate speech ([media](media.md)) |
 | `cousin-callback` | cousin | a cousin's library of moments worth calling back to |
 | `cousin-chat` | cousin | message another cousin, list who can be reached |
+| `cousin-channel` | cousin | a tool's live line into the cousin's running [turn](glossary.md#turn) (a game, a companion's page) |
 | `cousin-lint` | cousin | check text for plain language: em dashes, long sentences, banned and glossary words ([plain language](plain-language.md)) |
 | `cousin-job` | cousin | register and track background jobs; the console's Jobs page shows them |
 | `cousin-artifact` | cousin | record build outputs as rows (path, checksum, job, commit) and check them later |
@@ -584,6 +585,20 @@ peer's own install checks.
 
 ```
 cousin-chat send kestrel "the greenhouse report is ready" --from Wren
+```
+
+`cousin-channel post <name> -` is for a tool the cousin runs (an MCP
+server, a script of its home) that talks with someone on the cousin's behalf.
+Each line becomes a `channel:<name>` chat row in the cousin's own inbox, and
+the runner [folds](glossary.md#fold) it into the turn already running, as it folds an operator's
+message; the cousin answers it with that tool, never with `reply`. The home is
+`--home` or `COUSIN_HOME`. A tool passes the line on stdin (`-` as the text):
+as an argument it shows in the process list, and a line that starts with `-`
+is read as an option unless `--` comes before it.
+
+```
+printf '%s' "$line" | cousin-channel post novel -
+cousin-channel post novel -- "-the player wrote: go on"
 ```
 
 `cousin-chat-import` imports a cousin's chat history from the previous

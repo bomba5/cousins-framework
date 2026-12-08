@@ -3,6 +3,22 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.13.0 - 2026-12-08
+
+### Added
+
+- **A tool's live channel into the running turn (`cousin-channel`).** A
+  tool a cousin runs that talks with someone on its behalf (a game, a
+  companion's page) posts each line with `cousin-channel post <name>
+  <text>`: a `channel:<name>` chat row in the cousin's own inbox, folded
+  into the turn already running and ranked with an operator's chat at a
+  turn boundary. Before, such a tool could only leave a trigger file for
+  the loop daemon, picked up on its 30 s tick and run as a turn of its
+  own after the one in progress, so a quick answer from the player
+  reached the cousin up to a minute late. `reply` refuses a channel
+  thread (the cousin answers with the tool), and no reply or peer gate
+  runs for it. The contract's thread list names `channel:<name>`.
+
 ## 4.12.0 - 2026-11-28
 
 ### Changed

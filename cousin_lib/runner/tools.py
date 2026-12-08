@@ -651,6 +651,8 @@ def _pick_thread(ctx, thread):
         if kind == "peer":
             raise ValueError("%s is a peer thread, not the chat surface; answer a"
                              " peer with send (to=%s)" % (thread, key))
+        if kind == "channel":
+            raise ValueError(_CHANNEL % thread)
         if kind not in ("operator", "person"):
             raise ValueError("%s is not a chat-surface thread; name operator:<name>"
                              " or person:<name>" % thread)
@@ -662,6 +664,8 @@ def _pick_thread(ctx, thread):
     if not live:
         raise ValueError("no turn is live; name the thread (thread=operator:<name>"
                          " or person:<name>)")
+    if len(live) == 1 and _kind(live[0]) == "channel":
+        raise ValueError(_CHANNEL % live[0])
     if len(live) > 1:
         answerable = [t for t in live if _kind(t) in SURFACE_KINDS + ("peer",)]
         if len(answerable) == 1 and _kind(answerable[0]) in SURFACE_KINDS:
@@ -669,6 +673,10 @@ def _pick_thread(ctx, thread):
         raise ValueError(_two_live(live))
     return live[0]
 
+
+# A tool's channel (cousin_lib/channel.py) is answered through that tool.
+_CHANNEL = ("%s is a tool's channel, not the chat surface; answer it with the tool that"
+            " opened it (its line says how)")
 
 # Threads no one in the chat started: a bare reply there goes to the operator.
 UNANSWERED_KINDS = ("system", "loop", "schedule")
@@ -702,6 +710,8 @@ def _two_live(live):
             ways.append("reply to %s with thread=%s" % (t, t))
         elif kind == "peer":
             ways.append("answer %s with send (to=%s)" % (t, key))
+        elif kind == "channel":
+            ways.append("answer %s with the tool that opened it" % t)
         else:
             ways.append("%s is not a chat thread" % t)
     return "%d live threads, reply never guesses: %s" % (len(live), "; ".join(ways))
@@ -995,7 +1005,7 @@ RUNNER_TOOLS = [
      "description": "Answer on the chat surface. Routes by the live thread of this turn; on a turn"
                     " no one in the chat started (a job notice, a schedule), to your operator; with"
                     " two live threads, name one. Operator and person threads only; a peer is"
-                    " answered with send. The only tool that writes the chat surface.",
+                    " answered with send, a tool's channel with that tool. The only tool that writes the chat surface.",
      "inputSchema": {"type": "object", "properties": {
          "text": {"type": "string"},
          "thread": {"type": "string",

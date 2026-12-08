@@ -284,6 +284,7 @@ COMMANDS = {
     "cousin-gate": ([], "--root"),                  # an explicit tree, by design
     "cousin-reply": (["--message", "hi"], _HOME),
     "cousin-chat": (["list"], SHARED_MESSAGE),
+    "cousin-channel": (["post", "novel", "hi"], _HOME),
     "cousin-chat-import": (["--old-home", "{tmp}/old", "wren"],
                            SHARED_MESSAGE),
     "cousin-spawn": (["--sync-template", "wren"], SHARED_MESSAGE),

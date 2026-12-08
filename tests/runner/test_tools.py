@@ -298,6 +298,24 @@ class TestReply(HermeticCase):
         text, err = tools.call(_ctx(self, turn), "reply", {"text": "hi"})
         self.assertTrue(err); self.assertIn("send", text)
 
+    def test_a_channel_is_answered_with_its_tool_never_with_reply(self):
+        # a tool's live line (cousin-channel): a player in a game waits on the tool's answer, not the chat surface
+        turn = Turn(); turn.begin({"id": 1, "thread_id": "channel:novel", "sender": "novel"})
+        ctx = _ctx(self, turn)
+        text, err = tools.call(ctx, "reply", {"text": "hi"})
+        self.assertTrue(err); self.assertIn("the tool that opened it", text)
+        text, err = tools.call(ctx, "reply", {"text": "hi", "thread": "channel:novel"})
+        self.assertTrue(err); self.assertIn("the tool that opened it", text)
+        self.assertEqual(self._rows(ctx.home), [])
+
+    def test_a_channel_folded_into_an_operators_turn_leaves_the_bare_reply_to_the_operator(self):
+        turn = Turn(); turn.begin({"id": 1, "thread_id": "operator:priya", "sender": "Priya"})
+        turn.add({"id": 2, "thread_id": "channel:novel", "sender": "novel"})
+        ctx = _ctx(self, turn)
+        text, err = tools.call(ctx, "reply", {"text": "hi"})
+        self.assertFalse(err, text)
+        self.assertEqual(len(self._rows(ctx.home)), 1)
+
     def test_reply_crosses_the_outbound_filter(self):
         turn = Turn(); turn.begin({"id": 1, "thread_id": "operator:priya", "sender": "Priya"})
         ctx = _ctx(self, turn)

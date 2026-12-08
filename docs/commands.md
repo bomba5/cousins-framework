@@ -69,6 +69,7 @@ Each command has one class, so you know which ones to learn first:
 | `cousin-voice` | optional | generate speech ([media](media.md)) |
 | `cousin-callback` | cousin | a cousin's library of moments worth calling back to |
 | `cousin-chat` | cousin | message another cousin, list who can be reached |
+| `cousin-channel` | cousin | a tool's live line into the cousin's running [turn](glossary.md#turn) (a game, a companion's page) |
 | `cousin-lint` | cousin | check text for plain language: em dashes, long sentences, banned and glossary words ([plain language](plain-language.md)) |
 | `cousin-job` | cousin | register and track background jobs; the console's Jobs page shows them |
 | `cousin-artifact` | cousin | record build outputs as rows (path, checksum, job, commit) and check them later |
@@ -584,6 +585,17 @@ peer's own install checks.
 
 ```
 cousin-chat send kestrel "the greenhouse report is ready" --from Wren
+```
+
+`cousin-channel post <name> <text>` is for a tool the cousin runs (an MCP
+server, a script of its home) that talks with someone on the cousin's behalf.
+Each line becomes a `channel:<name>` chat row in the cousin's own inbox, and
+the runner [folds](glossary.md#fold) it into the turn already running, as it folds an operator's
+message; the cousin answers it with that tool, never with `reply`. The home is
+`--home` or `COUSIN_HOME`; `-` as the text reads it from stdin.
+
+```
+cousin-channel post novel "the player wrote: \"go on\" (14:31 UTC)"
 ```
 
 `cousin-chat-import` imports a cousin's chat history from the previous

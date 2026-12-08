@@ -30,7 +30,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-THREAD_KINDS = ("operator", "person", "peer", "meeting", "loop",
+THREAD_KINDS = ("operator", "person", "peer", "channel", "meeting", "loop",
                 "schedule", "system")
 _BARE_KINDS = ("schedule", "system")
 SOURCES = ("chat", "reaction", "hook", "loop", "schedule", "meeting",

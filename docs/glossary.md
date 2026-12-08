@@ -168,8 +168,9 @@ alike, restarts what crashes and stops them in order. See
 
 everything between a cousin and one other party, in both
 directions: `operator:<name>`, `person:<name>`, `peer:<slug>`,
-`meeting:<id>`, `loop:<name>`, `schedule` or `system`. A reply goes back on the
-thread it answers. See [chat.md](chat.md).
+`channel:<name>` (a tool's live line, `cousin-channel`), `meeting:<id>`,
+`loop:<name>`, `schedule` or `system`. A reply goes back on the
+thread it answers; a channel is answered with its tool. See [chat.md](chat.md).
 
 ### tracker
 

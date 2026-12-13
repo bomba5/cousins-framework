@@ -295,6 +295,79 @@ daemon logs why, naming the cousin. You can also edit loops in the
 console's loops tab (under System), which writes the same `[[loops]]`
 tables back.
 
+### Monitor loops
+
+A loop can watch something cheaply and wake the cousin only when it
+changes. Give it a `monitor`: a script in the cousin home.
+
+```toml
+[[loops]]
+name = "watch-feed"
+interval_seconds = 900
+monitor = "bin/check-feed.sh"
+monitor_timeout = 30           # seconds, default 60
+prompt = "The feed changed. Read the new items and tell ana what matters."
+```
+
+When the loop is due, the daemon runs the script first, in the cousin
+home. Then it compares the output with the output of the last run that
+woke the cousin:
+
+- The same output: nothing is sent, and the model does not run. The
+  loops tab shows `no change` and the time.
+- A new output, or the first run: the prompt goes as usual. After it
+  comes a block that starts `MONITOR CHANGE DETECTED`. The block holds a
+  diff against the previous output, and the current output.
+- The script fails: it exits non-zero, runs past its timeout, or the file
+  is missing or not executable. Nothing is sent, and the loops tab shows
+  the error. The saved output stays as it was. The loop is tried again
+  after `min(interval_seconds, 300)` seconds, or 300 for a daily or cron
+  loop. So one bad run does not cost a daily loop its day.
+
+The comparison is on the exact bytes. A script that prints a clock or a
+random order changes every time, so print only what matters, sorted.
+
+The rules for `monitor`:
+
+- It MUST be a path relative to the cousin home. It MUST stay in the
+  home: a `..` or a symlink that leads out is refused.
+- It runs with no arguments and no shell. So `"bin/check.sh --all"` is
+  refused: it is a file, never a command line.
+- It is refused on a cousin whose `policy.toml` denies it Bash (see
+  below).
+- A loop that breaks a rule is skipped, like any other bad loop. The
+  daemon logs why and names the cousin. The console's edit form refuses
+  it with the reason.
+- The file MUST be executable (`chmod +x`), but each run checks that.
+  A missing or non-executable file is a failed run, not a config error.
+  You see it in the loops tab, and a save keeps the loop.
+
+Who can set a monitor: anyone who can write the cousin's `cousin.toml`.
+That is the operator, in the console or by hand, and also the cousin
+itself, since its home is writable to it. The script runs as the
+daemon's user, usually the cousin's own, so it gives no more than the
+cousin's Bash does. But it runs outside the session, where no
+PreToolUse hook sees it. So a cousin whose `policy.toml` denies Bash
+(in `deny_tools` or `ask`, or by a `deny_bash_patterns` match on the
+path) gets no monitor. The daemon reads `policy.toml` at every tick, so
+a cousin that can rewrite it can lift that at once. If it has to hold,
+make `policy.toml` and `cousin.toml` read-only to the cousin's user. The
+script gets a small environment (`PATH`, `HOME`, the locale and a few
+more), never the daemon's tokens.
+
+The script runs in the background, so a slow one never holds up the
+other cousins. The daemon handles the result on the first tick after the
+script ends. So the prompt can come up to one tick (30 s) after the due
+time.
+
+A fire by hand (the fire button, `cousin-loops fire`, a trigger file)
+sends the prompt and does not run the script. The heartbeat does not
+change. The daemon decides before anything reaches the cousin, so every
+[runner](glossary.md#runner) kind gets monitor loops the same way. A
+[worker](glossary.md#worker) cousin's job also runs only on a change,
+with the block added to its `{prompt}`. The details are in
+[reference/loops.md](reference/loops.md#monitor-loops).
+
 ### The loops daemon
 
 One process fires everything: loops, heartbeats, one-shot schedules,
@@ -350,7 +423,8 @@ back, as long as that's still the same day. An interval loop fires once, not onc
 is skipped.
 
 The daemon's files, all under `data/` in the framework root:
-`loops-state.json` (last tick, last fires), `loop-requests.db` and
+`loops-state.json` (last tick, last fires, each monitor loop's last
+output), `loop-requests.db` and
 `loops-fires.jsonl` (one line per fire, which the console uses to show
 drift). Loop details are in [reference/loops.md](reference/loops.md).
 

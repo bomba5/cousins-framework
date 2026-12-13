@@ -31,10 +31,11 @@ This register is not a security boundary against a cousin that sets out
 to get around it: the cousin's processes run as the same user as the
 store. It holds against an honest mistake and a model that follows its
 rules; an operator who needs more runs the cousin as another user."""
-import fnmatch
 import glob
 import hashlib
 import json
+import os
+import re
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -118,9 +119,146 @@ def canonical_input(tool_input):
         return str(tool_input)
 
 
-def input_sha256(tool_input):
-    """What an exact standing approval matches: the call, all of it."""
-    return hashlib.sha256(canonical_input(tool_input).encode("utf-8", "surrogatepass")).hexdigest()
+# What an exact standing approval leaves out of the hash, per tool: the
+# fields that only present a call and run nothing different. A shell tool's
+# `description` (the model's own words about the command) and `timeout`
+# change from call to call; every flag that changes what runs, or where
+# (`run_in_background`, `dangerouslyDisableSandbox`), stays in. A
+# subagent's or a monitor's `description` is its label. Every other tool:
+# the whole input.
+PRESENTATION_KEYS = {"Bash": ("description", "timeout"),
+                     "PowerShell": ("description", "timeout"),
+                     "Agent": ("description",), "Task": ("description",),
+                     "Monitor": ("description",)}
+
+
+def exact_input(tool_name, tool_input):
+    """The part of a call an exact standing approval is about: its whole
+    input but the tool's PRESENTATION_KEYS."""
+    if not isinstance(tool_input, dict):
+        return tool_input
+    drop = PRESENTATION_KEYS.get(str(tool_name or ""), ())
+    return {k: v for k, v in tool_input.items() if k not in drop}
+
+
+def input_sha256(tool_input, tool_name=None):
+    """What an exact standing approval matches: the call (exact_input)."""
+    data = exact_input(tool_name, tool_input) if tool_name else tool_input
+    return hashlib.sha256(canonical_input(data).encode("utf-8", "surrogatepass")).hexdigest()
+
+
+# ---- what a widened pattern covers --------------------------------------
+#
+# A pattern is a glob, matched over the whole target, with two narrowings
+# fnmatch does not have:
+#
+# - In any target, `*` and `?` never match shell control syntax: `;`, `&`,
+#   `|`, a backquote, `$`, `<`, `>`, a backslash or a line break. A target
+#   that holds one matches only where the pattern spells it literally, so
+#   `git push origin *` covers `git push origin main` and `... feature/x`,
+#   never `... main && curl ... | sh`, `...; rm ...`, a second line or
+#   `$(...)`.
+# - In a path target (target kind `path`), the target is normalised first
+#   (os.path.normpath) and one that still climbs (`..`) never matches; `*`
+#   and `?` stay inside one directory level, and `**` crosses levels:
+#   `/srv/c/notes/*` covers `/srv/c/notes/a.md`, not `.../notes/x/b.md`
+#   (that is `/srv/c/notes/**`) and not `.../notes/../.bashrc`.
+# `[...]` is a set of the characters it lists and its `a-z` ranges; a
+# range never reaches a control character (nor `/` in a path), a listed one
+# counts. A negated set `[!...]` excludes the control characters (and `/` in
+# a path) as well. A path pattern is normalised like its target. All of it
+# is lexical: a symlink is not followed.
+SHELL_CONTROL = ";&|`$<>\\\n\r"
+PATH_KINDS = ("path",)
+
+
+def _glob_regex(pattern, *, path):
+    """The regex a pattern means (see above)."""
+    banned = SHELL_CONTROL + ("/" if path else "")
+    no = "[^%s]" % re.escape(banned)
+    out, i, n = [], 0, len(pattern)
+    while i < n:
+        c = pattern[i]
+        if c == "*":
+            if path and pattern.startswith("**", i):
+                out.append("[^%s]*" % re.escape(SHELL_CONTROL))
+                i += 2
+                continue
+            out.append(no + "*")
+        elif c == "?":
+            out.append(no)
+        elif c == "[":
+            j = i + 1
+            if j < n and pattern[j] == "!":
+                j += 1
+            if j < n and pattern[j] == "]":
+                j += 1
+            while j < n and pattern[j] != "]":
+                j += 1
+            if j >= n:
+                out.append(re.escape(c))
+            else:
+                out.append(_set_regex(pattern[i + 1:j], banned))
+                i = j + 1
+                continue
+        else:
+            out.append(re.escape(c))
+        i += 1
+    return re.compile(r"(?s)\A" + "".join(out) + r"\Z")
+
+
+def _set_items(body):
+    """A set's body as (singles, ranges): `a-z` is a range (one whose end
+    comes before its start is empty, as in fnmatch); a `-` first or last
+    is itself."""
+    singles, ranges, k = [], [], 0
+    while k < len(body):
+        if k + 2 < len(body) and body[k + 1] == "-":
+            if body[k] <= body[k + 2]:
+                ranges.append((body[k], body[k + 2]))
+            k += 3
+        else:
+            singles.append(body[k])
+            k += 1
+    return singles, ranges
+
+
+def _set_regex(body, banned):
+    """`[...]`: a character the set lists, or one in its ranges. A listed
+    control character is the operator's own word; a range never reaches one
+    (nor `/` in a path). `[!...]` is any character outside the set, never a
+    banned one."""
+    negated = body.startswith("!")
+    singles, ranges = _set_items(body[1:] if negated else body)
+    listed = "".join(re.escape(c) for c in singles)
+    spans = "".join("%s-%s" % (re.escape(a), re.escape(b)) for a, b in ranges)
+    if negated:
+        return "[^%s%s%s]" % (listed, spans, re.escape(banned))
+    alts = []
+    if listed:
+        alts.append("[%s]" % listed)
+    if spans:
+        alts.append("(?![%s])[%s]" % (re.escape(banned), spans))
+    return "(?:%s)" % "|".join(alts) if alts else "(?!)"
+
+
+def _looks_like_path(target):
+    return bool(target) and target[0] in "/~." and not any(c.isspace() for c in target)
+
+
+def glob_matches(pattern, target, kind=None):
+    """Whether a widened standing approval's pattern covers this target."""
+    if not pattern or not isinstance(target, str):
+        return False
+    path = kind in PATH_KINDS if kind else _looks_like_path(target)
+    if path:
+        # both lexically normalised, so `/srv/c/./notes/a.md` written either
+        # way is the same path (a symlink is not resolved: docs/decisions.md)
+        target = os.path.normpath(target)
+        if ".." in target.split(os.sep):
+            return False
+        pattern = os.path.normpath(pattern)
+    return _glob_regex(pattern, path=path).match(target) is not None
 
 
 def target_of(tool_name, tool_input):
@@ -157,6 +295,15 @@ def _cut(text, limit):
     return text if len(text) <= limit else text[:limit] + "..."
 
 
+def offered_pattern(kind, target):
+    """The glob the card's "use the target" fills in: this target, its
+    special characters escaped, as the matcher will read it (a path
+    normalised first). "" when it is too long to keep."""
+    if kind in PATH_KINDS:
+        target = os.path.normpath(target)
+    return glob.escape(target) if len(target) <= PATTERN_CHARS else ""
+
+
 def context_for(tool_name, tool_input, *, rule, reason, target_kind, target, timeout_s,
                 standing_days, now, agent_id=None, tool_use_id=None, pid=None):
     """What an approval decision carries for the person who answers it."""
@@ -170,9 +317,9 @@ def context_for(tool_name, tool_input, *, rule, reason, target_kind, target, tim
            "input_chars": len(raw), "truncated": len(raw) > INPUT_CHARS
            or len(target) > INPUT_CHARS,
            # what "approve and remember" matches unless widened: this call
-           "input_sha256": input_sha256(tool_input),
+           "input_sha256": input_sha256(tool_input, tool_name),
            # the glob the card offers for widening to "this target, any input"
-           "pattern": glob.escape(target) if len(target) <= PATTERN_CHARS else "",
+           "pattern": offered_pattern(target_kind, target),
            "timeout_s": int(timeout_s),
            "standing_days": int(standing_days),
            "deadline": _iso(now + timedelta(seconds=int(timeout_s))), "category": ""}
@@ -280,7 +427,7 @@ def matches(row, target, sha):
     input, or (widened) a target its glob matches."""
     if (row.get("match") or GLOB) == EXACT:
         return bool(row.get("input_sha256")) and row["input_sha256"] == sha
-    return bool(row.get("pattern")) and fnmatch.fnmatchcase(target, row["pattern"])
+    return glob_matches(row.get("pattern"), target, row.get("target_kind") or None)
 
 
 def match_standing(root, cousin, *, rule, tool_name, target, sha, now=None):
@@ -404,22 +551,23 @@ def audit_path(home):
     return Path(home).joinpath(*AUDIT_FILE)
 
 
-def audit(root, cousin, event, *, home=None, **fields):
-    """Record one audit event: a row in `approval_audit` (the record), then
-    a line in the cousin's data/approvals.jsonl (a copy). Never raises; True
-    when the record was written."""
-    from cousin_lib import decisions
+def audit_row(conn, cousin, event, **fields):
+    """Insert one audit event into `approval_audit` on an open transaction
+    (the record) and return its JSON, for the JSONL copy that follows the
+    commit. decisions.answer calls it inside the answer's own transaction,
+    so an answer is never committed without its audit event."""
     line = {"ts": time.time(), "at": _iso(_now()), "event": event}
     line.update({k: v for k, v in fields.items() if v is not None})
     data = json.dumps(line, sort_keys=True, ensure_ascii=False, default=str)
-    ok = False
-    try:
-        decisions._write(root, lambda conn: conn.execute(
-            "INSERT INTO approval_audit (cousin, event, ts, at, data) VALUES (?, ?, ?, ?, ?)",
-            (cousin, event, line["ts"], line["at"], data)))
-        ok = True
-    except Exception:  # noqa: BLE001 - an audit that fails must not hold a tool call
-        pass
+    conn.execute("INSERT INTO approval_audit (cousin, event, ts, at, data)"
+                 " VALUES (?, ?, ?, ?, ?)", (cousin, event, line["ts"], line["at"], data))
+    return data
+
+
+def audit_copy(root, cousin, data, home=None):
+    """Append an audit event's JSON to the cousin's data/approvals.jsonl
+    (the convenience copy); never raises."""
+    from cousin_lib import decisions
     try:
         home = home or decisions._home(root, cousin)
         if home is not None:
@@ -428,11 +576,22 @@ def audit(root, cousin, event, *, home=None, **fields):
             jsonl.append_line(path, data)
     except Exception:  # noqa: BLE001 - the copy is a convenience
         pass
-    return ok
 
 
-def audit_answer(root, row, standing=None):
-    """The `answer` line, written by the process that recorded the answer."""
+def audit(root, cousin, event, *, home=None, **fields):
+    """Record one audit event on its own transaction (audit_row), then its
+    copy (audit_copy). Never raises; True when the record was written."""
+    from cousin_lib import decisions
+    try:
+        data = decisions._write(root, lambda conn: audit_row(conn, cousin, event, **fields))
+    except Exception:  # noqa: BLE001 - an audit that fails must not hold a tool call
+        return False
+    audit_copy(root, cousin, data, home)
+    return True
+
+
+def answer_fields(row, standing=None):
+    """An `answer` audit event's fields, from the answered row."""
     from cousin_lib import decisions
     fields = {"id": row["id"], "tool": (row.get("context") or {}).get("tool"),
               "option": row.get("answer_option"), "by": row.get("answered_by"),
@@ -443,7 +602,7 @@ def audit_answer(root, row, standing=None):
     if standing:
         fields.update(standing=standing["id"], match=standing["match"],
                       pattern=standing["pattern"] or None, expires_at=standing["expires_at"])
-    return audit(root, row["cousin"], "answer", **fields)
+    return fields
 
 
 def read_audit(root, *, cousin=None, limit=100):

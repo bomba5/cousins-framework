@@ -35,11 +35,14 @@ not run, no chat is folded into the turn, and an SDK message does not move
 `waiting_permission` back to `running` while one is (sdk.py)."""
 import asyncio
 import os
+import threading
 from pathlib import Path
 
 from cousin_lib import approvals, decisions
 
 POLL_S = 1.0
+# where an approving answer must have come from (routes_decisions.py)
+APPROVED_VIA = "the console"
 # How much longer than ask_timeout_s the CLI gives the hook (build_hooks).
 HOOK_SLACK_S = 60
 # How long a settled outcome is kept for a recorder that has not read it yet.
@@ -125,7 +128,7 @@ class Approver:
     async def _decide(self, payload, *, rule, reason, timeout_s, standing_days):
         tool_name, tool_input = payload.get("tool_name"), payload.get("tool_input")
         kind, target = approvals.target_of(tool_name, tool_input)
-        sha = approvals.input_sha256(tool_input)
+        sha = approvals.input_sha256(tool_input, tool_name)
         standing = await asyncio.to_thread(approvals.match_standing, self.root, self.slug,
                                            rule=rule, tool_name=tool_name, target=target,
                                            sha=sha)
@@ -138,11 +141,10 @@ class Approver:
             self.stream.append("approval", {"phase": "standing", "tool": tool_name,
                                             "rule": rule, "standing": standing["id"]})
             return "allow", ""
-        row = await asyncio.to_thread(
-            approvals.request, self.root, self.slug, self.home, tool_name=tool_name,
-            tool_input=tool_input, rule=rule, reason=reason, timeout_s=timeout_s,
-            standing_days=standing_days, agent_id=payload.get("agent_id"),
-            tool_use_id=payload.get("tool_use_id"), pid=os.getpid())
+        row = await self._open_request(
+            tool_name=tool_name, tool_input=tool_input, rule=rule, reason=reason,
+            timeout_s=timeout_s, standing_days=standing_days,
+            agent_id=payload.get("agent_id"), tool_use_id=payload.get("tool_use_id"))
         ident = row["id"]
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout_s
@@ -199,6 +201,38 @@ class Approver:
                 self._to("running", "approval #%d settled" % ident,
                          only_from="waiting_permission")
 
+    async def _open_request(self, **kw):
+        """approvals.request on a worker thread. A cancel that lands while
+        the thread works (the row may be committed before the await resumes)
+        still closes the request: whichever of the thread and the cancel
+        comes second closes it, so it is never left open for the operator."""
+        lock = threading.Lock()
+        state = {"row": None, "cancelled": False, "closed": False}
+
+        def close(row):
+            approvals.close(self.root, row, event="cancelled", why="the turn was interrupted",
+                            home=self.home)
+
+        def make():
+            row = approvals.request(self.root, self.slug, self.home, pid=os.getpid(), **kw)
+            with lock:
+                state["row"] = row
+                late = state["cancelled"] and not state["closed"]
+                state["closed"] = state["closed"] or late
+            if late:
+                close(row)
+            return row
+        try:
+            return await asyncio.get_running_loop().run_in_executor(None, make)
+        except asyncio.CancelledError:
+            with lock:
+                state["cancelled"] = True
+                row = state["row"] if not state["closed"] else None
+                state["closed"] = state["closed"] or row is not None
+            if row is not None:
+                threading.Thread(target=close, args=(row,), daemon=True).start()
+            raise
+
     def _poll(self, ident):
         """(answered row or None, cancel reason or None), on a worker
         thread. A row closed by someone else (the console's sweep) reads as
@@ -220,6 +254,13 @@ class Approver:
         self.stream.append("approval", {"phase": "answered", "id": row["id"],
                                         "option": option, "by": row.get("answered_by")})
         if option in ("once", "remember"):
+            # defence in depth: the console is the one place that answers
+            # an approval, under a logged-in user (decisions.answer); a row
+            # that reads answered from anywhere else runs nothing
+            if row.get("answered_via") != APPROVED_VIA:
+                return denied("%s: approval #%d reads answered %r, but not in the console,"
+                              " so the call is denied" % (reason, row["id"],
+                                                          row.get("answered_via")))
             return "allow", ""
         said = " (%s)" % note if note else ""
         return denied("%s: the operator (%s) denied approval #%d%s"

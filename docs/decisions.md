@@ -174,16 +174,42 @@ cousin is its home directory's name, never the slug in its `cousin.toml`
 (the cousin can edit that file). What it matches is one of two things:
 
 - **exactly the approved call** (the default): the SHA-256 of the call's
-  whole input as canonical JSON. A `Write` to the same path with other
-  content, or the same command with another flag the target does not show,
-  asks again;
+  whole input as canonical JSON, less the fields that only present it. For
+  `Bash` and `PowerShell` those are the model's `description` and the
+  `timeout`; every flag that changes what runs or where stays in, so the
+  same command with `run_in_background` or `dangerouslyDisableSandbox`
+  asks again. For `Agent`, `Task` and `Monitor` only the `description`
+  label is left out. Every other tool is hashed whole: a `Write` to the
+  same path with other content asks again;
 - **a pattern you write in**: a glob over the call's target, whatever the
-  rest of its input (`*` is any run of characters, `?` one character,
-  `[...]` one of a set). **use the target** fills the box with this call's
+  rest of its input. **use the target** fills the box with this call's
   target, its special characters escaped, for you to widen; the box keeps
-  line breaks, so a multi-line command can be remembered. Widening is your
-  choice: `git push origin *` lets any push to `origin` run, and a pattern on
-  a `Write`'s path lets any content be written there.
+  line breaks. Widening is your choice, and a pattern covers exactly this:
+  - `*` is any run of characters and `?` one character, except shell
+    control syntax: `;`, `&`, `|`, a backquote, `$`, `<`, `>`, a backslash
+    or a line break. A target holding one matches only where your pattern
+    spells it out. So `git push origin *` covers `git push origin main` and
+    `git push origin feature/x`, but not `git push origin main && curl ...
+    | sh`, `git push origin main; rm ...`, a second line, or `git push
+    origin $(...)`;
+  - in a path (a `Write`'s or an `Edit`'s `file_path`, say), the target is
+    normalised first and one that still climbs with `..` never matches;
+    `*` and `?` stay inside one directory and `**` crosses directories. So
+    `/srv/c/notes/*` covers `/srv/c/notes/a.md`, but not
+    `/srv/c/notes/deep/b.md` (that takes `/srv/c/notes/**`) and not
+    `/srv/c/notes/../.bashrc`;
+  - `[...]` is one of the characters listed or in a range (`[0-9]`,
+    `[a-z]`); a range never reaches a control character (nor `/` in a
+    path), but one you list yourself counts. `[!...]` is any other
+    character, never a control character (nor `/` in a path);
+  - `*` still covers any argument, flags included: `git push origin *`
+    covers `git push origin main --receive-pack=...` too. Write out the
+    flags you mean, or keep the default (exactly this call);
+  - the normalising is lexical (`.` and `..` are worked out on the text,
+    and **use the target** offers the path that way too); a symlink is not
+    followed, so a link inside an approved directory can point outside it.
+
+  A pattern on a `Write`'s path still lets any content be written there.
 
 It also keeps who added it, the reason, when it was made and when it
 expires: `standing_approval_days` after (30 by default). A matching call

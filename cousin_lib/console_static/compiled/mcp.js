@@ -720,7 +720,9 @@ function PolicyPanel({ cousin }) {
       deny_tools: data.deny_tools || [],
       deny_bash_patterns: data.deny_bash_patterns || [],
       ask: data.ask || [],
-      outbound_filter: data.outbound_filter !== false
+      outbound_filter: data.outbound_filter !== false,
+      ask_timeout_s: data.ask_timeout_s,
+      standing_approval_days: data.standing_approval_days
     });
     setLoosen(null);
     setProblems([]);
@@ -738,7 +740,27 @@ function PolicyPanel({ cousin }) {
     deny_tools: data.deny_tools,
     deny_bash_patterns: data.deny_bash_patterns,
     ask: data.ask,
-    outbound_filter: data.outbound_filter
+    outbound_filter: data.outbound_filter,
+    ask_timeout_s: data.ask_timeout_s,
+    standing_approval_days: data.standing_approval_days
+  };
+  const bounds = data.bounds || {};
+  const numberField = (key, label, hint) => {
+    const b = bounds[key] || {};
+    return /* @__PURE__ */ React.createElement("label", { style: { ...mcpMono, display: "flex", gap: 6, alignItems: "center" } }, label, /* @__PURE__ */ React.createElement(
+      "input",
+      {
+        className: "txt",
+        type: "number",
+        "data-policy-number": key,
+        style: { width: 80 },
+        disabled: busy,
+        min: b.min,
+        max: b.max,
+        value: draft[key] === void 0 || draft[key] === null ? "" : draft[key],
+        onChange: (e) => set({ [key]: e.target.value === "" ? null : Number(e.target.value) })
+      }
+    ), /* @__PURE__ */ React.createElement("span", { style: mcpHint }, hint, b.min !== void 0 ? ` (${b.min}-${b.max}, default ${b.default})` : ""));
   };
   const removal = policyRemovals(data.error ? {} : before, draft);
   const dirty = JSON.stringify(before) !== JSON.stringify(draft) || !data.exists;
@@ -815,10 +837,10 @@ function PolicyPanel({ cousin }) {
       items: draft.ask,
       disabled: busy,
       check: noHandoff,
-      hint: "no approval surface yet: enforced as a deny",
+      hint: data.lane === "sdk" ? "each call waits for your answer on the Decisions page" : "a deny on this lane: approvals need the sdk runner",
       onChange: (v) => set({ ask: v })
     }
-  ), /* @__PURE__ */ React.createElement("label", { style: { ...mcpMono, display: "flex", gap: 6, alignItems: "center" } }, /* @__PURE__ */ React.createElement(
+  ), numberField("ask_timeout_s", "ask_timeout_s", "seconds an ask waits before it is denied"), numberField("standing_approval_days", "standing_approval_days", 'days an "approve and remember" holds'), /* @__PURE__ */ React.createElement("label", { style: { ...mcpMono, display: "flex", gap: 6, alignItems: "center" } }, /* @__PURE__ */ React.createElement(
     "input",
     {
       type: "checkbox",

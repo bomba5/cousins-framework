@@ -296,19 +296,23 @@ def _tmux_hooks(home, python):
 
 
 def _policy_deny(home):
-    """policy.toml's deny_tools, as the CLI's permissions.deny entries.
+    """policy.toml's deny_tools and ask, as the CLI's permissions.deny
+    entries: the pane has no approval surface, so an `ask` tool is denied
+    there, as on the opencode lane (approvals need the sdk runner).
     deny_bash_patterns are regular expressions, which the CLI's rules
     cannot say; the pane's PreToolUse hook is not ours to add."""
     from cousin_lib.runner.policy import Policy
-    return list(Policy.load(home).deny_tools)
+    policy = Policy.load(home)
+    return list(dict.fromkeys(list(policy.deny_tools) + list(policy.ask)))
 
 
 def _policy_gap_warnings(home):
     """One line per policy.toml rule the tmux pane cannot enforce:
     under --dangerously-skip-permissions the CLI never consults
     can_use_tool, so only deny_tools, rendered into permissions.deny,
-    still holds; deny_bash_patterns and ask need that live veto and are
-    silently absent on this kind otherwise. Declared here so the
+    still holds; deny_bash_patterns need that live veto and are silently
+    absent on this kind otherwise, and ask (rendered into permissions.deny
+    with deny_tools) is a deny, never a question. Declared here so the
     operator sees it at the moment the gap starts to matter, not buried
     in docs/reference/runners.md alone."""
     from cousin_lib.runner.policy import Policy
@@ -319,9 +323,10 @@ def _policy_gap_warnings(home):
                         " pane: only deny_tools does (docs/reference/runners.md, Known gaps"
                         " on tmux)" % len(policy.deny_bash_patterns))
     if policy.ask:
-        warnings.append("policy.toml's %d ask rule(s) do not reach the tmux pane: it runs"
-                        " with --dangerously-skip-permissions, so only deny_tools does"
-                        " (docs/reference/runners.md, Known gaps on tmux)" % len(policy.ask))
+        warnings.append("policy.toml's %d ask rule(s) do not reach the tmux pane as a"
+                        " question: it has no approval surface, so each is denied there"
+                        " (permissions.deny, with deny_tools; docs/reference/runners.md,"
+                        " Known gaps on tmux)" % len(policy.ask))
     return warnings
 
 

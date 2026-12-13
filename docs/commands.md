@@ -738,7 +738,8 @@ cousin-tracker show 1 --history
 `answer` and `redeliver`. `answer ID --option KEY` and/or `--answer TEXT` is
 the operator's act and refuses to run inside a cousin's environment
 (`COUSIN_HOME` set); `redeliver` retries the memories and turns an answer
-still owes.
+still owes. An [approval](decisions.md#approvals) is refused here: it is
+answered only in the console, by a logged-in user.
 
 ```
 cousin-decision list --status all

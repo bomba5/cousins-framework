@@ -82,6 +82,7 @@ built from it.
 | `data/usage.db` | raw event | `usage` | one cost row per [turn](../glossary.md#turn) |
 | `data/turn-tools.jsonl` | transactional | `runner/tool_ledger` | the live turn's tool calls, reset each turn |
 | `data/tool-faults.jsonl`, `data/tool-faults.jsonl.1` | raw event | `runner/tool_faults` | one row per failed or odd tool call, with its agent and model; rolls at 16 MiB |
+| `data/approvals.jsonl` | raw event | `approvals` | a copy of each approval audit event (request, answer, timeout, cancelled, standing_used, standing_revoked); the record is `decisions.db`'s `approval_audit`, since the cousin can write this file ([approvals](../decisions.md#the-audit-log)) |
 | `data/activity/*.log` | raw event | `activity.record` | one line per tool call |
 | `data/artifacts-private.json` | transactional | `artifacts` | the private rows' paths, for their owner only |
 | `data/telegram-bridge.json`, `data/telegram-pending.json` | transactional | `telegram`, `telegram_admin` | offsets and cursors, and senders waiting for approval; chat.db owns the messages |
@@ -111,7 +112,7 @@ built from it.
 | `data/jobs.db`, `data/job-logs/` | transactional + raw event | `jobs` | the job record; a failed job also lands as an L2 entry in its owner's raw memory (since 3.46.0, a done one does not) |
 | `data/artifacts.db` | transactional | `artifacts` | path, sha256, size, job, commit |
 | `data/tracker.db` | transactional + raw event (`history`) | `tracker` | the backlog; a delete keeps a `deleted` row, with who and when, in its history |
-| `data/decisions.db` | transactional + raw event (`history`) | `decisions` | the operator's open and answered decisions; an answer is kept before its memory and turn, which are each claimed under a lease and retried until done |
+| `data/decisions.db` | transactional + raw event (`history`) | `decisions`, `approvals` | the operator's open and answered decisions; an answer is kept before its memory and turn, which are each claimed under a lease and retried until done. An approval (kind `approval`) owes neither. Table `standing_approvals`: what "approve and remember" left, per cousin (its home directory's name), until it expires or is revoked. Table `approval_audit`: the approvals audit, one row per event |
 | `data/meetings.db` | transactional | `meetings` | meetings and their transcripts |
 | `skills/<repo>/` (git), `data/skills/approvals.jsonl`, `data/skills/private/approvals.jsonl` | transactional + raw event | `skills` (the console's approve and remove only) | the approved skills; a repository loads only while its `main` is at the commit its last approval record names, so the records win over git ([skills](skills.md)) |
 | `data/skills/trigger-tests/<slug>/<name>.json`, `data/skills/private/trigger-tests/<slug>/<name>.json` | transactional | `skills`, the console's trigger test | a draft's last trigger test; it counts only for the diff it was run on, and approval needs one |

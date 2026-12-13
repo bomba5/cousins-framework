@@ -19,7 +19,8 @@ class TestDecisions(ConsoleCase):
         server = self.serve()
         seen = []
         server.listeners.append(lambda k, d: seen.append((k, d)))
-        self.assertEqual(self.get("/api/decisions"), (200, {"decisions": [], "open": 0}))
+        self.assertEqual(self.get("/api/decisions"),
+                         (200, {"decisions": [], "open": 0, "approvals_answerable": False}))
         self.assertFalse(decisions.db_path(self.root).exists())
         decisions.ask("wren", "Which cache?", options=["a: keep", "b: drop"],
                       recommendation="a", root=self.root)
@@ -100,6 +101,92 @@ class TestDecisions(ConsoleCase):
             rows = {r["slug"]: r for r in routes_fleet.fleet_rows(server)}
         self.assertEqual(len(calls), 1)
         self.assertEqual(rows["sam"]["decisions_open"], 1)
+
+
+class TestApprovalRoutes(ConsoleCase):
+    """An approval is answered like any decision, with `pattern` for
+    remember; the standing approvals and the audit log are listed, and
+    one is revoked, from the console (docs/decisions.md, "Approvals")."""
+
+    def _request(self, home, command="git push origin main"):
+        from cousin_lib import approvals
+        return approvals.request(self.root, "wren", home, tool_name="Bash",
+                                 tool_input={"command": command}, rule="Bash",
+                                 reason="policy.toml: ask lists Bash", timeout_s=900,
+                                 standing_days=7)
+
+    def test_with_no_console_users_an_approval_cannot_be_answered(self):
+        """No users: nobody is authenticated, and anything that reaches the
+        port (a cousin's curl included) could post the answer."""
+        home = self.cousin("wren", extra=RUNNER)
+        self.serve()
+        row = self._request(home)
+        _, body = self.get("/api/decisions")
+        self.assertFalse(body["approvals_answerable"])
+        status, body = self.post("/api/decisions/%d/answer" % row["id"],
+                                 {"option": "remember", "pattern": "*"})
+        self.assertEqual(status, 400, body)
+        self.assertIn("logged-in user", body["error"])
+        self.assertEqual(decisions.show(row["id"], root=self.root)["status"], "open")
+        # a cousin's own question still takes an answer here, as before
+        decisions.ask("wren", "Which?", root=self.root)
+        self.assertEqual(self.post("/api/decisions/%d/answer" % (row["id"] + 1),
+                                   {"answer": "this"})[0], 200)
+
+    def _login(self):
+        from cousin_lib.console import auth
+        auth.Users(self.root / "config" / "console-users.json").set_password("ana", "pw-ana")
+
+    def test_answer_remember_list_and_revoke(self):
+        from cousin_lib import approvals
+        self._login()
+        home = self.cousin("wren", operator="Priya", extra=RUNNER)
+        server = self.serve()
+        self.assertEqual(self.post("/api/auth/login", {"user": "ana", "password": "pw-ana"})[0], 200)
+        seen = []
+        server.listeners.append(lambda k, d: seen.append((k, d)))
+        self.assertEqual(self.get("/api/approvals"), (200, {"standing": [], "audit": []}))
+        row = self._request(home)
+        _, body = self.get("/api/decisions")
+        self.assertTrue(body["approvals_answerable"])
+        [listed] = body["decisions"]
+        self.assertEqual((listed["kind"], listed["context"]["target"]),
+                         ("approval", "git push origin main"))
+        # an approval takes one of its options, never a free answer alone
+        self.assertEqual(self.post("/api/decisions/%d/answer" % row["id"],
+                                   {"answer": "fine"})[0], 400)
+        status, body = self.post("/api/decisions/%d/answer" % row["id"],
+                                 {"option": "remember", "answer": "release day",
+                                  "pattern": "git push origin *"})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["decision"]["delivery"], "runner")
+        self.assertEqual(Inbox(home).open_rows("decision"), [])      # no turn owed
+        status, body = self.get("/api/approvals")
+        self.assertEqual(status, 200)
+        [standing] = body["standing"]
+        self.assertEqual((standing["match"], standing["pattern"], standing["added_by"],
+                          standing["reason"], standing["status"]),
+                         ("glob", "git push origin *", "ana", "release day", "active"))
+        self.assertEqual([e["event"] for e in body["audit"]], ["answer", "request"])
+        self.assertEqual(body["audit"][0]["cousin"], "wren")
+        self.assertEqual(self.post("/api/approvals/standing/99/revoke", {})[0], 404)
+        self.assertEqual(self.post("/api/approvals/standing/x/revoke", {})[0], 404)
+        status, body = self.post("/api/approvals/standing/%d/revoke" % standing["id"], {})
+        self.assertEqual(status, 200, body)
+        self.assertEqual((body["standing"]["status"], body["standing"]["revoked_by"]),
+                         ("revoked", "ana"))
+        self.assertIsNone(approvals.match_standing(
+            self.root, "wren", rule="Bash", tool_name="Bash", target="git push origin main",
+            sha=approvals.input_sha256({"command": "git push origin main"})))
+        _, body = self.get("/api/approvals?limit=1")
+        self.assertEqual([e["event"] for e in body["audit"]], ["standing_revoked"])
+        self.assertEqual(self.get("/api/approvals?limit=x")[0], 400)
+        self.assertIn(("decisions-refresh", {"op": "revoke", "standing": standing["id"]}), seen)
+
+    def test_a_cousin_name_that_is_a_path_reads_nothing(self):
+        self.cousin("wren", extra=RUNNER)
+        self.serve()
+        self.assertEqual(self.get("/api/approvals?cousin=../..")[1]["audit"], [])
 
 
 if __name__ == "__main__":

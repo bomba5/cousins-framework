@@ -38,6 +38,21 @@ class Markup(unittest.TestCase):
         self.assertIn("o.key === d.recommendation", self.text)
         self.assertIn("(recommended)", self.text)
 
+    def test_an_approval_has_its_own_card_and_the_standing_list_revokes(self):
+        self.assertIn('d.kind === "approval"', self.text)
+        self.assertIn("<ApprovalCard", self.text)
+        self.assertIn('apiGet("/api/approvals?limit=50")', self.text)
+        self.assertIn('`/api/approvals/standing/${s.id}/revoke`', self.text)
+        self.assertIn("data-approval-pattern", self.text)
+        self.assertIn("if (pattern) body.pattern = pattern;", self.text)
+        # empty by default (remember exactly this call); widening is a choice
+        self.assertIn('const [pattern, setPattern] = React.useState("");', self.text)
+        self.assertIn("<textarea", self.text)
+        self.assertIn("data-approval-widen", self.text)
+        # a console with no users cannot answer: the card says so
+        self.assertIn("d.approvals_answerable", self.text)
+        self.assertIn("data-approval-locked", self.text)
+
     def test_no_em_dash(self):
         self.assertNotIn("\u2014", self.text)
 
@@ -92,6 +107,20 @@ process.stdout.write(JSON.stringify([
   decisionAnswerText({options: opts, answer_option: null, answer: "neither"}),
 ]));""")
         self.assertEqual(got, ["b: drop", "a: keep (for now)", "neither"])
+
+
+    def test_approval_seconds_left_and_audit_text(self):
+        got = self.run_node("""
+const d = {context: {deadline: "2026-01-01T00:10:00+00:00"}};
+process.stdout.write(JSON.stringify([
+  approvalSecondsLeft(d, Date.parse("2026-01-01T00:00:00+00:00")),
+  approvalSecondsLeft(d, Date.parse("2026-01-01T00:20:00+00:00")),
+  approvalSecondsLeft({context: {}}),
+  approvalAuditText({event: "answer", id: 4, tool: "Bash", option: "once", by: "ana"}),
+  approvalAuditText({event: "standing_used", standing: 2, tool: "Bash"}),
+]));""")
+        self.assertEqual(got, [600, 0, None, "answer #4 Bash once by ana",
+                               "standing_used standing #2 Bash"])
 
 
 if __name__ == "__main__":

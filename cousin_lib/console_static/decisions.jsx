@@ -12,6 +12,13 @@
 // retries those, and "retry now" posts /api/decisions/redeliver. The view refetches on the
 // decisions-refresh event (re-dispatched by app.jsx as
 // "fw-decisions-refresh") and on a 15 s fallback poll.
+//
+// An approval (kind "approval": an sdk runner holds a tool call that a
+// policy.toml `ask` names) shows as an ApprovalCard: the tool, its target,
+// the rule, the input, the time left, and its three fixed options; the
+// pattern box is what "approve and remember" keeps. Below the lists, the
+// standing approvals (GET /api/approvals, each with a revoke button) and
+// the newest audit lines.
 
 // ---- decision helpers (pure: no React, no fetch; tests run them in node) ----
 
@@ -50,6 +57,27 @@ function decisionAnswerText(d) {
   return free;
 }
 
+// The seconds an open approval has left before its runner denies the call;
+// null when it has no deadline.
+function approvalSecondsLeft(d, nowMs) {
+  const at = d && d.context && d.context.deadline ? Date.parse(d.context.deadline) : NaN;
+  if (isNaN(at)) return null;
+  return Math.max(0, Math.round((at - (nowMs === undefined ? Date.now() : nowMs)) / 1000));
+}
+
+// An audit line in words: "answer #12 once by ana", "standing_used #3".
+function approvalAuditText(e) {
+  if (!e) return "";
+  const id = e.id !== undefined ? " #" + e.id : (e.standing !== undefined ? " standing #" + e.standing : "");
+  const parts = [e.event + id];
+  if (e.tool) parts.push(e.tool);
+  if (e.option) parts.push(e.option);
+  if (e.by) parts.push("by " + e.by);
+  if (e.why) parts.push("(" + e.why + ")");
+  if (e.note) parts.push("note: " + e.note);
+  return parts.join(" ");
+}
+
 // What an answered decision still owes, in words; "" when nothing. One
 // that can never reach its cousin says so with the reason: only "retry
 // now" tries it again.
@@ -62,6 +90,155 @@ function decisionOwes(d) {
   return out.join(", ");
 }
 // ---- end decision helpers ----
+
+function ApprovalCard({ d, busy, onAnswer, answerable }) {
+  const ctx = d.context || {};
+  const [text, setText] = React.useState("");
+  // empty: "approve and remember" keeps exactly this call (all its input);
+  // a pattern is the operator's explicit widening to "this target, any input"
+  const [pattern, setPattern] = React.useState("");
+  const [now, setNow] = React.useState(Date.now());
+  React.useEffect(() => { const id = setInterval(() => setNow(Date.now()), 1000); return () => clearInterval(id); }, []);
+  const left = approvalSecondsLeft(d, now);
+  const send = (option) => onAnswer(d, option, text.trim(), option === "remember" ? pattern.trim() : "");
+  const locked = busy || !answerable;
+  return (
+    <div className="panel" data-decision={d.id} data-approval={d.id}
+         style={{ marginBottom: 8, padding: "10px 14px", borderLeft: "3px solid var(--amber)" }}>
+      <div style={{ display: "flex", gap: 8, alignItems: "baseline", flexWrap: "wrap" }}>
+        <span style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-3)" }}>#{d.id} approval</span>
+        <span style={{ fontWeight: 600 }}>@{d.cousin} wants to call {ctx.tool}</span>
+        <span style={{ flex: 1 }} />
+        {left !== null && <span className="mono" style={{ fontSize: 11, color: left < 60 ? "var(--red)" : "var(--fg-2)" }}>
+          {left > 0 ? `denied in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` : "timing out"}</span>}
+      </div>
+      <div className="muted" style={{ marginTop: 4, fontSize: 12 }}>
+        rule: {ctx.rule || "-"}{ctx.agent_id ? " (from a subagent)" : ""}
+      </div>
+      <div style={{ marginTop: 6, fontSize: 12 }}>
+        <span className="muted">{ctx.target_kind || "target"}: </span>
+        <code style={{ whiteSpace: "pre-wrap", wordBreak: "break-all" }}>{ctx.target}</code>
+      </div>
+      <details style={{ marginTop: 6 }}>
+        <summary className="muted" style={{ fontSize: 11, cursor: "pointer" }}>
+          the whole input{ctx.truncated ? ` (cut: ${ctx.input_chars} characters, shown in part)` : ""}</summary>
+        <pre className="mono" style={{ fontSize: 11, whiteSpace: "pre-wrap", wordBreak: "break-all", maxHeight: 260, overflow: "auto" }}>{ctx.input}</pre>
+      </details>
+      {ctx.truncated && <div style={{ marginTop: 4, fontSize: 11, color: "var(--amber)" }}>
+        This call is longer than the console keeps: you see part of it.</div>}
+      {!answerable && <div data-approval-locked style={{ marginTop: 6, fontSize: 12, color: "var(--amber)" }}>
+        Only a logged-in console user can answer an approval, and this console has no users:
+        add one with <code>cousin-console adduser</code>. Unanswered, the call is denied at its deadline.</div>}
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
+        {(d.options || []).map(o => (
+          <button key={o.key} className={"btn" + (o.key === "deny" ? " danger" : o.key === "once" ? " primary" : "")}
+                  disabled={locked} data-option={o.key}
+                  onClick={() => send(o.key)} title={o.key === "remember"
+                    ? (pattern.trim() ? "approve, and let calls whose target matches the pattern run without asking, whatever their other input"
+                                      : "approve, and let exactly this call (the same whole input) run again without asking")
+                    : o.text}>
+            {o.text}
+          </button>
+        ))}
+      </div>
+      <div style={{ display: "flex", gap: 6, marginTop: 8, alignItems: "flex-start" }}>
+        <span className="muted" style={{ fontSize: 11, paddingTop: 4 }}>remember pattern</span>
+        <textarea className="txt mono" rows={pattern.includes("\n") ? 4 : 1} style={{ flex: 1 }}
+                  value={pattern} data-approval-pattern disabled={locked}
+                  onChange={e => setPattern(e.target.value)}
+                  placeholder={"empty: remember exactly this call. A glob widens it to this " + (ctx.target_kind || "target") + " with any other input: * any run of characters, ? one"} />
+        {ctx.pattern && <button className="btn ghost" disabled={locked} data-approval-widen
+                                onClick={() => setPattern(ctx.pattern)}
+                                title="fill the box with this target, to edit it into a wider glob">use the target</button>}
+      </div>
+      <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+        <input className="txt" style={{ flex: 1 }} value={text} onChange={e => setText(e.target.value)}
+               disabled={locked}
+               placeholder="a note: why (the cousin reads it on a deny; a standing approval keeps it)" />
+      </div>
+    </div>
+  );
+}
+
+function ApprovalsPanel({ busy, setBusy, setStatus }) {
+  const [data, setData] = React.useState(null);
+  const [showAll, setShowAll] = React.useState(false);
+  const pull = React.useCallback(async () => {
+    const d = await apiGet("/api/approvals?limit=50");
+    if (d) setData(d);
+  }, []);
+  React.useEffect(() => {
+    pull();
+    const on = () => pull();
+    window.addEventListener("fw-decisions-refresh", on);
+    const id = setInterval(() => { if (!document.hidden) pull(); }, 15000);
+    return () => { window.removeEventListener("fw-decisions-refresh", on); clearInterval(id); };
+  }, [pull]);
+  const revoke = async (s) => {
+    setBusy(true);
+    try {
+      const { r, d } = await apiSend("POST", `/api/approvals/standing/${s.id}/revoke`, {});
+      if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+      setStatus({ ok: true, msg: `revoked standing approval #${s.id}` });
+      await pull();
+    } catch (e) {
+      setStatus({ ok: false, msg: String(e.message || e) });
+    } finally { setBusy(false); }
+  };
+  if (!data) return null;
+  const standing = (data.standing || []).filter(s => showAll || s.status === "active");
+  const audit = data.audit || [];
+  return (
+    <div style={{ marginTop: 24 }} data-approvals-panel>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 6 }}>
+        <span className="eyebrow">standing approvals</span>
+        <span style={{ flex: 1 }} />
+        <button className="btn ghost" onClick={() => setShowAll(!showAll)}>
+          {showAll ? "active only" : "show expired and revoked"}</button>
+      </div>
+      {standing.length === 0 ? <div className="muted">No standing approval{showAll ? "" : " is active"}.</div> : (
+        <table className="data" data-approvals-standing>
+          <thead><tr><th>id</th><th>cousin</th><th>rule</th><th>tool</th><th>matches</th><th>added by</th><th>reason</th><th>created</th><th>expires</th><th>uses</th><th></th></tr></thead>
+          <tbody>
+            {standing.map(s => (
+              <tr key={s.id} data-standing={s.id}>
+                <td className="mono">#{s.id}</td>
+                <td>@{s.cousin}</td>
+                <td className="mono">{s.rule}</td>
+                <td className="mono">{s.tool}</td>
+                <td className="mono" style={{ wordBreak: "break-all", whiteSpace: "pre-wrap" }}>
+                  {s.match === "exact" ? "exactly the approved call: " + (s.target || "") : s.pattern}</td>
+                <td>{s.added_by}</td>
+                <td>{s.reason}</td>
+                <td className="mono">{(s.created_at || "").replace("T", " ").slice(0, 16)}</td>
+                <td className="mono">{(s.expires_at || "").replace("T", " ").slice(0, 16)}</td>
+                <td className="mono">{s.uses}</td>
+                <td>{s.status === "active"
+                  ? <button className="btn" disabled={busy} data-revoke={s.id} onClick={() => revoke(s)}>revoke</button>
+                  : <span className="muted">{s.status}</span>}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <div className="eyebrow" style={{ marginTop: 16, marginBottom: 6 }}>approvals audit (newest first)</div>
+      {audit.length === 0 ? <div className="muted">Nothing yet.</div> : (
+        <table className="data" data-approvals-audit>
+          <thead><tr><th>when</th><th>cousin</th><th>what</th></tr></thead>
+          <tbody>
+            {audit.map((e, i) => (
+              <tr key={i}>
+                <td className="mono">{(e.at || "").replace("T", " ").slice(0, 19)}</td>
+                <td>@{e.cousin}</td>
+                <td className="mono" style={{ wordBreak: "break-all" }}>{approvalAuditText(e)}{e.target ? ": " + e.target : ""}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+    </div>
+  );
+}
 
 function DecisionCard({ d, busy, onAnswer }) {
   const [text, setText] = React.useState("");
@@ -103,13 +280,14 @@ function DecisionCard({ d, busy, onAnswer }) {
 function DecisionsView() {
   const [rows, setRows] = React.useState(null);
   const [open, setOpen] = React.useState(0);
+  const [answerable, setAnswerable] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [status, setStatus] = React.useState(null);
   const [showAnswered, setShowAnswered] = React.useState(false);
 
   const pull = React.useCallback(async () => {
     const d = await apiGet("/api/decisions");
-    if (d) { setRows(d.decisions || []); setOpen(d.open || 0); }
+    if (d) { setRows(d.decisions || []); setOpen(d.open || 0); setAnswerable(!!d.approvals_answerable); }
   }, []);
 
   React.useEffect(() => {
@@ -120,17 +298,19 @@ function DecisionsView() {
     return () => { window.removeEventListener("fw-decisions-refresh", on); clearInterval(id); };
   }, [pull]);
 
-  const answer = async (d, option, text) => {
+  const answer = async (d, option, text, pattern) => {
     setBusy(true);
     try {
       const body = {};
       if (option) body.option = option;
       if (text) body.answer = text;
+      if (pattern) body.pattern = pattern;
       const { r, d: out } = await apiSend("POST", `/api/decisions/${d.id}/answer`, body);
       if (!r.ok || out.error) throw new Error(out.error || `HTTP ${r.status}`);
       const how = { delivered: "sent to @" + d.cousin, waiting: "kept until its group is answered",
                     pending: "kept; delivery is retried",
-                    undeliverable: "kept, but it cannot reach @" + d.cousin }[out.decision.delivery] || "";
+                    undeliverable: "kept, but it cannot reach @" + d.cousin,
+                    runner: "@" + d.cousin + "'s runner reads it" }[out.decision.delivery] || "";
       setStatus({ ok: true, msg: `answered #${d.id}` + (how ? ", " + how : "") });
       await pull();
     } catch (e) {
@@ -172,11 +352,14 @@ function DecisionsView() {
             <div key={g.key} data-decision-group={g.key} style={{ marginLeft: g.title ? 8 : 0 }}>
               {g.title && <div style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-2)", margin: "4px 0" }}>
                 {g.title}{g.rows.length > 1 ? " (answers go back together)" : ""}</div>}
-              {g.rows.map(d => <DecisionCard key={d.id} d={d} busy={busy} onAnswer={answer} />)}
+              {g.rows.map(d => d.kind === "approval"
+                ? <ApprovalCard key={d.id} d={d} busy={busy} onAnswer={answer} answerable={answerable} />
+                : <DecisionCard key={d.id} d={d} busy={busy} onAnswer={answer} />)}
             </div>
           ))}
         </div>
       ))}
+      <ApprovalsPanel busy={busy} setBusy={setBusy} setStatus={setStatus} />
       {answered.length > 0 && (
         <div style={{ marginTop: 20 }}>
           <button className="btn ghost" onClick={() => setShowAnswered(!showAnswered)}>
@@ -207,7 +390,7 @@ function DecisionsView() {
 }
 
 Object.assign(window, { DecisionsView, decisionGroups, decisionGroupTitle, decisionAnswerText,
-                        decisionOwes });
+                        decisionOwes, approvalSecondsLeft, approvalAuditText });
 
 registerView({ id: "decisions", label: "Decisions", icon: I.list, order: 40,
                render: (props) => <DecisionsView {...props} /> });

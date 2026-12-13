@@ -18,6 +18,15 @@ The store is <root>/data/decisions.db, one for the install, opened the
 way tracker.py opens its own: WAL with retries, BEGIN IMMEDIATE around
 every write, AUTOINCREMENT ids, and a history table that outlives its
 rows.
+
+An approval (docs/decisions.md, "Approvals") is a decision of kind
+`approval` that an sdk runner opens when a tool call matches a policy.toml
+`ask` rule. Its options are fixed (APPROVAL_OPTIONS), its `context` carries
+what the operator needs to judge the call, and the waiting runner reads
+the answer from this store itself: an approval owes no memory and no turn.
+The runner closes it (close_approval) when it times out or its wait is
+cancelled; cousin_lib/approvals.py keeps the standing approvals, in this
+same database, and the audit log.
 """
 import argparse
 import json
@@ -37,7 +46,12 @@ SETTLED = ("answered", "withdrawn")
 FIELDS = ("id", "cousin", "question", "options", "recommendation", "why", "grp",
           "skill", "stop", "status", "answer", "answer_option", "answered_by",
           "answered_at", "answered_via", "remembered_at", "delivered_at",
-          "created_at", "updated_at")
+          "created_at", "updated_at", "kind", "context", "closed_reason")
+APPROVAL = "approval"
+# An approval's options, fixed: the waiting runner maps the key back.
+APPROVAL_OPTIONS = ({"key": "once", "text": "approve once"},
+                    {"key": "deny", "text": "deny"},
+                    {"key": "remember", "text": "approve and remember"})
 _KEY = re.compile(r"^[A-Za-z0-9_-]{1,16}$")
 # "a: text" is keyed only for a short key: "https://x" or "Note: y" is text
 _SHORT_KEY = re.compile(r"^[A-Za-z0-9]{1,3}$")
@@ -121,6 +135,13 @@ def _db(root):
     )
     conn.execute("CREATE INDEX IF NOT EXISTS idx_decisions_status"
                  " ON decisions(status, cousin)")
+    # 4.14: approvals (kind "approval", a JSON context, why one closed unanswered)
+    from cousin_lib.sqlite_util import add_column
+    add_column(conn, "decisions", "kind", "TEXT NOT NULL DEFAULT ''")
+    add_column(conn, "decisions", "context", "TEXT NOT NULL DEFAULT '{}'")
+    add_column(conn, "decisions", "closed_reason", "TEXT")
+    from cousin_lib import approvals
+    approvals.create_tables(conn)
     conn.execute(
         "CREATE TABLE IF NOT EXISTS history ("
         " id          INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -195,6 +216,11 @@ def _row(row):
         out["options"] = json.loads(out.get("options") or "[]")
     except ValueError:
         out["options"] = []
+    try:
+        out["context"] = json.loads(out.get("context") or "{}")
+    except ValueError:
+        out["context"] = {}
+    out["kind"] = out.get("kind") or ""
     # what an answer still owes, said plainly for the view
     out["remembered"] = done(out.get("remembered_at"))
     out["delivered"] = done(out.get("delivered_at"))
@@ -300,8 +326,10 @@ def recommendation_text(row):
 # ---- the API ---------------------------------------------------------
 
 def ask(cousin, question, *, options=(), recommendation="", why="", group="",
-        skill="", stop="", root=None):
-    """Open one decision for the operator and return it."""
+        skill="", stop="", kind="", context=None, root=None):
+    """Open one decision for the operator and return it. `kind` and
+    `context` are an approval's (approvals.request); a cousin's own
+    question has neither."""
     cousin = str(cousin or "").strip()
     question = str(question or "").strip()
     if not cousin:
@@ -320,10 +348,11 @@ def ask(cousin, question, *, options=(), recommendation="", why="", group="",
             grp = _stop_run(conn, cousin, skill, stop, stamp)
         cur = conn.execute(
             "INSERT INTO decisions (cousin, question, options, recommendation, why,"
-            " grp, skill, stop, status, created_at, updated_at)"
-            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)",
+            " grp, skill, stop, status, created_at, updated_at, kind, context)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', ?, ?, ?, ?)",
             (cousin, question, json.dumps(opts), str(recommendation or "").strip(),
-             str(why or "").strip(), grp, skill, stop, now, now))
+             str(why or "").strip(), grp, skill, stop, now, now, str(kind or ""),
+             json.dumps(context or {}, sort_keys=True)))
         _record(conn, cur.lastrowid, "created", None, question, cousin, now)
         return _fetch(conn, cur.lastrowid)
     return _write(root, work)
@@ -419,23 +448,52 @@ def signature(root=None):
     return tuple(row)
 
 
-def answer(decision_id, *, answer=None, option=None, user, via="the CLI", root=None):
+APPROVAL_AUTH_REFUSAL = (
+    "approval #%d is answered only in the console, by a logged-in user: an approval lets"
+    " a tool call run, so who answers must be someone the console authenticated (an install"
+    " with no console users cannot answer approvals: add one with `cousin-console adduser`)")
+
+
+def answer(decision_id, *, answer=None, option=None, user, via="the CLI", pattern=None,
+           authenticated=False, root=None):
     """The operator's answer: an option key, free text, or both. The row
     is answered first and committed; the memory and the turn come after
     and never undo it (a failed one is retried by redeliver). Returns the
     row with `delivery`: "delivered", "waiting" (its group has open
-    decisions) or "pending" (it failed and waits for redeliver)."""
+    decisions) or "pending" (it failed and waits for redeliver).
+
+    An approval takes one of its options, with an optional note (the
+    reason: said to the model on a deny, kept on a standing approval).
+    `remember` also adds the standing approval, in the same transaction,
+    for `pattern` (a glob over the call's target; default: exactly this
+    target). An approval past its deadline is refused: its runner has
+    denied the call already. It owes no memory and no turn: its runner
+    reads the answer here (delivery "runner"). An approval is refused
+    unless `authenticated`: only the console passes it, and only for a
+    request with a logged-in user (APPROVAL_AUTH_REFUSAL); the CLI never
+    does, since nothing tells the operator's shell from a cousin's."""
     free = str(answer or "").strip()
     key = str(option or "").strip()
     if not free and not key:
         raise DecisionError("an answer needs an option or a text")
     who = str(user or "").strip() or "operator"
     now = _now()
+    added = {}
 
     def work(conn):
         row = _fetch(conn, decision_id)
         if row["status"] != "open":
             raise DecisionError("decision #%d is %s" % (row["id"], row["status"]))
+        if row["kind"] == APPROVAL:
+            from cousin_lib import approvals
+            if not authenticated:
+                raise DecisionError(APPROVAL_AUTH_REFUSAL % row["id"])
+            if not key:
+                raise DecisionError("decision #%d is an approval: answer with one of its"
+                                    " options (once, deny, remember)" % row["id"])
+            if approvals.overdue(row, _clock(), grace=0):
+                raise DecisionError("approval #%d timed out: its call was denied already"
+                                    % row["id"])
         if key and option_text(row, key) is None:
             known = ", ".join(o["key"] for o in row["options"]) or "none"
             raise DecisionError("decision #%d has no option %r (options: %s)"
@@ -447,11 +505,43 @@ def answer(decision_id, *, answer=None, option=None, user, via="the CLI", root=N
             (text, key or None, who, now, via, now, row["id"]))
         _record(conn, row["id"], "answered", None,
                 answer_text(dict(row, answer=text, answer_option=key or None)), who, now)
+        if row["kind"] == APPROVAL:
+            # nothing owed: the waiting runner reads the answer here
+            conn.execute("UPDATE decisions SET remembered_at=?, delivered_at=? WHERE id=?",
+                         (now, now, row["id"]))
+            if key == "remember":
+                from cousin_lib import approvals
+                added.update(approvals.add_standing(conn, row, pattern=pattern, by=who,
+                                                    reason=free, now=_clock()))
         return _fetch(conn, row["id"])
     row = _write(root, work)
+    if row["kind"] == APPROVAL:
+        from cousin_lib import approvals
+        approvals.audit_answer(root, row, standing=added or None)
+        row["delivery"] = "runner"
+        return row
     _remember(root, row)
     _settle_quietly(root, row["cousin"], row["grp"])
     return _with_delivery(root, row["id"])
+
+
+def close_approval(decision_id, *, why, who="runner", root=None):
+    """Close an open approval nobody answered (a timeout, a cancelled wait,
+    a runner that died): withdrawn, with `why` in closed_reason. Returns the
+    row, or None when it was no longer open (answered meanwhile: the answer
+    stands)."""
+    now = _now()
+
+    def work(conn):
+        row = _fetch(conn, decision_id)
+        if row["status"] != "open" or row["kind"] != APPROVAL:
+            return None
+        conn.execute("UPDATE decisions SET status='withdrawn', closed_reason=?,"
+                     " remembered_at=?, delivered_at=?, updated_at=? WHERE id=?",
+                     (str(why), now, now, now, row["id"]))
+        _record(conn, row["id"], "withdrawn", "open", str(why), who, now)
+        return _fetch(conn, row["id"])
+    return _write(root, work)
 
 
 def withdraw(decision_id, *, cousin, root=None):
@@ -804,7 +894,8 @@ def answered_text(row):
                        " question is %d s old" % GROUP_GRACE_S,
             "pending": "delivery failed and is kept: `cousin-decision redeliver` retries it",
             "undeliverable": "undeliverable (%s): `cousin-decision redeliver` tries again"
-                             % row.get("undeliverable")}
+                             % row.get("undeliverable"),
+            "runner": "the waiting runner reads it"}
     return "answered #%d -> %s; %s" % (row["id"], answer_text(row),
                                        said.get(row.get("delivery"), ""))
 

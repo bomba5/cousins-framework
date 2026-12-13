@@ -533,6 +533,33 @@ class TestPolicy(McpCase):
         self.assertEqual(p.deny_bash_patterns[0].pattern, r"\brm\s+-rf\s+/")
         self.assertTrue((home / "policy.toml").read_text().startswith("#"))
 
+    def test_the_ask_numbers_are_edited_and_written_only_when_they_change(self):
+        home = self.wren()
+        (home / "policy.toml").write_text('ask = ["Bash"]\n')
+        self.serve()
+        view = self.get("/api/cousins/wren/policy")[1]
+        self.assertEqual((view["ask_timeout_s"], view["standing_approval_days"]), (900, 30))
+        self.assertEqual(view["bounds"]["ask_timeout_s"], {"default": 900, "min": 10, "max": 3600})
+        base = {"etag": view["etag"], "deny_tools": [], "deny_bash_patterns": [],
+                "ask": ["Bash"], "outbound_filter": True}
+        for bad in ({"ask_timeout_s": 5}, {"ask_timeout_s": "60"},
+                    {"standing_approval_days": True}, {"standing_approval_days": 400}):
+            self.assertEqual(self.post("/api/cousins/wren/policy", dict(base, **bad))[0], 400, bad)
+        # the defaults sent back are not copied into a file that never set them
+        status, body = self.post("/api/cousins/wren/policy",
+                                 dict(base, ask_timeout_s=900, standing_approval_days=30))
+        self.assertEqual(status, 200, body)
+        self.assertNotIn("ask_timeout_s", (home / "policy.toml").read_text())
+        status, body = self.post("/api/cousins/wren/policy",
+                                 dict(base, etag=body["etag"], ask_timeout_s=120))
+        self.assertEqual(status, 200, body)
+        p = runner_policy.Policy.load(home)
+        self.assertEqual((p.ask_timeout_s, p.standing_approval_days), (120, 30))
+        # a client that sends no number keeps the file's
+        status, body = self.post("/api/cousins/wren/policy", dict(base, etag=body["etag"]))
+        self.assertEqual(status, 200, body)
+        self.assertEqual(runner_policy.Policy.load(home).ask_timeout_s, 120)
+
     def test_a_pattern_that_does_not_compile_is_refused(self):
         home = self.wren()
         self.serve()

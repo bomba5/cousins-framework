@@ -482,9 +482,11 @@ class TestTmuxKindSettings(SettingsCase):
         self.assertEqual(out["warnings"], [])
 
     def test_ask_and_deny_bash_patterns_are_warned_not_silently_dropped(self):
-        """Neither reaches the pane under --dangerously-skip-permissions
-        (only deny_tools does); the gap is declared to whoever writes the
-        settings, not just to docs/reference/runners.md."""
+        """deny_bash_patterns do not reach the pane under
+        --dangerously-skip-permissions, and the pane has no approval
+        surface, so an ask tool is denied there (permissions.deny, beside
+        deny_tools); both are declared to whoever writes the settings, not
+        just to docs/reference/runners.md."""
         (self.home / "policy.toml").write_text(
             'deny_tools = ["WebFetch"]\n'
             'deny_bash_patterns = ["rm -rf"]\n'
@@ -494,10 +496,10 @@ class TestTmuxKindSettings(SettingsCase):
         bash_warning = next(w for w in out["warnings"] if "deny_bash_patterns" in w)
         ask_warning = next(w for w in out["warnings"] if "ask" in w)
         self.assertIn("do not reach the tmux pane", bash_warning)
-        self.assertIn("do not reach the tmux pane", ask_warning)
-        # deny_tools itself still reaches permissions.deny, unaffected
+        self.assertIn("denied there", ask_warning)
+        # deny_tools reaches permissions.deny, and ask joins it: a deny
         data = self._read()
-        self.assertEqual(data["permissions"]["deny"], ["WebFetch"])
+        self.assertEqual(data["permissions"]["deny"], ["WebFetch", "Bash"])
 
     def test_an_sdk_home_is_never_warned(self):
         (self.home / "policy.toml").write_text(

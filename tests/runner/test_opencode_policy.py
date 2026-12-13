@@ -440,7 +440,7 @@ class TestPluginUnderNode(HermeticCase):
         for (tool, args), got in zip(self.CASES, out):
             decision, reason = policy.decide(opencode.sdk_tool_name(tool), args or {})
             want = ["allow", None] if decision == "allow" else ["threw", opencode.DENIED + reason + (
-                " (no operator approval surface yet: ask is enforced as deny)"
+                " (ask is enforced as deny on the opencode lane: approvals need the sdk runner)"
                 if decision == "ask" else "")]
             with self.subTest(tool=tool, args=args):
                 self.assertEqual(got, want)

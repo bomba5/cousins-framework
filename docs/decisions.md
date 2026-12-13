@@ -97,3 +97,149 @@ cousin-decision redeliver
 The store is `data/decisions.db` in the install, with a history of every
 change beside it. The routes are `GET /api/decisions` and
 `POST /api/decisions/{id}/answer` ([console API](reference/console-api.md)).
+
+## Approvals
+
+A `policy.toml` `ask` rule ([configuration](configuration.md#policytoml))
+names tools that need your approval. On the `sdk`
+[lane](glossary.md#lane), a call to one of them waits for you:
+
+1. The runner checks the [standing approvals](#standing-approvals) first.
+   One that matches lets the call run at once.
+2. Otherwise it opens an approval: a decision of kind `approval`, in the
+   same register and on the same Decisions page, counted on the fleet's
+   **needs you** dot. The runner's state is `waiting_permission` while it
+   waits.
+3. The card shows what you need to judge the call: the cousin, the tool,
+   the rule that matched, the call's target (the command line, the path, the
+   recipient, the thread, the URL, or the owner/repository and branch), the
+   whole input (cut at 4000 characters, and the card says when it was cut),
+   and the time left.
+4. You answer with one of three fixed options, and an optional note:
+   - **approve once**: the call runs;
+   - **deny**: the call is refused, and the cousin reads your note in the
+     reason;
+   - **approve and remember**: the call runs, and a standing approval is
+     added. By default it covers exactly this call: the same tool with the
+     same whole input. A pattern in the card's box widens it (see below).
+     The note is kept as its reason.
+5. No answer within `ask_timeout_s` (900 seconds by default) is a deny. The
+   cousin is told the operator did not answer in time, and is asked not to
+   retry at once.
+
+### Who can answer
+
+An approval lets a tool call run, so only someone the console has
+authenticated can answer one:
+
+- In the console, the answer is taken only from a logged-in user, and is
+  recorded under that user. An install with no console users cannot answer
+  approvals at all: the card says so, and each call is denied at its
+  deadline. Add a user with `cousin-console adduser`.
+- `cousin-decision answer` refuses an approval. Nothing tells your terminal
+  from a cousin's shell, which runs as the same user.
+
+A cousin's own questions are answered as before, in the console with or
+without users, and in the terminal.
+
+An approval owes no memory and no turn: the waiting runner reads the
+answer from the register itself. A free-text answer with no option is
+refused, and so is an answer after the deadline (the call was denied
+already).
+
+### While a call waits
+
+The turn holds. Chat that arrives waits for the turn to go on, as any row
+does between turns, and the runner's idle timeout does not run. The SDK
+runner's whole-turn bound (`turn_timeout_s`, a constructor setting with no
+limit by default, see [configuration](configuration.md)) is not paused: a
+runner given one counts the time a call waits on you against it. These end
+a wait early, each as a deny that says why, with the approval closed as
+cancelled:
+
+- the console's **interrupt**, or a stop's: the runner ends the wait itself,
+  whether or not the agent CLI also cancels the hook;
+- a stop of the runner;
+- a [flip](glossary.md#flip) asked for (it runs once the turn ends).
+
+A runner that died while a call waited cannot close its approval. The next
+start of that cousin's runner closes every approval it still has open as
+cancelled, and the console closes one that is more than two minutes past
+its deadline.
+
+### Standing approvals
+
+A standing approval belongs to one cousin, one `ask` rule and one tool. The
+cousin is its home directory's name, never the slug in its `cousin.toml`
+(the cousin can edit that file). What it matches is one of two things:
+
+- **exactly the approved call** (the default): the SHA-256 of the call's
+  whole input as canonical JSON. A `Write` to the same path with other
+  content, or the same command with another flag the target does not show,
+  asks again;
+- **a pattern you write in**: a glob over the call's target, whatever the
+  rest of its input (`*` is any run of characters, `?` one character,
+  `[...]` one of a set). **use the target** fills the box with this call's
+  target, its special characters escaped, for you to widen; the box keeps
+  line breaks, so a multi-line command can be remembered. Widening is your
+  choice: `git push origin *` lets any push to `origin` run, and a pattern on
+  a `Write`'s path lets any content be written there.
+
+It also keeps who added it, the reason, when it was made and when it
+expires: `standing_approval_days` after (30 by default). A matching call
+runs without asking, and its use is counted.
+
+The Decisions page lists them under **standing approvals**, the active ones
+first (**show expired and revoked** shows the rest), each with a **revoke**
+button. A revoked or expired one no longer matches: the next call asks
+again. They live in the register's database, outside the cousin's home.
+
+Named action categories (send-email, push-code, deploy, each with its own
+allow and block lists per target) are not built yet. The standing approval
+keeps a `category` field, empty for now, for them.
+
+### The audit log
+
+Every approval event is recorded in the register's database (table
+`approval_audit`): `request`, `answer` (with the option, who, the note and
+any standing approval it added), `timeout`, `cancelled` (with why),
+`standing_used` and `standing_revoked`. The Decisions page shows the newest
+events across the install under **approvals audit**, read from there. A copy
+of each line goes to the cousin's `data/approvals.jsonl` for reading by
+hand; the cousin can write that file, so it is a convenience, not the
+record.
+
+### Other lanes
+
+The `opencode` and `tmux` lanes have no approval surface, and neither
+waits. On `opencode` the policy plugin denies an `ask` tool, with a reason
+that says approvals need the `sdk` runner. On `tmux` the tool is listed in
+the pane's `permissions.deny`, beside `deny_tools`, so the agent CLI refuses
+it with its own message, which does not mention `ask`.
+
+### What it is not
+
+An approval holds against an honest mistake and a model that follows its
+rules. It is not a sandbox: the cousin's processes run as the same user as
+the register, so a cousin that sets out to get around it can, for example
+by writing `data/decisions.db` from a script.
+
+What holds best is the answer route: with console users, it takes an
+approval's answer only from a logged-in session, which a cousin cannot open
+without a password.
+
+The rest is a speed bump. The runner refuses a call that would answer a
+decision from the cousin's side: a shell command that runs `cousin-decision
+... answer` (quoted, behind `env` or an empty variable, or with an argument
+it cannot read), posts to `/api/decisions/<id>/answer` with `curl` or
+`wget`, writes `decisions.db` (a redirect, `cp` or `mv` onto it, `sqlite3`
+without `-readonly`), and the same commands as the job tool's `argv` list.
+A mention passes: a commit message, a `grep`, a copy of the database
+elsewhere. Another interpreter or a script spells the same thing, which is
+why this is not the boundary. An operator who needs more runs the cousin
+as another user.
+
+The routes are `GET /api/approvals` and
+`POST /api/approvals/standing/{standing_id}/revoke`; an approval is answered
+with `POST /api/decisions/{id}/answer` and its `pattern`
+([console API](reference/console-api.md)).

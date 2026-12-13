@@ -45,7 +45,7 @@ from pathlib import Path
 from cousin_lib import accounts, boot, handover, review_gate, session, skills, skills_hint, usage
 from cousin_lib.crashpoint import crashpoint
 from cousin_lib.delivery import DELIVERED, FAILED, QUEUED, DeliveryError, Item, parse_thread
-from cousin_lib.runner import (auth, config_watch, cost_cap, envelope, extract, hooks,
+from cousin_lib.runner import (approve, auth, config_watch, cost_cap, envelope, extract, hooks,
                                memory_watch, restart_note, rollover, tool_faults, tool_ledger,
                                tools, wake)
 from cousin_lib.runner.base import (INTERRUPT, NO_TURN, SURFACE_KINDS, Receipt, RunnerError, StoreBusy,
@@ -606,6 +606,11 @@ class SdkRunner:
         # the skills hint: one per runner, so a skill's vector outlives a
         # reconnect; it reads each connect's export at every message
         self.skill_hint = skills_hint.Hinter(self.home, self.root)
+        # policy.toml `ask` (approve.py): one per runner, so the wait count
+        # the turn loop reads survives a reconnect's new hooks
+        self.approvals = approve.Approver(self.home, root=self.root,
+                                          stream=self.stream, machine=self.machine,
+                                          lock=self._lock, cancelled=self._approval_cancelled)
         from cousin_lib.runner.session_store import SqliteSessionStore
         self.session_store = SqliteSessionStore(self.home)
         # The rollover (rollover.py): the handoff tool hands its summary to
@@ -634,6 +639,24 @@ class SdkRunner:
             return cfg.slug, cfg.name
         except Exception:  # noqa: BLE001 - a thin toml still runs; the dir names it
             return self.home.name, self.home.name.capitalize()
+
+    def _approval_cancelled(self):
+        """Why a call waiting on the operator stops waiting, or None; read
+        on a worker thread each poll (approve.Approver): a stop, an
+        interrupt of the turn, or a flip asked for (which runs only once
+        this turn ends)."""
+        if self._stopping.is_set() or self._stop.is_set():
+            return "the runner is stopping"
+        if self._interrupt_requested:
+            # the console's interrupt (or a stop's): the CLI may or may not
+            # cancel the hook itself, so the wait ends here either way
+            return "the turn was interrupted"
+        try:
+            if self.inbox.open_rows("flip"):
+                return "a flip (rollover) was asked for"
+        except Exception:  # noqa: BLE001 - a busy inbox cancels nothing
+            pass
+        return None
 
     def _policy_tightened(self, policy):
         """A policy.toml edit tightened the live policy (hooks, config_watch):
@@ -704,7 +727,8 @@ class SdkRunner:
                                        watch=self.config_watch,
                                        policy_changed=self._policy_tightened,
                                        memory_watch=self.memory_watch,
-                                       skill_hint=self.skill_hint.hint)
+                                       skill_hint=self.skill_hint.hint,
+                                       approver=self.approvals)
         # The composed prompt (prompt.py): byte-stable across generations,
         # so a rollover and a restart keep the cache.
         # With snapshot=True a resumed session keeps the prompt it first
@@ -2164,7 +2188,12 @@ class SdkRunner:
                     last_control = time.monotonic()
                     with self._waiting_at("control"):
                         await control()
-                if fold is not None and time.monotonic() - self._last_fold >= self.poll_s:
+                if self.approvals.pending():
+                    # a call waits on the operator (approve.py): its own
+                    # deadline bounds that wait, so the idle clock stands
+                    # still, and chat waits for the turn to go on
+                    idle_deadline = max(idle_deadline, time.monotonic() + idle_s)
+                elif fold is not None and time.monotonic() - self._last_fold >= self.poll_s:
                     self._last_fold = time.monotonic()
                     with self._waiting_at("fold"):
                         await fold()
@@ -2179,7 +2208,7 @@ class SdkRunner:
                     if carry_idle and now >= idle_deadline:
                         return _CARRY_IDLE
                     raise RunnerError(overrun)
-                if fold is not None or control is not None:
+                if fold is not None or control is not None or self.approvals.pending():
                     wait = min(wait, self.poll_s)
                 done, _ = await asyncio.wait({task}, timeout=wait)
                 if done:
@@ -2512,7 +2541,8 @@ class SdkRunner:
                         if self._pump_turn_open \
                                 and not isinstance(msg, getattr(sdk, "HookEventMessage", ())):
                             with self._lock:
-                                if self.machine.state == "waiting_permission":
+                                if self.machine.state == "waiting_permission" \
+                                        and not self.approvals.pending():
                                     self.machine.to("running", "message")
                         self._record(sdk, msg)
                         if isinstance(msg, sdk.ResultMessage):
@@ -2688,9 +2718,11 @@ class SdkRunner:
                                 self._carry_taken = True
                         # a message means the permission was settled; a hook's
                         # own event is not one
+                        # (a call still waiting on the operator is not settled)
                         if not isinstance(msg, getattr(sdk, "HookEventMessage", ())):
                             with self._lock:
-                                if self.machine.state == "waiting_permission":
+                                if self.machine.state == "waiting_permission" \
+                                        and not self.approvals.pending():
                                     self.machine.to("running", "message")
                         self._record(sdk, msg, echo_of=echo_of,
                                      echoes=[r["id"] for r in echoes] if len(echoes) > 1 else None)

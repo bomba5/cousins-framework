@@ -31,7 +31,7 @@ idle.
 |---|---|---|
 | `idle` | no turn is running; the next row is claimed at once | `running`, `rolling_over`, `errored`, `stopped` |
 | `running` | a turn is running | `idle`, `waiting_permission`, `rate_limited`, `rolling_over`, `errored`, `stopped` |
-| `waiting_permission` | the agent CLI asked for a permission (`sdk` kind); the turn goes on, and the state is `running` again at the CLI's next message. A `policy.toml` `ask` passes through it and is enforced as a deny | `running`, `idle`, `errored`, `stopped` |
+| `waiting_permission` | a tool call waits for you (`sdk` kind): a `policy.toml` `ask` [approval](../decisions.md#approvals) is open, or the agent CLI asked for a permission. For an approval the state stays here until the last open one is answered, times out or is cancelled; the turn's idle timeout does not run and chat waits. Otherwise it is `running` again at the CLI's next message | `running`, `idle`, `errored`, `stopped` |
 | `rate_limited` | the account hit its usage limit; the runner claims nothing until the limit's reset time, then goes `idle`. Queued rows wait, none is lost (`sdk` and `tmux`; opencode retries on its own) | `running`, `idle`, `errored`, `stopped` |
 | `rolling_over` | the cousin is handing off to a new session (context pressure, the daily flip or an explicit flip); rows wait for it | `idle`, `errored`, `stopped` |
 | `errored` | a turn or the connection failed. After a turn's failure the runner recovers to `idle` and runs the next row. When the account needs a login it stays `errored` and waits for one (`cousin-chat list` says LOGIN REQUIRED); when it cannot connect, `cousin-runner` exits and the [supervisor](../glossary.md#supervisor) restarts it | `idle`, `stopped` |
@@ -561,9 +561,10 @@ none is a contract item:
   `opencode` lanes. `policy.toml` is enforced instead as static rules baked
   into the pane's own settings at start (`harness_settings.py`), not as a
   live veto.
-- Only `deny_tools` reaches the pane, rendered into the CLI's own
-  `permissions.deny` (`harness_settings._policy_deny`,
-  `apply_project_settings`); see "Known gaps" below for what that leaves out.
+- Only `deny_tools` and `ask` reach the pane, both rendered into the CLI's
+  own `permissions.deny` (`harness_settings._policy_deny`,
+  `apply_project_settings`): an `ask` tool is a deny here, since the pane has
+  no approval surface. See "Known gaps" below for what that leaves out.
 - `midturn_fold` is DECLARED (`TmuxRunner.UNSUPPORTED`): the pane's CLI
   queues typed input to the turn's end or interrupts, never folds, so an
   operator's or a peer's message put while a turn runs is claimed only once
@@ -598,12 +599,14 @@ above. Each is stated, none is hidden, and none is a contract item except
   into it. The plugin's service and its console tab work as on any kind; the
   console's plugin settings say so on a tmux cousin.
 
-- **`deny_bash_patterns` and `ask` do not reach the pane.** Both need a
-  live PreToolUse veto to enforce, and under `--dangerously-skip-permissions`
-  the CLI never consults one, so only `deny_tools`, rendered into
-  `permissions.deny`, still holds (`harness_settings.py`,
-  `_policy_deny`/`apply_project_settings`). A rule `policy.toml` can express
-  in bash patterns or `ask` is silently absent on this kind, not enforced a
+- **`deny_bash_patterns` do not reach the pane, and `ask` is a deny.**
+  Patterns need a live PreToolUse veto to enforce, and under
+  `--dangerously-skip-permissions` the CLI never consults one, so only the
+  names in `deny_tools` and `ask`, rendered into `permissions.deny`, still
+  hold (`harness_settings.py`, `_policy_deny`/`apply_project_settings`). The
+  pane has no approval surface: an `ask` tool is denied there, never asked
+  about, and the settings write warns so. A rule `policy.toml` can express
+  only in bash patterns is silently absent on this kind, not enforced a
   different way. The framework's own command rules (the git hook bypasses,
   [configuration](../configuration.md)) are absent the same way.
 - **`deny_tools`' prefix syntax is not the CLI's own.** `Policy._named`

@@ -3,6 +3,13 @@
 The words these docs use in a sense of their own. Each entry says what the
 word means here and where the page that covers it is.
 
+### approval
+
+a decision the `sdk` runner opens when a tool call matches a `policy.toml`
+`ask` rule: the call waits until the operator answers approve once, deny or
+approve and remember on the console's Decisions page, or until it times out
+and is denied. See [decisions.md](decisions.md#approvals).
+
 ### boot packet
 
 the text a fresh session starts from: the framework law,
@@ -163,6 +170,14 @@ a second session in the same runner that answers one class
 of threads (a meeting, a peer) while the primary session is busy, merging
 through memory, never through context. Off unless `[agent.sessions]` turns it
 on. See [configuration.md](configuration.md).
+
+### standing approval
+
+what "approve and remember" leaves: for one cousin, one `ask` rule and one
+tool, exactly the approved call (or, widened by the operator, a glob over
+its target), which then runs without asking until it expires (30 days by
+default) or the operator revokes it. See
+[decisions.md](decisions.md#standing-approvals).
 
 ### stream
 

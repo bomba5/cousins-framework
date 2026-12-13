@@ -690,7 +690,7 @@ function LoopEditModal({ cousin, loop, onClose, onSaved }) {
   const [hidden, setHidden] = React.useState(!!loop.hidden);
   const [monitor, setMonitor] = React.useState(loop.monitor || "");
   const [monitorTimeout, setMonitorTimeout] = React.useState(
-    loop.monitor && loop.monitorTimeout ? String(loop.monitorTimeout) : ""
+    loop.monitor && loop.monitorTimeoutSet != null ? String(loop.monitorTimeoutSet) : ""
   );
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState(null);

@@ -333,11 +333,13 @@ The rules for `monitor`:
   home: a `..` or a symlink that leads out is refused.
 - It runs with no arguments and no shell. So `"bin/check.sh --all"` is
   refused: it is a file, never a command line.
-- It is refused on a cousin whose `policy.toml` denies it Bash (see
-  below).
 - A loop that breaks a rule is skipped, like any other bad loop. The
   daemon logs why and names the cousin. The console's edit form refuses
   it with the reason.
+- The cousin's `policy.toml` MUST let it run Bash on the path (see
+  below). Each run checks that: a refused run is a failed run, and the
+  script never starts. A save refuses a new or changed monitor the
+  policy refuses, and keeps one already on file as it is.
 - The file MUST be executable (`chmod +x`), but each run checks that.
   A missing or non-executable file is a failed run, not a config error.
   You see it in the loops tab, and a save keeps the loop.
@@ -349,16 +351,17 @@ daemon's user, usually the cousin's own, so it gives no more than the
 cousin's Bash does. But it runs outside the session, where no
 PreToolUse hook sees it. So a cousin whose `policy.toml` denies Bash
 (in `deny_tools` or `ask`, or by a `deny_bash_patterns` match on the
-path) gets no monitor. The daemon reads `policy.toml` at every tick, so
-a cousin that can rewrite it can lift that at once. If it has to hold,
+path) gets no monitor runs. The daemon reads `policy.toml` at every run,
+so a cousin that can rewrite it can lift that at once. If it has to hold,
 make `policy.toml` and `cousin.toml` read-only to the cousin's user. The
 script gets a small environment (`PATH`, `HOME`, the locale and a few
 more), never the daemon's tokens.
 
 The script runs in the background, so a slow one never holds up the
 other cousins. The daemon handles the result on the first tick after the
-script ends. So the prompt can come up to one tick (30 s) after the due
-time.
+script ends. So the prompt comes at least one tick (30 s) after the due
+time. At most it comes the script's run time plus a tick later, about
+10.5 minutes with a 600 s `monitor_timeout`.
 
 A fire by hand (the fire button, `cousin-loops fire`, a trigger file)
 sends the prompt and does not run the script. The heartbeat does not

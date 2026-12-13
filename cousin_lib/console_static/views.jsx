@@ -885,8 +885,10 @@ function LoopEditModal({ cousin, loop, onClose, onSaved }) {
   const [enabled, setEnabled] = React.useState(loop.enabled !== false);
   const [hidden, setHidden] = React.useState(!!loop.hidden);
   const [monitor, setMonitor] = React.useState(loop.monitor || "");
+  // only the timeout cousin.toml holds: the effective default (60) is the
+  // placeholder, so an edit never writes monitor_timeout = 60 on its own
   const [monitorTimeout, setMonitorTimeout] = React.useState(
-    loop.monitor && loop.monitorTimeout ? String(loop.monitorTimeout) : "");
+    loop.monitor && loop.monitorTimeoutSet != null ? String(loop.monitorTimeoutSet) : "");
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState(null);
 

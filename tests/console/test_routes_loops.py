@@ -3,6 +3,7 @@ heartbeat, the daemon status on every response, recent fires, drift
 from the fire log, the per-cousin editor and its round-trips, and fire
 as a request row."""
 import json
+import pathlib
 import time
 import tomllib
 import unittest
@@ -123,6 +124,10 @@ class TestLoopsView(ConsoleCase):
         self.assertNotIn("secret output", json.dumps(body))
         slow = rows[("wren", "slow")]
         self.assertEqual(slow["monitorTimeout"], 90)
+        # what the file says: the editor seeds its field from this, so an
+        # edit of `watch` does not write monitor_timeout = 60 (N1)
+        self.assertIsNone(watch["monitorTimeoutSet"])
+        self.assertEqual(slow["monitorTimeoutSet"], 90)
         self.assertEqual(slow["state"], "failed")
         # a failed run is retried after its backoff, not at the next interval
         self.assertEqual(slow["nextFireTs"], int(now + 250))
@@ -222,6 +227,42 @@ class TestEditor(ConsoleCase):
         self.assertEqual(status, 400, body)
         self.assertIn("fix them by hand first", body["error"])
         self.assertEqual((home / "cousin.toml").read_text(), before)
+
+    def test_the_edit_form_seeds_the_timeout_from_the_file_not_the_default(self):
+        import re
+        from cousin_lib import console
+        jsx = (pathlib.Path(console.__file__).parent.parent / "console_static"
+               / "views.jsx").read_text()
+        seed = re.search(r"const \[monitorTimeout, setMonitorTimeout\] = React\.useState\(([^;]*)\);",
+                         jsx)
+        self.assertIsNotNone(seed)
+        self.assertIn("monitorTimeoutSet", seed.group(1))
+        self.assertNotRegex(seed.group(1), r"loop\.monitorTimeout\b(?!Set)")
+
+    def test_a_monitor_the_policy_refuses_stays_editable(self):
+        # S1: a policy tightened after the loop existed
+        home = self.cousin("wren", extra=(
+            '\n[[loops]]\nname = "watch"\ninterval_seconds = 600\n'
+            'prompt = "look"\nmonitor = "bin/check.sh"\n'))
+        (home / "policy.toml").write_text('deny_tools = ["Bash"]\n')
+        self.serve()
+        _, body = self.get("/api/loops")
+        self.assertEqual(body["errors"], [])
+        self.assertIn(("wren", "watch"), {(r["cousin"], r["name"]) for r in body["loops"]})
+        status, body = self.post("/api/cousins/wren/loops/watch/hidden", {"hidden": True})
+        self.assertEqual(status, 200, body)
+        _, body = self.get("/api/cousins/wren/loops")
+        status, body = self.post("/api/cousins/wren/loops", {"loops": [
+            dict(body["loops"][0], prompt="edited")]})
+        self.assertEqual(status, 200, body)
+        loop = tomllib.loads((home / "cousin.toml").read_text())["loops"][0]
+        self.assertEqual((loop["monitor"], loop["prompt"], loop.get("hidden")),
+                         ("bin/check.sh", "edited", True))
+        self.assertNotIn("monitor_timeout", loop)
+        status, body = self.post("/api/cousins/wren/loops", {"loops": [
+            dict(loop, monitor="bin/new.sh")]})
+        self.assertEqual(status, 400)
+        self.assertIn("deny_tools lists Bash", body["error"])
 
     def test_hidden_round_trips_through_the_save(self):
         home = self.cousin("wren", extra=LOOPS)

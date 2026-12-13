@@ -371,7 +371,7 @@ def save_cousin_loops(home, entries):
     normalized entries as the file now holds them."""
     import os
     import tomllib
-    errors = validate_loops(entries, home)
+    errors = validate_loops(entries, home) or _new_monitor_refusals(home, entries)
     if errors:
         raise ValueError("; ".join(errors))
     path = Path(home) / "cousin.toml"
@@ -670,10 +670,12 @@ def _policy_refusal(home, value):
 def monitor_config_error(entry, home=None):
     """Why a loop's `monitor` / `monitor_timeout` cannot be used, or None.
     The path is relative to the home and must stay in it (symlinks
-    resolved), and the cousin's policy.toml must let it run commands. Only
-    that is a config error: a file that is missing, not a regular file or
-    not executable is reported by each run, so the loop stays loaded and
-    visible (and a save never drops it). Without `home` only the shape."""
+    resolved). Only that is a config error. A file that is missing, not a
+    regular file or not executable, and a policy.toml that does not let the
+    cousin run it, are reported by each run (run_monitor), so the loop stays
+    loaded and visible and a save never drops it; save_cousin_loops refuses
+    a NEW monitor the policy refuses (_new_monitor_refusals). Without
+    `home` only the shape."""
     if "monitor" not in entry:
         if "monitor_timeout" in entry:
             return "monitor_timeout without a monitor"
@@ -687,7 +689,32 @@ def monitor_config_error(entry, home=None):
     if home is None:
         return _monitor_shape_error(value)
     _real, why = _monitor_target(home, value)
-    return why or _policy_refusal(home, value)
+    return why
+
+
+def _new_monitor_refusals(home, entries):
+    """For save_cousin_loops: an error per entry that brings a monitor
+    the file does not hold yet (a new loop's, or a changed path) and that
+    the cousin's policy.toml refuses. A monitor already on file is kept as
+    it is, refused or not: an unrelated edit never drops or rewrites it,
+    and each run reports the refusal."""
+    import tomllib
+    try:
+        on_file = tomllib.loads((Path(home) / "cousin.toml").read_text()).get("loops", [])
+    except (OSError, tomllib.TOMLDecodeError):
+        on_file = []
+    if isinstance(on_file, dict):
+        on_file = [on_file]
+    known = {e.get("monitor") for e in on_file if isinstance(e, dict)}
+    errors = []
+    for idx, entry in enumerate(entries):
+        value = entry.get("monitor") if isinstance(entry, dict) else None
+        if not value or value in known:
+            continue
+        why = _policy_refusal(home, value)
+        if why:
+            errors.append("loops[%d]: %s" % (idx, why))
+    return errors
 
 
 def _exited(proc):
@@ -721,8 +748,9 @@ def run_monitor(home, loop):
     The group is killed before the script is reaped. Returns {"ok": True,
     "hash", "output", "truncated"} (sha256 over every stdout byte, exactly
     as printed; `output` the first MONITOR_KEEP_BYTES decoded) or {"ok":
-    False, "error"}: a missing or refused file, a start that failed, a
-    timeout, output left open, a non-zero exit."""
+    False, "error"}: a path or a policy.toml that refuses it (checked
+    before anything runs), a missing or refused file, a start that failed,
+    a timeout, output left open, a non-zero exit."""
     import hashlib
     import selectors
     import subprocess
@@ -731,6 +759,9 @@ def run_monitor(home, loop):
     real, why = _monitor_target(home, value)
     if why:
         return {"ok": False, "error": why}
+    why = _policy_refusal(home, value)
+    if why:
+        return {"ok": False, "error": why}      # the script never runs
     if not real.exists():
         return {"ok": False, "error": "monitor %r: no such file in %s" % (value, home)}
     if not real.is_file():

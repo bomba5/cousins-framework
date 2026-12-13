@@ -753,6 +753,7 @@ The console reads loop state and queues requests; the loops daemon does the firi
 | `note` | first 60 characters of the prompt |
 | `source` | always `framework` |
 | `monitor`, `monitorTimeout` | the loop's `monitor` script path and its timeout in seconds (60 when not set); `""` and 0 for a loop without one ([monitor loops](loops.md#monitor-loops)) |
+| `monitorTimeoutSet` | the `monitor_timeout` cousin.toml holds, null when it sets none. The edit form starts from this, so an edit never writes the default |
 | `monitorLast` | the last script run the daemon recorded: `{"result": "no_change" \| "changed" \| "error", "ts", "error"?, "changedAt"}` (`changedAt` the last delivered change, 0 if none). It is null before the first run, and for a loop without a monitor. The script's output is never in it |
 
 `errors` names each cousin.toml whose loops couldn't be read.
@@ -771,7 +772,7 @@ The console reads loop state and queues requests; the loops daemon does the firi
 
 ### `POST /api/cousins/<slug>/loops`
 
-Body `{"loops": [entry, ...]}`. Replaces the whole `[[loops]]` array after validating every entry (`400` naming the bad one). Each `monitor` is checked against the cousin home: a path that leaves it, or a cousin whose `policy.toml` denies Bash, is a `400`. A file that is missing or not executable is saved; its runs report it. A `400` too while the cousin's loops on file don't load (`cousin.toml has invalid loops; fix them by hand first: ...`): the bad entries aren't in the editor, so a save would drop them. `200 {"ok": true, "slug", "loops"}` and a `loops-refresh` event. The daemon picks it up on its next tick.
+Body `{"loops": [entry, ...]}`. Replaces the whole `[[loops]]` array after validating every entry (`400` naming the bad one). Each `monitor` is checked against the cousin home: a path that leaves it is a `400`. So is a new or changed monitor that the cousin's `policy.toml` does not let run Bash. That is Bash in `deny_tools` or `ask`, or a `deny_bash_patterns` match on the path. A monitor already on file is kept as it is, refused or not. A file that is missing or not executable is saved; its runs report it. A `400` too while the cousin's loops on file don't load (`cousin.toml has invalid loops; fix them by hand first: ...`): the bad entries aren't in the editor, so a save would drop them. `200 {"ok": true, "slug", "loops"}` and a `loops-refresh` event. The daemon picks it up on its next tick.
 
 ### `POST /api/cousins/<slug>/loops/<name>/hidden`
 

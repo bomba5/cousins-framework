@@ -798,8 +798,11 @@ Per row:
   five-field `cron` (which wins over the others), the `monitor` script and
   its `monitor_timeout` (an empty script turns monitor mode off), the prompt,
   and hidden. It refuses a monitor path that leaves the cousin home, with the
-  reason. It also refuses a monitor on a cousin whose `policy.toml` denies Bash. A file
-  that isn't executable yet is saved, and its runs show the error.
+  reason. It also refuses a new or changed monitor that the cousin's
+  `policy.toml` does not let run Bash. That is Bash in `deny_tools` or
+  `ask`, or a `deny_bash_patterns` match on the path. A monitor already saved stays as
+  it is, and its runs show the refusal. So does a file that isn't executable
+  yet. A timeout field left empty writes no `monitor_timeout`.
 - **drift**: a chart of the last fire-to-fire intervals against the
   configured one. It needs at least two fires in the daemon's log.
 - **fire**: asks the daemon to fire the loop now. The toast says "requested"

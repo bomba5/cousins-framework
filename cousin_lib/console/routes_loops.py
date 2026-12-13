@@ -98,6 +98,10 @@ def _row(config, entry, state, now, fires):
         "monitor": monitor,
         "monitorTimeout": (int(entry.get("monitor_timeout") or loops.MONITOR_TIMEOUT)
                            if monitor else 0),
+        # what cousin.toml says, null when unset: the editor writes
+        # monitor_timeout back only when the operator set one
+        "monitorTimeoutSet": (int(entry["monitor_timeout"])
+                              if monitor and entry.get("monitor_timeout") is not None else None),
         "monitorLast": monitor_last,
     }
 
@@ -127,6 +131,7 @@ def _beat_row(config, state, now):
         "drift": 0,
         "monitor": "",
         "monitorTimeout": 0,
+        "monitorTimeoutSet": None,
         "monitorLast": None,
         "note": ("context heartbeat: quiet, nothing changed since the last beat;"
                  " it beats on the next change" if quiet

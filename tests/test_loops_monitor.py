@@ -269,24 +269,56 @@ class TestMonitorPaths(MonitorCase):
         self._tick(1400.0)
         self.assertIn("not a regular file", self._stored()["last"]["error"])
 
-    def test_a_cousin_whose_policy_denies_bash_gets_no_monitor(self):
-        # A3: the script would run outside the session's PreToolUse hook
-        for policy in ('deny_tools = ["Bash"]\n', 'ask = ["Bash"]\n',
-                       'deny_bash_patterns = ["check\\\\.sh"]\n', "not toml ["):
-            home = self._cousin()
+    POLICIES = ('deny_tools = ["Bash"]\n', 'ask = ["Bash"]\n',
+                'deny_bash_patterns = ["check\\\\.sh"]\n', "not toml [")
+
+    def test_a_policy_that_denies_bash_fails_each_run_and_the_loop_stays(self):
+        # A3, S1: the script would run outside the session's PreToolUse
+        # hook, so it never runs; a policy tightened later must not drop
+        # the loop from the table or the file
+        for policy in self.POLICIES:
+            home = self._cousin(script="#!/bin/sh\ntouch ran\necho x\n")
+            (self.root / "data" / "loops-state.json").unlink(missing_ok=True)
             (home / "policy.toml").write_text(policy)
             entries, errors = load_cousin_loops(home)
-            self.assertEqual(entries, [], policy)
-            self.assertTrue(errors and "monitor refused" in errors[0] and str(home) in errors[0],
-                            (policy, errors))
-            with self.assertRaises(ValueError):
-                save_cousin_loops(home, [{"name": "watch", "interval_seconds": 60,
-                                          "prompt": "p", "monitor": "bin/check.sh"}])
+            self.assertEqual(([e["name"] for e in entries], errors), (["watch"], []), policy)
             report = self._tick(1000.0)
             self.assertEqual((report["fired"], self.delivered), ([], []), policy)
-        # a policy that leaves Bash alone allows it
+            last = self._stored()["last"]
+            self.assertEqual(last["result"], "error", policy)
+            self.assertIn("monitor refused", last["error"])
+            self.assertIn("policy.toml", last["error"])
+            self.assertFalse((home / "ran").exists(), policy)
+        # a policy that leaves Bash alone lets it run
         (home / "policy.toml").write_text('deny_tools = ["WebFetch"]\n')
-        self.assertEqual(load_cousin_loops(home)[1], [])
+        (self.root / "data" / "loops-state.json").unlink()
+        self._tick(1000.0)
+        self.assertTrue((home / "ran").exists())
+
+    def test_a_save_keeps_a_refused_monitor_and_refuses_a_new_one(self):
+        home = self._cousin(loop_extra='monitor = "bin/check.sh"\n'
+                            '[[loops]]\nname = "plain"\ninterval_seconds = 600\nprompt = "p"\n')
+        (home / "bin" / "other.sh").write_text(SCRIPT)
+        (home / "bin" / "other.sh").chmod(0o755)
+        (home / "policy.toml").write_text('ask = ["Bash"]\n')
+        entries, errors = load_cousin_loops(home, include_disabled=True)
+        self.assertEqual(([e["name"] for e in entries], errors), (["watch", "plain"], []))
+        # an unrelated edit keeps the refused monitor as it is
+        save_cousin_loops(home, [dict(e, prompt="edited") for e in entries])
+        on_file = tomllib.loads((home / "cousin.toml").read_text())["loops"]
+        self.assertEqual([(e["name"], e.get("monitor"), e["prompt"]) for e in on_file],
+                         [("watch", "bin/check.sh", "edited"), ("plain", None, "edited")])
+        before = (home / "cousin.toml").read_text()
+        for wanted in ([dict(on_file[0], monitor="bin/other.sh"), on_file[1]],
+                       [on_file[0], dict(on_file[1], monitor="bin/other.sh")]):
+            with self.assertRaises(ValueError) as caught:
+                save_cousin_loops(home, wanted)
+            self.assertIn("monitor refused", str(caught.exception))
+            self.assertIn("ask lists Bash", str(caught.exception))
+        self.assertEqual((home / "cousin.toml").read_text(), before)
+        # without the policy, the new monitor saves
+        (home / "policy.toml").unlink()
+        save_cousin_loops(home, [on_file[0], dict(on_file[1], monitor="bin/other.sh")])
 
     def test_save_refuses_a_bad_monitor_and_round_trips_a_good_one(self):
         home = self._cousin()

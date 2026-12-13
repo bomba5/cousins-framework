@@ -87,7 +87,7 @@ function ApprovalCard({ d, busy, onAnswer, answerable }) {
         disabled: locked,
         "data-option": o.key,
         onClick: () => send(o.key),
-        title: o.key === "remember" ? pattern.trim() ? "approve, and let calls whose target matches the pattern run without asking, whatever their other input" : "approve, and let exactly this call (the same whole input) run again without asking" : o.text
+        title: o.key === "remember" ? pattern.trim() ? "approve, and let calls whose target matches the pattern run without asking, whatever their other input (* and ? never match ; & | ` $ < > \\ or a line break, and in a path never /: ** does)" : "approve, and let exactly this call run again without asking (a Bash description or timeout may differ; any other field may not)" : o.text
       },
       o.text
     ))),
@@ -101,7 +101,7 @@ function ApprovalCard({ d, busy, onAnswer, answerable }) {
         "data-approval-pattern": true,
         disabled: locked,
         onChange: (e) => setPattern(e.target.value),
-        placeholder: "empty: remember exactly this call. A glob widens it to this " + (ctx.target_kind || "target") + " with any other input: * any run of characters, ? one"
+        placeholder: "empty: remember exactly this call. A glob widens it to this " + (ctx.target_kind || "target") + " with any other input: * any run of characters and ? one, never ; & | ` $ < > \\ or a line break" + (ctx.target_kind === "path" ? "; in a path * stays in one directory, ** crosses, .. never matches" : "")
       }
     ), ctx.pattern && /* @__PURE__ */ React.createElement(
       "button",

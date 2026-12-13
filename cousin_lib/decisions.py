@@ -479,6 +479,7 @@ def answer(decision_id, *, answer=None, option=None, user, via="the CLI", patter
     who = str(user or "").strip() or "operator"
     now = _now()
     added = {}
+    copy = []
 
     def work(conn):
         row = _fetch(conn, decision_id)
@@ -513,11 +514,17 @@ def answer(decision_id, *, answer=None, option=None, user, via="the CLI", patter
                 from cousin_lib import approvals
                 added.update(approvals.add_standing(conn, row, pattern=pattern, by=who,
                                                     reason=free, now=_clock()))
+            # the audit event commits with the answer, never after it
+            from cousin_lib import approvals
+            answered = _fetch(conn, row["id"])
+            copy.append(approvals.audit_row(conn, row["cousin"], "answer",
+                                            **approvals.answer_fields(answered, added or None)))
+            return answered
         return _fetch(conn, row["id"])
     row = _write(root, work)
     if row["kind"] == APPROVAL:
         from cousin_lib import approvals
-        approvals.audit_answer(root, row, standing=added or None)
+        approvals.audit_copy(root, row["cousin"], copy[0])
         row["delivery"] = "runner"
         return row
     _remember(root, row)

@@ -134,8 +134,8 @@ function ApprovalCard({ d, busy, onAnswer, answerable }) {
           <button key={o.key} className={"btn" + (o.key === "deny" ? " danger" : o.key === "once" ? " primary" : "")}
                   disabled={locked} data-option={o.key}
                   onClick={() => send(o.key)} title={o.key === "remember"
-                    ? (pattern.trim() ? "approve, and let calls whose target matches the pattern run without asking, whatever their other input"
-                                      : "approve, and let exactly this call (the same whole input) run again without asking")
+                    ? (pattern.trim() ? "approve, and let calls whose target matches the pattern run without asking, whatever their other input (* and ? never match ; & | ` $ < > \\ or a line break, and in a path never /: ** does)"
+                                      : "approve, and let exactly this call run again without asking (a Bash description or timeout may differ; any other field may not)")
                     : o.text}>
             {o.text}
           </button>
@@ -146,7 +146,8 @@ function ApprovalCard({ d, busy, onAnswer, answerable }) {
         <textarea className="txt mono" rows={pattern.includes("\n") ? 4 : 1} style={{ flex: 1 }}
                   value={pattern} data-approval-pattern disabled={locked}
                   onChange={e => setPattern(e.target.value)}
-                  placeholder={"empty: remember exactly this call. A glob widens it to this " + (ctx.target_kind || "target") + " with any other input: * any run of characters, ? one"} />
+                  placeholder={"empty: remember exactly this call. A glob widens it to this " + (ctx.target_kind || "target") + " with any other input: * any run of characters and ? one, never ; & | ` $ < > \\ or a line break"
+                               + (ctx.target_kind === "path" ? "; in a path * stays in one directory, ** crosses, .. never matches" : "")} />
         {ctx.pattern && <button className="btn ghost" disabled={locked} data-approval-widen
                                 onClick={() => setPattern(ctx.pattern)}
                                 title="fill the box with this target, to edit it into a wider glob">use the target</button>}

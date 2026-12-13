@@ -1562,10 +1562,16 @@ What it is and is not:
   the policy itself and records nothing for a call the policy denies; for a
   call it asks about, it waits for the same answer and records the call only
   if you approve it.
-- The CLI gives a `PreToolUse` callback 60 seconds unless told otherwise.
-  The runner sets both of its `PreToolUse` matchers to `ask_timeout_s` plus
-  60 seconds, so a call that waits for you is ended by the runner's own
-  deadline (a deny with a reason), never cut by the CLI's.
+- The Agent SDK gives a hook matcher 60 seconds unless told otherwise (its
+  documented default). The runner sets both of its `PreToolUse` matchers to
+  `ask_timeout_s` plus 60 seconds, so a call that waits for you is ended by
+  the runner's own deadline (a deny with a reason), never cut by the CLI's.
+  Checked live against the pinned SDK and CLI (0.2.180, 2.1.321): a
+  callback that took 120 seconds under a 300-second matcher timeout was
+  waited for, and its command ran. An interrupt while a callback waits
+  cancels the callback and ends the turn with the call refused; the runner
+  also ends its own wait on an interrupt, so it does not rely on that. A
+  deny's reason reaches the model as the tool's error.
 - Beside policy.toml, two rules are built in, both for a subagent only (a
   call whose hook input carries `agent_id`), and both checked before the
   file:

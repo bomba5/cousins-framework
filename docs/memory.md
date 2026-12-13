@@ -911,9 +911,10 @@ any of them. It does that twice: for operator and person threads, and
 for every other thread, so a flood of loop rows cannot push your
 message out. A message scores on how many of the query's words it holds
 and on a BM25 worked out over the visible messages. Operator and person
-threads come first; a peer's, a loop's, a schedule's, a meeting's, a
-channel's and the system thread's weigh half. They are ranked lower,
-never left out. A message that holds the whole query as you wrote it
+threads weigh full; a peer's, a loop's, a schedule's, a meeting's, a
+channel's and the system thread's weigh half. So they rank lower for the
+same match, though a strong one can still outrank a weak operator hit,
+and they are never left out. A message that holds the whole query as you wrote it
 counts double. A hit shows its rank, not its score.
 
 The index is SQLite FTS5 in `data/chat-search.db`. It follows chat.db's
@@ -975,19 +976,26 @@ tools (which run the CLI), read the inbox rows a runner holds at that
 moment and the pane's live turn. While a runner runs for the cousin and
 neither says anything, a CLI search finds nothing too: a background
 command of a turn that ended does not get the operator's view.
-`--thread T` adds a thread to those, so it can only narrow what is
-searched. Only with no runner running for the cousin (you at a shell)
-is a CLI search an operator's: what an operator turn may see. The
+Only with no runner running for the cousin (you at a shell) is a CLI
+search an operator's: what an operator turn may see. `--thread T`
+narrows whichever view that is: a hit must be visible to the view and to
+a turn on T. So from your shell `--thread person:sam` finds Sam's
+thread only with the opt-in above, and nothing without it. The
 console is the exception: it has no per-user permissions, and its memory
 explorer search with "chat history" shows every thread, people's
 included, whatever the opt-in says ([console](console.md#operator-actions)).
 
 This is a rule about what the search hands out. It is not a wall: a
 cousin with a shell can read its own `data/chat.db`. Another cousin's
-history is never searched: every search reads one home, and `--home`
-with `--collection chat` must be the caller's own `COUSIN_HOME` (another
-cousin's is refused, exit 2, and nothing is read or written there). So a
-private cousin's chat never reaches anyone else's search.
+history is not searched: every search reads one home, and `--home` with
+`--collection chat` must be the caller's own `COUSIN_HOME` (another
+cousin's is refused, exit 2, and nothing is read or written there). That
+check rests on `COUSIN_HOME`, which every cousin process runs with. A
+process that unsets it (`env -u COUSIN_HOME`) is taken for your shell,
+and `--home` is then not checked: a cousin that does this on purpose can
+search another cousin's history, as it could read that cousin's
+`data/chat.db` under the same user. Separate users per cousin are the
+wall; this check only keeps a search from crossing by mistake.
 
 A search without `--collection chat` never reads the chat history, and
 neither does proactive recall.

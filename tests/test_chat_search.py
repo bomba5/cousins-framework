@@ -559,6 +559,31 @@ class TestTool(ChatCase):
         self.assertEqual(rc, 0)
         self.assertNotIn("drawer", out.getvalue())
 
+    def test_the_cli_thread_flag_never_opens_a_thread_the_view_hides(self):
+        # from the operator's shell (no runner) a person's thread is hidden
+        # by default: naming it with --thread must not open it
+        from cousin_lib import memory
+        self.say("ana", "Ana", "the alarm code is in the drawer")
+        self.say("sam", "Sam", "where is the alarm manual")
+        os.environ["COUSIN_HOME"] = str(self.home)
+
+        def run():
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                rc = memory.memory_main(["search", "alarm", "--collection", "chat",
+                                         "--thread", "person:Sam"])
+            self.assertEqual(rc, 0)
+            return out.getvalue()
+        text = run()
+        self.assertNotIn("manual", text)
+        self.assertNotIn("drawer", text)
+        # with the opt-in the view holds Sam's thread, and --thread keeps
+        # only it
+        opt_in(self.home)
+        text = run()
+        self.assertIn("manual", text)
+        self.assertNotIn("drawer", text)
+
     def test_the_tool_definition_names_chat_and_is_the_same_every_time(self):
         registry = self.ctx(Turn()).registry
         first = json.dumps(tools.tool_definitions(registry), sort_keys=True)

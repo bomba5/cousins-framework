@@ -1564,7 +1564,13 @@ def _cmd_search_chat(args, home):
         print("cousin-memory: the chat collection searches only your own home (%s), not %s"
               % (own, home), file=sys.stderr)
         return 2
-    audiences = tuple(chat_search.cli_audiences(home)) + tuple(args.thread or ())
+    # --thread narrows: the view this process has (the operator's, `()`,
+    # written out as an operator-level audience so the thread is added to
+    # it, not put in its place) and a turn on each thread given, together
+    base = tuple(chat_search.cli_audiences(home))
+    if args.thread and not base:
+        base = ("system",)
+    audiences = base + tuple(args.thread or ())
     try:
         if args.around:
             print(chat_search.around_text(home, args.around, context=args.context,

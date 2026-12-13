@@ -88,7 +88,11 @@ class ApprovalCase(HermeticCase):
             deadline = time.monotonic() + 20
             while time.monotonic() < deadline:
                 rows = self._open() if decisions.db_path(self.root).exists() else []
-                if rows:
+                # the request row is written just before the runner reports
+                # waiting_permission: answer once both are there, as an
+                # operator would (a row seen a moment early is not a fault)
+                if rows and (seen is None or self.machine.state == "waiting_permission"
+                             or time.monotonic() > deadline - 15):
                     if seen is not None:
                         seen.append((rows[0], self.machine.state))
                     decisions.answer(rows[0]["id"], option=option, answer=note, user="ana",

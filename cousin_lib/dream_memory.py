@@ -86,7 +86,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from cousin_lib import jsonl
-from cousin_lib import memory, memory_lock, perimeter, raw_fold
+from cousin_lib import memory, memory_lock, memory_rubric, perimeter, raw_fold
 
 # memory/.dream-ledger.json
 LEDGER_PARTS = ("memory", ".dream-ledger.json")
@@ -1102,10 +1102,15 @@ is for.
   picking a side.
 - A tool error is a refusal, not a hiccup to retry: a write the store
   turned down was not written. Do not get it another way.
+- What you write (a merge's `fact`, a `remember`) follows the rubric
+  below. A claim merged from claims that are not all certain is written
+  at level hypothesis.
 
 Every change is recorded with its ids before your session ends, and the
 operator can undo the whole pass. Write `why` as the sentence you would
-want to read later: what superseded what, and why."""
+want to read later: what superseded what, and why.
+
+""" + memory_rubric.STORE
 
 _TENSION_HEAD = """\
 Open disagreements among the topics in this slice (memory.tensions found

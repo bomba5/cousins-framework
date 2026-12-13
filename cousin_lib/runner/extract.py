@@ -33,7 +33,7 @@ import re
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 
-from cousin_lib import compact, memory, memory_lock, transcript_mine
+from cousin_lib import compact, memory, memory_lock, memory_rubric, transcript_mine
 
 WINDOW_CAP = 24                          # new raw entries per rolling window
 WINDOW_S = 86400
@@ -276,12 +276,14 @@ def idle_turn(entries):
 
 
 def proposal_text(sentences):
-    """The row's body: the sentences, and the ask."""
+    """The row's body: the sentences, the ask, and the memory rubric the
+    answer follows (memory_rubric.STORE, static)."""
     lines = [PROPOSAL_MARK + " Your last turn reached conclusions that are not in memory yet:"]
     lines += ["- %s" % s for s in sentences]
     lines.append("If one is worth keeping, record it now with the memory tool (remember, or"
-                 " decide with its reasoning) under a topic you would search for later. If"
-                 " none is, end the turn without a reply.")
+                 " decide with its reasoning) under a topic you would search for later, by"
+                 " the rubric below. If none is, end the turn without a reply.")
+    lines += ["", memory_rubric.STORE]
     return "\n".join(lines)
 
 

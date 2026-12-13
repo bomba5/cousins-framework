@@ -1540,7 +1540,9 @@ class OpencodeRunner:
             return "clean"
         why = run.error[1] if run.error else "the model finished its turn without calling handoff"
         _rollover.write_emergency_handoff(self.home, name=self.tool_context.name, reason=why,
-                                          tail=self._session_tail())
+                                          tail=self._session_tail(),
+                                          operator=_rollover.safe_operator_messages(
+                                              self.inbox, self.home))
         self.stream.append("rollover", {"phase": "handoff", "handoff": "emergency", "why": why})
         return "emergency"
 

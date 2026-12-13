@@ -187,6 +187,17 @@ class Inbox:
                                 (source, QUEUED, CLAIMED)).fetchall()
         return [_row(r) for r in rows]
 
+    def delivered(self, *, kind, source, limit):
+        """The newest `limit` rows on threads of `kind` from `source` that
+        closed as delivered (the model was given them), newest first."""
+        from cousin_lib.delivery import DELIVERED
+        with self._db() as conn:
+            rows = conn.execute("SELECT %s FROM inbox WHERE %s = ? AND source = ?"
+                                " AND state = ? AND outcome = ? ORDER BY id DESC LIMIT ?"
+                                % (", ".join(_COLUMNS), _KIND_SQL),
+                                (kind, source, DONE, DELIVERED, int(limit))).fetchall()
+        return [_row(r) for r in rows]
+
     def done(self, inbox_id, outcome, detail=""):
         with self._db() as conn:
             conn.execute(

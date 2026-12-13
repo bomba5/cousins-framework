@@ -93,6 +93,13 @@ a recurring prompt or command from a cousin's `[[loops]]`, run by
 the loops daemon (`cousin-loops`); heartbeats and daily flips are its too. See
 [jobs-and-loops.md](jobs-and-loops.md).
 
+### memory rubric
+
+the framework's written rules for what a memory may say and at which truth
+level, and for how a handoff marks what is not verified. Every prompt that
+asks a model to write, judge or hand off memory carries it. See
+[memory.md](memory.md#what-gets-saved).
+
 ### monitor loop
 
 a loop with a `monitor` script. When the loop is due, the

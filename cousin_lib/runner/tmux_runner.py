@@ -1538,7 +1538,9 @@ class TmuxRunner:
         if self._live is not None:
             self._send_interrupt()
         tail = transcript.TranscriptStore(self._path, self._session_id).tail_text(self._session_id)
-        _rollover.write_emergency_handoff(self.home, name=self.home.name, reason=why, tail=tail)
+        said = _rollover.safe_operator_messages(self.inbox, self.home)
+        _rollover.write_emergency_handoff(self.home, name=self.home.name, reason=why, tail=tail,
+                                          operator=said)
         self.stream.append("rollover", {"phase": "handoff", "handoff": "emergency", "why": why})
         return "emergency"
 

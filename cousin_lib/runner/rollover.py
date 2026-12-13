@@ -17,7 +17,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from cousin_lib import atomic
+from cousin_lib import atomic, memory_rubric
 from cousin_lib.delivery import Item
 from cousin_lib.runner import wake
 
@@ -92,6 +92,8 @@ class Hysteresis:
 
 
 def handoff_request_text(reason):
+    """The handoff request: the reason, the ask, then the memory rubric's
+    handoff form (memory_rubric.HANDOFF, static). Every lane sends it."""
     reason = str(reason or "rollover").strip()
     ask = ("Call the `handoff` tool now, exactly once, with position, next_action and"
            " status, plus learned (a list of objects, each with topic and fact) when you"
@@ -99,10 +101,12 @@ def handoff_request_text(reason):
            " generation starts from what you write; nothing else is needed from you"
            " in this turn.")
     if is_bequest(reason):                       # a bequest: quoted whole, answered in the tool
-        return ("Your generation is ending. The framework's request, verbatim:\n\n%s\n\n"
+        text = ("Your generation is ending. The framework's request, verbatim:\n\n%s\n\n"
                 "Answer it through the handoff tool (what it asks you to write goes in"
                 " `position`). %s" % (reason, ask))
-    return "Your generation is ending (%s). %s" % (reason, ask)
+    else:
+        text = "Your generation is ending (%s). %s" % (reason, ask)
+    return text + "\n\n" + memory_rubric.HANDOFF
 
 
 class HandoffBox:
@@ -139,11 +143,85 @@ class HandoffBox:
         self._loop = self._event = None
 
 
-def write_emergency_handoff(home, *, name, reason, tail):
+# The operator's own last words, quoted verbatim in an emergency handoff
+# (the memory rubric's "verbatim" rule, kept by the framework when the
+# model wrote no handoff). They lead the file, so the digest's 1500
+# characters of data/handoff.md reach them first.
+OPERATOR_MESSAGES = 3           # the newest operator chat messages quoted
+OPERATOR_CHARS = 1200           # all of them together
+OPERATOR_SCAN = 50              # delivered operator-thread chat rows read to find them
+TAIL_CHARS = 2000               # the session's last assistant words
+
+
+def operator_messages(inbox, home, *, keep=OPERATOR_MESSAGES):
+    """The operator's last `keep` chat messages the model was given,
+    oldest first, each {"thread", "at", "body"}, from the INBOX STORE:
+    rows on the operator's own thread, source `chat`, sent by the
+    operator `cousin.toml` names, closed as delivered. The body is the
+    row's body as stored, never the transcript's text, so a line inside
+    another message (a person's, a context block, a tool's output) that
+    looks like an operator header is never taken for the operator's
+    words. No operator configured means no quotes."""
+    from cousin_lib.config import CousinConfig
+    from cousin_lib.delivery import parse_thread
+    from cousin_lib.server.storage import normalize_chat_user
+    operator = CousinConfig.load(Path(home)).operator_name
+    if not operator or not keep:
+        return []
+    want = normalize_chat_user(operator)
+    found = []
+    for row in inbox.delivered(kind="operator", source="chat", limit=OPERATOR_SCAN):
+        _kind, key = parse_thread(row["thread_id"])
+        body = str(row.get("body") or "")
+        if normalize_chat_user(key) != want or normalize_chat_user(row.get("sender")) != want \
+                or not body.strip():
+            continue
+        at = datetime.fromtimestamp(row["created_at"], timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+        found.append({"thread": row["thread_id"], "at": at, "body": body.strip("\n")})
+        if len(found) >= keep:
+            break
+    return list(reversed(found))
+
+
+def quote_operator(messages, *, chars=OPERATOR_CHARS):
+    """The messages as Markdown quotes, oldest first: the newest that fit
+    in `chars` of body together, and the newest one always, cut at
+    `chars` with a note when it is longer alone."""
+    picked, used = [], 0
+    for m in reversed(list(messages)):
+        body = m["body"]
+        if picked and used + len(body) > chars:
+            break
+        if len(body) > chars:
+            body = body[:chars] + "\n[... %d more characters not quoted]" % (len(m["body"]) - chars)
+        picked.append(dict(m, body=body))
+        used += len(body)
+    out = []
+    for m in reversed(picked):
+        out.append("%s%s:" % (m["thread"], " at %s" % m["at"] if m.get("at") else ""))
+        out += ["> %s" % line if line else ">" for line in m["body"].split("\n")]
+        out.append("")
+    return out
+
+
+def safe_operator_messages(inbox, home):
+    """operator_messages, or [] when the store or the config cannot be
+    read: the emergency handoff is written whatever happens here."""
+    try:
+        return operator_messages(inbox, home)
+    except Exception:  # noqa: BLE001 - a fallback never fails the fallback
+        return []
+
+
+def write_emergency_handoff(home, *, name, reason, tail, operator=()):
     """The framework's emergency handoff, marked degraded, from the session
-    store's tail: a real signal loss, never the normal flow."""
+    store's tail: a real signal loss, never the normal flow. `operator`
+    (operator_messages' list) is quoted verbatim ahead of the tail: the
+    model wrote no handoff, so the operator's own words are what the
+    next generation must not lose."""
     path = Path(home) / "data" / "handoff.md"
     path.parent.mkdir(parents=True, exist_ok=True)
+    quoted = quote_operator(operator)
     atomic.write_text(path, "\n".join([
         "# EMERGENCY HANDOFF (framework-generated)",
         "degraded_state: true",
@@ -151,8 +229,14 @@ def write_emergency_handoff(home, *, name, reason, tail):
         "generated_at: %s" % datetime.now(timezone.utc).isoformat(),
         "cousin: %s" % name,
         "",
+        "## The operator's last messages (verbatim, oldest first)",
+        "",
+        "Already delivered to the last generation, which may or may not have acted on"
+        " them: context to check against STATUS.md, not new requests.",
+        "",
+        *(quoted or ["(none found in the session)", ""]),
         "## Observed activity (session store tail)",
-        tail[-2000:] if tail else "(no transcript)",
+        tail[-TAIL_CHARS:] if tail else "(no transcript)",
     ]) + "\n")
     return path
 

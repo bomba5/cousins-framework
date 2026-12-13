@@ -15,9 +15,11 @@ class Turn:
         self._rows = []
         self._active = False
         self._started = None
+        self._last = ()
 
     def begin(self, row):
         with self._lock:
+            self._last = ()
             self._rows = [dict(row)]
             self._active = True
             self._started = time.time()
@@ -30,6 +32,9 @@ class Turn:
 
     def end(self):
         with self._lock:
+            # the ended turn's threads, until the next begin: what a tool
+            # call after the result (a background subagent's) answers to
+            self._last = tuple(dict.fromkeys(r["thread_id"] for r in self._rows))
             self._rows = []
             self._active = False
             self._started = None
@@ -51,6 +56,13 @@ class Turn:
                 if r["thread_id"] not in out:
                     out.append(r["thread_id"])
             return self._active, tuple(out), self._started
+
+    @property
+    def last_threads(self):
+        """The threads of the turn that ended last, () once another began
+        (or before any ended)."""
+        with self._lock:
+            return self._last
 
     @property
     def active(self):

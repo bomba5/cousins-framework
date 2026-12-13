@@ -17,6 +17,15 @@ the self-portrait, the active state and recent memory. It
 is rebuilt from disk at every flip and rollover. See
 [reference/lifecycle.md](reference/lifecycle.md).
 
+### chat search
+
+a cousin's search over its own chat history: `cousin-memory search
+--collection chat`, or the memory tool's `search` with `collection:
+"chat"`. It returns only the threads the live turn may see: in a
+person's turn, that person's thread alone; in the operator's turn, no
+person's thread unless the cousin opts in. See
+[memory.md](memory.md#chat-history).
+
 ### console
 
 the web interface over the whole install (`cousin-console`): the

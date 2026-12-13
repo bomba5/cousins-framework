@@ -859,7 +859,13 @@ The routes below are the operator's side of `cousin-memory`, `cousin-self-portra
 
 ### `GET /api/memory/<slug>/search`
 
-Query `q` (required, else `400`), `top` (default 10, at most 50), `collection` (`memory`, `notes`, `harness` or `raw`; anything else `400`). The library search (`cousin-memory search`): keyword always, meaning when `config/embedding.toml` sets it up, fused by rank. `{"query", "hits", "semantic": "on"|"off"|"broken", "notice"}`. Each hit is `{"collection", "rel", "score", "similarity", "snippet", "legs"}`: `rel` is relative to the home (to the harness directory for a harness hit, with `layer: "harness"`; a raw hit is `memory/raw/<file>#<line>` and carries `entry` with its topic, content, level, timestamp, cite and id), and `legs` says which search found it, `keyword`, `semantic` or both. `notice` is the degrade line when meaning was promised and could not serve. A console search is not recorded in the cousin's recall log.
+Query `q` (required, else `400`), `top` (default 10, at most 50), `collection` (`memory`, `notes`, `harness`, `raw` or `chat`; anything else `400`). The library search (`cousin-memory search`): keyword always, meaning when `config/embedding.toml` sets it up, fused by rank. `{"query", "hits", "semantic": "on"|"off"|"broken", "notice"}`. Each hit is `{"collection", "rel", "score", "similarity", "snippet", "legs"}`: `rel` is relative to the home (to the harness directory for a harness hit, with `layer: "harness"`; a raw hit is `memory/raw/<file>#<line>` and carries `entry` with its topic, content, level, timestamp, cite and id), and `legs` says which search found it, `keyword`, `semantic` or both. `notice` is the degrade line when meaning was promised and could not serve. A console search is not recorded in the cousin's recall log.
+
+With `collection=chat` it searches the cousin's own chat history instead, as its `chat` collection does ([memory](../memory.md#chat-history)). At most 20 hits come back: `{"query", "collection": "chat", "hits", "semantic": "off", "notice": null}`, each hit `{"collection": "chat", "rank", "id", "thread", "sender", "time", "snippet", "archived"}` (a rank, no score). `id` is the chat message id, or `inbox:<id>` for a turn chat.db does not hold (a loop's prompt, say). The console has no per-user permissions, so it searches every thread, people's included.
+
+### `GET /api/memory/<slug>/chat/around`
+
+Query `id` (a chat hit's `id`, required, else `400`) and `context` (messages on each side, default 3, at most 10). The message and its neighbours on the same thread, oldest first (`cousin-memory search --collection chat --around ID`). Each text is cut at 600 characters: `{"thread", "anchor", "messages": [{"id", "sender", "time", "text", "archived"}]}`. `404` for an id no message has.
 
 ### `GET /api/memory/<slug>/writer`
 

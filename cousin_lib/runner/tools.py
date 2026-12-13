@@ -72,8 +72,50 @@ def _int(a, key, command):
 
 # ------------------------------------------------------------- memory
 
+def chat_audiences(ctx):
+    """The threads a chat search answers to: the live turn's. With no turn
+    live in this process (a background subagent calling after its turn's
+    result), the threads of the inbox rows a runner holds right now and
+    those of the turn that ended last; with none of them, NO_TURN, which
+    sees nothing. This process is a runner, so it never searches as the
+    operator's view outside a turn: it fails closed."""
+    from cousin_lib import chat_search
+    turn = ctx.turn
+    active, live = False, ()
+    if turn is not None and hasattr(turn, "snapshot"):
+        active, live = turn.snapshot()
+    elif turn is not None:
+        active, live = bool(turn.active), tuple(turn.threads)
+    if active and live:
+        return tuple(live)
+    threads = list(chat_search.claimed_threads(ctx.home))
+    for thread in tuple(getattr(turn, "last_threads", ()) or ()):
+        if thread not in threads:
+            threads.append(thread)
+    return tuple(threads) or (chat_search.NO_TURN,)
+
+
+def _m_search_chat(ctx, a):
+    from cousin_lib import chat_search
+    audiences = chat_audiences(ctx)
+    if a.get("around"):
+        try:
+            return chat_search.around_text(ctx.home, _str(a, "around"), audiences=audiences,
+                                           root=ctx.root, as_json=bool(a.get("json")))
+        except chat_search.NotFound as err:
+            raise ValueError(str(err))
+    query = str(_required(a, "query", "search"))
+    top = int(a.get("top") or chat_search.TOP_DEFAULT)
+    return chat_search.search_text(ctx.home, query, top=top, audiences=audiences,
+                                   root=ctx.root, as_json=bool(a.get("json")))
+
+
 def _m_search(ctx, a):
     from cousin_lib import memory, memory_search
+    if a.get("collection") == "chat":
+        return _m_search_chat(ctx, a)
+    if a.get("around"):
+        raise ValueError("search: around reads a chat hit; it goes with collection chat")
     query = str(_required(a, "query", "search"))
     top = int(a.get("top") or 5)
     if a.get("json"):

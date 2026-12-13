@@ -19,7 +19,9 @@ Reinforcement is fail-open; it can never take a search down with it.
 Collections: `memory` (<home>/memory), `notes` (<home>/notes) and
 `harness`, the agent harness's own auto-memory directory for this
 cousin, declared in <root>/config/harness.toml and included only when
-that directory exists. Without a framework root there is no config/
+that directory exists. The `chat` collection of the CLI and the memory
+tool is not here: cousin_lib.chat_search keeps it, scoped by the live
+turn's threads. Without a framework root there is no config/
 and so no harness collection and no semantic leg.
 
 The vector index (<home>/memory/embeddings.json) is incremental and
@@ -1216,7 +1218,13 @@ def search(query, *, top=5, home=None, collection=None, root=None, record=True):
     (a recall or a replay is not a search the cousin made, and must not
     reinforce what it measures). `root`: None
     discovers the framework root (the CLI, the tmux lane); a path is
-    used as given and the environment is never read (the runner)."""
+    used as given and the environment is never read (the runner).
+    The chat history is not one of these collections: it is searched by
+    cousin_lib.chat_search, which takes the live turn's threads, and a
+    call naming `chat` here is refused rather than searched unscoped."""
+    if collection == "chat":
+        raise ValueError("the chat collection is searched by chat_search.search,"
+                         " with the live turn's threads")
     home = Path(home) if home else _home()
     if collection in (None, "raw"):
         from cousin_lib import memory

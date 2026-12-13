@@ -51,6 +51,7 @@ Everything below is relative to the cousin home.
 | Harness auto-memory | the directory `config/harness.toml` names in `auto_memory_dir` | the agent harness itself (switched off by the `sdk` and `tmux` [runner](glossary.md#runner) kinds) | search (a file whose imported copy is current is found as the copy), explorer, `import-auto` |
 | Imported auto-memory | `memory/imported/auto/*.md`, `.manifest.json`, `.baseline.json` | `cousin-memory import-auto --apply` | search (collection `memory`), `import-auto --verify` |
 | Search indexes | `memory/fts_index.db`, `memory/vectors.db` | search, `reindex` | search |
+| Chat search index | `data/chat-search.db` (built from `data/chat.db` and `data/inbox.db`) | a `chat` search, the loops daemon, `reindex` | a `chat` search ([below](#chat-history)) |
 | Recall log | `memory/.recall-log.jsonl`, `memory/.recall-counts.json` | every search | search ranking, explorer |
 | Recall receipts | `data/recall-receipts.jsonl` (rotated to `.1` past 2 MB) | every proactive recall on the `sdk` [lane](glossary.md#lane) | you, after the fact |
 | Trash | `memory/.trash/` | removals from the console explorer | `cousin-memory trash restore` |
@@ -830,13 +831,16 @@ Between boots, the loops daemon's context heartbeat re-sends
 cousin-memory search "descaling"
 cousin-memory search "descaling" --top 10 --collection notes
 cousin-memory search "descaling" --json
+cousin-memory search "descaling" --collection chat
 cousin-memory reindex
 ```
 
 Search covers four collections: `memory` (`memory/**/*.md`), `notes`
 (`notes/**/*.md`), `raw` (the raw store, one unit per entry: every
 `memory/raw/*.jsonl` line and every entry in the monthly archives) and
-`harness` (the harness auto-memory directory, when configured).
+`harness` (the harness auto-memory directory, when configured). A fifth,
+`chat`, is the cousin's own chat history. It is searched only when you
+name it, on its own rules ([chat history](#chat-history)).
 
 A raw entry is indexed on its own rather than as part of its day file,
 because a day mixes unrelated topics, which ranks badly and embeds
@@ -862,6 +866,131 @@ files by the loops daemon: each home is checked every 5 minutes and only
 what changed is embedded, one home at a time, so the embedding service is
 never hit by several homes at once. A search still refreshes the index
 itself if it finds it behind, so you rarely need `reindex`.
+
+### Chat history
+
+A cousin remembers what it wrote down. What was said is in its chat
+history, and `--collection chat` searches that, word for word:
+
+```
+cousin-memory search "spare key" --collection chat
+#   -> 1. operator:ana #57 2026-09-18 14:02 ana
+#         where did we leave the spare key for the boiler room?
+#      read around a hit: around=<its id> (the CLI: --around <its id>)
+cousin-memory search --collection chat --around 57
+cousin-memory search --collection chat --around 57 --context 5 --json
+```
+
+The memory tool takes the same: `search` with `collection: "chat"` and a
+`query`, or with `around` set to a hit's id.
+
+What it searches, all in the cousin's own home:
+
+- every message in `data/chat.db`, both directions, archived ones too.
+  Archiving hides a [thread](glossary.md#thread) in the console; it does
+  not make the cousin forget it.
+- the [turns](glossary.md#turn) chat.db does not hold, from the
+  [inbox](glossary.md#inbox): a loop's or a schedule's prompt, a meeting
+  turn, a tool's channel line, a decision's answers, job and outbox
+  notices. The boot packet, the framework's own notes, and the reaction
+  and hook notices (which name the person who reacted or wrote) are left
+  out. A body that repeats on its thread, such as a daily loop prompt, is
+  kept once, as its newest row.
+
+Each hit gives the thread, the sender, the time, the message id (`57`,
+or `inbox:12` for a turn) and about 200 characters around the match. At
+most 20 hits come back. `--around` (`around` in the tool) gives the
+message and up to 3 messages before and after it on the same thread
+(`--context N`, at most 10). Each one is cut at 600 characters. So a hit
+can be read in context without reading the whole thread.
+
+Ranking looks only at the messages the turn may see, so a hidden
+message never moves a visible one. The search takes the newest 500
+messages that hold every word of the query and the newest 500 that hold
+any of them. It does that twice: for operator and person threads, and
+for every other thread, so a flood of loop rows cannot push your
+message out. A message scores on how many of the query's words it holds
+and on a BM25 worked out over the visible messages. Operator and person
+threads come first; a peer's, a loop's, a schedule's, a meeting's, a
+channel's and the system thread's weigh half. They are ranked lower,
+never left out. A message that holds the whole query as you wrote it
+counts double. A hit shows its rank, not its score.
+
+The index is SQLite FTS5 in `data/chat-search.db`. It follows chat.db's
+change log, so each pass reads only what changed: new rows, edits,
+archive marks and deletions. An inbox row is added once its turn is done.
+Every chat search brings the index up to date first. The loops daemon
+does it too, with the memory indexes, every 5 minutes. A chat.db or an
+inbox that is not the one indexed (replaced, or restored in place from a
+backup) is indexed again from the start: the index keeps the file, its
+first and newest rows, its change counter and its row count, and checks
+them on every pass. An inbox row is read again for 2 minutes after the
+newest one taken, since a row is stamped done before its write lands. `reindex` rebuilds the
+chat index too, and so does deleting the file (at the next search).
+
+#### Who sees which thread
+
+A cousin may talk with several people. What a chat search returns
+depends on the threads of the live turn: a hit comes back only when
+every live thread may see it.
+
+| live thread | may see |
+|---|---|
+| `operator:<name>`, `loop:<name>`, `schedule`, `system` | every thread except `person:` and `channel:` ones; every thread with the opt-in below |
+| `peer:<slug>`, `meeting:<id>` | every thread except `person:` and `channel:` ones |
+| `person:<name>` | that person's thread only |
+| `channel:<name>` | that channel only |
+| a thread id that does not parse | nothing |
+| no live turn while a runner runs for the cousin | nothing |
+
+People's threads are private by default, in both directions. In Sam's
+turn the cousin finds what Sam said and what it answered Sam, and
+nothing from Priya's thread or yours. In your turn, and in a loop's, a
+schedule's or the system's, it finds no person's or channel's thread. A
+turn that folds in two people's messages finds neither person's thread,
+and one that folds a person's message into yours finds nothing of theirs.
+
+To let the operator's turns see people's threads too, opt in per cousin
+in its `cousin.toml` ([configuration](configuration.md#cousintoml)):
+
+```toml
+[chat_search]
+operator_sees_persons = true
+```
+
+Then operator, loop, schedule and system turns see every thread, and a
+turn that folds a person's message into yours sees that person's thread.
+A person's turn still sees only that person's thread. A value that is not
+`true` or `false` is an error, and the search refuses to run. A hit that is left out
+is never counted or named. `--around` on a message the turn may not see
+answers as for one that does not exist. A restricted search says what it
+searched (`scope: person:sam only ...`), never what it left out.
+
+The live turn comes from the [runner](glossary.md#runner). On the `sdk`
+and `opencode` lanes the memory tool reads the runner's own live turn.
+Between turns (a background subagent searching after its turn's result)
+it takes the threads the runner holds and those of the turn that ended
+last, and with neither it finds nothing. The CLI, and the `tmux` lane's
+tools (which run the CLI), read the inbox rows a runner holds at that
+moment and the pane's live turn. While a runner runs for the cousin and
+neither says anything, a CLI search finds nothing too: a background
+command of a turn that ended does not get the operator's view.
+`--thread T` adds a thread to those, so it can only narrow what is
+searched. Only with no runner running for the cousin (you at a shell)
+is a CLI search an operator's: what an operator turn may see. The
+console is the exception: it has no per-user permissions, and its memory
+explorer search with "chat history" shows every thread, people's
+included, whatever the opt-in says ([console](console.md#operator-actions)).
+
+This is a rule about what the search hands out. It is not a wall: a
+cousin with a shell can read its own `data/chat.db`. Another cousin's
+history is never searched: every search reads one home, and `--home`
+with `--collection chat` must be the caller's own `COUSIN_HOME` (another
+cousin's is refused, exit 2, and nothing is read or written there). So a
+private cousin's chat never reaches anyone else's search.
+
+A search without `--collection chat` never reads the chat history, and
+neither does proactive recall.
 
 ### Semantic search
 

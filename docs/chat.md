@@ -64,6 +64,15 @@ What a cousin keeps, all under its home:
 There's no retention policy on any of it. Old threads can be archived
 (hidden, not deleted) from the console.
 
+The cousin can search its own history, archived threads included:
+`cousin-memory search "..." --collection chat`, or the memory tool's
+`search` with `collection: "chat"`. It finds only the threads the live
+[turn](glossary.md#turn) may see. In one person's turn it never finds another person's
+messages, and in the operator's turns it finds no person's messages
+unless the cousin opts in. How it ranks, how to read around a hit and the full rule are in
+[memory](memory.md#chat-history). The index it keeps is
+`data/chat-search.db`.
+
 ## How a message reaches the cousin
 
 A send takes `{"user": "ana", "message": "..."}`. The console,

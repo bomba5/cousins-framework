@@ -166,8 +166,17 @@ SHIPPED_BEFORE = {
         {'level': '--level', 'cite': '--cite', 'derived_from': '--derived-from'},
         {'level': '--level', 'cite': '--cite'},
     ),
+    ('tools.memory.commands.search', 'options'): (
+        {'top': '--top', 'collection': '--collection', 'json': '--json'},
+    ),
     ('tools.memory.commands.why', 'options'): (
         {'json': '--json'},
+    ),
+    ('tools.memory.properties', 'collection'): (
+        {'type': 'string', 'enum': ['memory', 'notes', 'harness'], 'description': 'limit to one collection (search)'},
+    ),
+    ('tools.memory.properties', 'collection.description'): (
+        'limit to one collection (search)',
     ),
     ('tools.memory.properties', 'depth'): (
         {'type': 'integer', 'optional': True, 'description': 'hops to walk each way; default the whole chain (why)'},
@@ -188,6 +197,12 @@ SHIPPED_BEFORE = {
     ),
     ('tools.memory.properties', 'keyword.description'): (
         'filter (recall)',
+    ),
+    ('tools.memory.properties', 'query'): (
+        {'type': 'string', 'description': 'search text (search)'},
+    ),
+    ('tools.memory.properties', 'query.description'): (
+        'search text (search)',
     ),
     ('tools.memory.properties', 'topic'): (
         {'type': 'string', 'description': 'decision topic (decide, remember); the topic to retire (obsolete)'},

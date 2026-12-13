@@ -1395,8 +1395,24 @@ _index_worker = {"thread": None, "queue": [], "last": {}, "done": []}
 
 
 def _refresh_one(home):
-    from cousin_lib import memory_search
-    return memory_search.refresh_if_stale(home)
+    """One home's pass: the memory indexes, then the chat history's
+    (chat_search.refresh). What either did, or None when both were
+    current; a chat index that fails is its own error, never the memory
+    pass's."""
+    from cousin_lib import chat_search, memory_search
+    out = memory_search.refresh_if_stale(home)
+    try:
+        chat = chat_search.refresh(home)
+    except Exception as err:  # noqa: BLE001 - reported on the home's health row
+        chat = {"error": "chat index: %s" % err}
+    if chat is None:
+        return out
+    out = dict(out or {})
+    if "error" in chat:
+        out["error"] = chat["error"]
+    else:
+        out["chat"] = chat
+    return out
 
 
 def schedule_index_refresh(now, report, *, homes, refresh=_refresh_one,

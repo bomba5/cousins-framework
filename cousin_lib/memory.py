@@ -1549,10 +1549,55 @@ def _cmd_consolidate(args):
     return _run_distill(home)
 
 
+def _cmd_search_chat(args, home):
+    """`search --collection chat`: the cousin's own chat history
+    (cousin_lib.chat_search), on the threads the live turn may see
+    (chat_search.cli_audiences: what the runner holds now, nothing while
+    a runner runs with no turn live, the operator's view only with no
+    runner), plus each --thread given (which can only narrow it). Only
+    the caller's own home: a --home that is not COUSIN_HOME is refused,
+    so one cousin's shell never searches (nor indexes) another's chat."""
+    from cousin_lib import chat_search
+
+    own = os.environ.get("COUSIN_HOME")
+    if own and Path(own).resolve() != Path(home).resolve():
+        print("cousin-memory: the chat collection searches only your own home (%s), not %s"
+              % (own, home), file=sys.stderr)
+        return 2
+    audiences = tuple(chat_search.cli_audiences(home)) + tuple(args.thread or ())
+    try:
+        if args.around:
+            print(chat_search.around_text(home, args.around, context=args.context,
+                                          audiences=audiences, as_json=args.json))
+        elif args.query:
+            print(chat_search.search_text(home, args.query, top=args.top,
+                                          audiences=audiences, as_json=args.json))
+        else:
+            print("cousin-memory: search needs a query, or --around with --collection chat",
+                  file=sys.stderr)
+            return 2
+    except chat_search.NotFound as err:
+        print("cousin-memory: %s" % err, file=sys.stderr)
+        return 1
+    except ValueError as err:          # a [chat_search] key that is not a boolean
+        print("cousin-memory: %s" % err, file=sys.stderr)
+        return 2
+    return 0
+
+
 def _cmd_search(args):
     from cousin_lib import memory_search
 
     home = _home(args)
+    if args.collection == "chat":
+        return _cmd_search_chat(args, home)
+    if args.around or args.thread or args.context is not None:
+        print("cousin-memory: --around, --thread and --context go with --collection chat",
+              file=sys.stderr)
+        return 2
+    if not args.query:
+        print("cousin-memory: search needs a query", file=sys.stderr)
+        return 2
     hits, notice = memory_search.search(args.query, top=args.top,
                                         home=home,
                                         collection=args.collection)
@@ -1573,6 +1618,10 @@ def _cmd_reindex(args):
     home = _home(args)
     count = memory_search.build_index(home)
     print("indexed %d file(s)" % count)
+    from cousin_lib import chat_search
+    if chat_search.has_history(home):
+        chat = chat_search.sync(home, full=True)
+        print("chat: indexed %d message(s) and %d inbox row(s)" % (chat["chat"], chat["inbox"]))
     config = memory_search._embedding_config()
     if config is None:
         return 0
@@ -1724,12 +1773,21 @@ def memory_main(argv=None):
     parser.add_argument("--home")
     sub = parser.add_subparsers(dest="cmd", required=True)
     p = sub.add_parser("search")
-    p.add_argument("query")
+    p.add_argument("query", nargs="?")
     p.add_argument("--top", type=int, default=5)
     p.add_argument("--collection", default=None,
-                   help="limit to one of memory, notes, harness")
+                   help="limit to one of memory, notes, raw, harness; chat searches"
+                        " the cousin's own chat history (only when named)")
     p.add_argument("--json", action="store_true",
                    help="print the hits as a JSON list")
+    p.add_argument("--around", default=None, metavar="ID",
+                   help="with --collection chat: the messages before and after a"
+                        " chat hit's id (57, or inbox:12) instead of a search")
+    p.add_argument("--context", type=int, default=None, metavar="N",
+                   help="with --around: messages on each side (default 3, at most 10)")
+    p.add_argument("--thread", action="append", metavar="THREAD",
+                   help="with --collection chat: search as a turn on this thread"
+                        " (repeatable; it can only narrow what is searched)")
     p.set_defaults(func=_cmd_search)
     p = sub.add_parser("reindex")
     p.set_defaults(func=_cmd_reindex)

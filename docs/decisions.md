@@ -198,8 +198,16 @@ cousin is its home directory's name, never the slug in its `cousin.toml`
     `/srv/c/notes/*` covers `/srv/c/notes/a.md`, but not
     `/srv/c/notes/deep/b.md` (that takes `/srv/c/notes/**`) and not
     `/srv/c/notes/../.bashrc`;
-  - `[...]` is one of the characters listed; `[!...]` is any other, never
-    a control character (nor `/` in a path).
+  - `[...]` is one of the characters listed or in a range (`[0-9]`,
+    `[a-z]`); a range never reaches a control character (nor `/` in a
+    path), but one you list yourself counts. `[!...]` is any other
+    character, never a control character (nor `/` in a path);
+  - `*` still covers any argument, flags included: `git push origin *`
+    covers `git push origin main --receive-pack=...` too. Write out the
+    flags you mean, or keep the default (exactly this call);
+  - the normalising is lexical (`.` and `..` are worked out on the text,
+    and **use the target** offers the path that way too); a symlink is not
+    followed, so a link inside an approved directory can point outside it.
 
   A pattern on a `Write`'s path still lets any content be written there.
 

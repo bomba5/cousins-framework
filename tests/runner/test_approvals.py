@@ -437,6 +437,38 @@ class TestWhatAPatternCovers(ApprovalCase):
         self.assertFalse(approvals.matches({"match": "glob", "pattern": notes},
                                            "/srv/c/notes/../.bashrc", "sha"))
 
+    def test_a_set_takes_ranges_that_never_reach_control_syntax(self):
+        g = approvals.glob_matches
+        self.assertTrue(g("make release-[0-9]", "make release-5", "command"))
+        self.assertFalse(g("make release-[0-9]", "make release--", "command"))
+        self.assertTrue(g("make [a-c]", "make b", "command"))
+        self.assertFalse(g("make [a-c]", "make d", "command"))
+        self.assertTrue(g("make [-a]", "make -", "command"))        # a - first is itself
+        self.assertFalse(g("make [9-0]", "make 5", "command"))      # a reversed range is empty
+        # a range over control syntax does not reach it; a listed one counts
+        self.assertFalse(g("a[ -~]b", "a;b", "command"))
+        self.assertTrue(g("a[ -~]b", "a=b", "command"))
+        self.assertTrue(g("a[;]b", "a;b", "command"))
+        # negated: outside the set, never a control character
+        self.assertFalse(g("v[!0-9]", "v5", "command"))
+        self.assertTrue(g("v[!0-9]", "vx", "command"))
+        self.assertFalse(g("v[!0-9]", "v;", "command"))
+        # in a path a range never crosses a directory ('.' to '0' spans '/')
+        self.assertFalse(g("/srv/c[.-0]x", "/srv/c/x", "path"))
+        self.assertTrue(g("/srv/c/[a-z].md", "/srv/c/q.md", "path"))
+
+    def test_the_offered_path_is_normalised_and_matches_its_own_call(self):
+        call = {"file_path": "/srv/c/./notes/a.md", "content": "x"}
+        row = approvals.request(self.root, "wren", self.home, tool_name="Write",
+                                tool_input=call, rule="Write", reason="r",
+                                timeout_s=900, standing_days=30)
+        offered = row["context"]["pattern"]
+        self.assertEqual(offered, "/srv/c/notes/a.md")
+        kind, target = approvals.target_of("Write", call)
+        self.assertTrue(approvals.glob_matches(offered, target, kind))
+        # the operator's own pattern is read normalised too
+        self.assertTrue(approvals.glob_matches("/srv/c/./notes/*", target, kind))
+
     def test_the_offered_target_still_matches_itself(self):
         for kind, target in (("command", "a; b | c && d $(e) `f` > g\nh"),
                              ("path", "/srv/site/[draft]*.html")):

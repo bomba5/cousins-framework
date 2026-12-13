@@ -264,20 +264,64 @@ class TestOperatorWords(HermeticCase):
         self.assertEqual(self.bodies(), [])
 
     def test_a_long_one_is_cut_with_a_note_and_older_ones_give_way(self):
-        lines = rollover.quote_operator([{"thread": "operator:Ana", "at": None, "body": "x" * 50}],
-                                        chars=10)
-        self.assertEqual(lines[1], "> " + "x" * 10)
-        self.assertIn("40 more characters not quoted", lines[2])
-        said = [{"thread": "operator:Ana", "at": None, "body": b} for b in ("a" * 8, "b" * 8)]
-        quoted = "\n".join(rollover.quote_operator(said, chars=10))
-        self.assertIn("b" * 8, quoted)
-        self.assertNotIn("a" * 8, quoted)
+        [para] = rollover.quote_operator([{"thread": "operator:Ana", "at": None,
+                                           "body": "x" * 500}], room=80)
+        self.assertLessEqual(len(para) + 2, 80)
+        self.assertTrue(para.startswith("operator:Ana:\n> xxx"), para)
+        self.assertRegex(para, r"> \[\.\.\. \d+ more characters not quoted\]$")
+        said = [{"thread": "operator:Ana", "at": None, "body": b} for b in ("a" * 30, "b" * 30)]
+        self.assertEqual(rollover.quote_operator(said, room=60),
+                         ["operator:Ana:\n> " + "b" * 30])            # newest first, alone
+        both = rollover.quote_operator(said, room=1000)
+        self.assertEqual([q[-1] for q in both], ["b", "a"])           # newest first
 
     def test_a_failing_read_is_no_words_never_an_error(self):
         class Broken:
             def delivered(self, **kw):
                 raise OSError("the store is gone")
         self.assertEqual(rollover.safe_operator_messages(Broken(), self.home), [])
+
+
+
+class TestTheDigestShowsTheNewestQuote(HermeticCase):
+    """An emergency handoff through the real state digest (prompt.state_digest,
+    which packs data/handoff.md by paragraph under boot.HANDOFF_CAP): the
+    newest operator quote is always in it, and what is shown is the newest
+    ones, never an older one in place of a newer."""
+
+    def digest(self, sizes, *, reason="handoff timeout (300s)", lines=1):
+        import os
+        from unittest import mock
+        from cousin_lib.runner import prompt
+        home = temp_home(self)
+        root = home.parent.parent
+        (home / "STATUS.md").write_text("# s\n\n## Open loops\n\n- one short loop\n")
+        said = [{"thread": "operator:ana", "at": "2026-12-13 1%d:00 UTC" % i,
+                 "body": "\n".join(["MSG%d " % i + "x" * max(0, n // lines - 5)] * lines)}
+                for i, n in enumerate(sizes)]                      # oldest first, as given
+        rollover.write_emergency_handoff(home, name="wren", reason=reason,
+                                         tail="tail words " * 300, operator=said)
+        with mock.patch.dict(os.environ, {"FRAMEWORK_ROOT": str(root)}):
+            text = prompt.state_digest(home, root=root, slug="wren", generation=1)["text"]
+        return [i for i in range(len(sizes)) if "MSG%d " % i in text], text
+
+    def test_the_newest_is_shown_for_long_and_short_mixes(self):
+        for sizes in ([100, 100, 900], [600, 600], [1100], [5000], [50, 50, 50],
+                      [900, 100, 100], [300, 300, 300]):
+            shown, _text = self.digest(sizes)
+            newest = len(sizes) - 1
+            self.assertIn(newest, shown, sizes)
+            # newest first: the shown ones are the newest few, none skipped
+            self.assertEqual(shown, list(range(newest - len(shown) + 1, newest + 1)), sizes)
+
+    def test_short_ones_are_all_shown(self):
+        self.assertEqual(self.digest([50, 50, 50])[0], [0, 1, 2])
+
+    def test_a_long_reason_and_many_short_lines_still_leave_the_newest(self):
+        shown, text = self.digest([400, 2000], reason="handoff turn failed: " + "e" * 3000,
+                                  lines=200)
+        self.assertIn(1, shown)
+        self.assertIn("more characters not quoted", text)
 
 
 if __name__ == "__main__":

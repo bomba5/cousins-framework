@@ -145,10 +145,13 @@ class HandoffBox:
 
 # The operator's own last words, quoted verbatim in an emergency handoff
 # (the memory rubric's "verbatim" rule, kept by the framework when the
-# model wrote no handoff). They lead the file, so the digest's 1500
-# characters of data/handoff.md reach them first.
+# model wrote no handoff). Newest first, one paragraph each, sized by
+# boot.handoff_room: when the digest gives the handoff block its full cap,
+# the newest quote is in it (cut with a note when it is long), and the
+# older ones follow while they fit. The file holds the same quotes; a
+# layer crowded by open loops can show less (boot.HANDOFF_RESERVE).
 OPERATOR_MESSAGES = 3           # the newest operator chat messages quoted
-OPERATOR_CHARS = 1200           # all of them together
+REASON_CHARS = 300              # the reason line, so a long error never crowds the quotes
 OPERATOR_SCAN = 50              # delivered operator-thread chat rows read to find them
 TAIL_CHARS = 2000               # the session's last assistant words
 
@@ -183,24 +186,48 @@ def operator_messages(inbox, home, *, keep=OPERATOR_MESSAGES):
     return list(reversed(found))
 
 
-def quote_operator(messages, *, chars=OPERATOR_CHARS):
-    """The messages as Markdown quotes, oldest first: the newest that fit
-    in `chars` of body together, and the newest one always, cut at
-    `chars` with a note when it is longer alone."""
-    picked, used = [], 0
+def _quote(m, body):
+    head = "%s%s:" % (m["thread"], " at %s" % m["at"] if m.get("at") else "")
+    return "\n".join([head] + ["> %s" % line if line else ">" for line in body.split("\n")])
+
+
+def _cut_quote(m, limit):
+    """The longest head of the message's body whose quote, with a note of
+    what was left out, is at most `limit` characters (a search: each line
+    adds its "> ", so the length is not linear in the cut). A limit too
+    small for any of it quotes only the note."""
+    body = m["body"]
+
+    def para(keep):
+        return _quote(m, body[:keep].rstrip("\n") + ("\n" if keep else "")
+                      + "[... %d more characters not quoted]" % (len(body) - keep))
+    lo, hi = 0, len(body)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if len(para(mid)) <= limit:
+            lo = mid
+        else:
+            hi = mid - 1
+    return para(lo)
+
+
+def quote_operator(messages, *, room):
+    """The messages (oldest first, as operator_messages gives them) as
+    quote paragraphs, NEWEST first, within `room` characters of
+    paragraphs (boot.handoff_room: each costs its length plus 2). The
+    newest is always there, cut with a note when it does not fit whole;
+    an older one only whole, and the first that does not fit ends the
+    list, so a cut by the digest can only lose the oldest."""
+    out, used = [], 0
     for m in reversed(list(messages)):
-        body = m["body"]
-        if picked and used + len(body) > chars:
-            break
-        if len(body) > chars:
-            body = body[:chars] + "\n[... %d more characters not quoted]" % (len(m["body"]) - chars)
-        picked.append(dict(m, body=body))
-        used += len(body)
-    out = []
-    for m in reversed(picked):
-        out.append("%s%s:" % (m["thread"], " at %s" % m["at"] if m.get("at") else ""))
-        out += ["> %s" % line if line else ">" for line in m["body"].split("\n")]
-        out.append("")
+        para = _quote(m, m["body"])
+        if used + len(para) + 2 <= room:
+            out.append(para)
+            used += len(para) + 2
+            continue
+        if not out:                          # the newest: cut to fit, with a note
+            out.append(_cut_quote(m, room - 2))
+        break
     return out
 
 
@@ -219,25 +246,27 @@ def write_emergency_handoff(home, *, name, reason, tail, operator=()):
     (operator_messages' list) is quoted verbatim ahead of the tail: the
     model wrote no handoff, so the operator's own words are what the
     next generation must not lose."""
+    from cousin_lib import boot
     path = Path(home) / "data" / "handoff.md"
     path.parent.mkdir(parents=True, exist_ok=True)
-    quoted = quote_operator(operator)
-    atomic.write_text(path, "\n".join([
-        "# EMERGENCY HANDOFF (framework-generated)",
-        "degraded_state: true",
-        "reason: %s" % reason,
-        "generated_at: %s" % datetime.now(timezone.utc).isoformat(),
-        "cousin: %s" % name,
-        "",
-        "## The operator's last messages (verbatim, oldest first)",
-        "",
+    reason = " ".join(str(reason).split())
+    if len(reason) > REASON_CHARS:
+        reason = reason[:REASON_CHARS - 3] + "..."
+    lead = [
+        "\n".join(["# EMERGENCY HANDOFF (framework-generated)",
+                   "degraded_state: true",
+                   "reason: %s" % reason,
+                   "generated_at: %s" % datetime.now(timezone.utc).isoformat(),
+                   "cousin: %s" % name]),
+        "## The operator's last messages (verbatim, newest first)",
         "Already delivered to the last generation, which may or may not have acted on"
         " them: context to check against STATUS.md, not new requests.",
-        "",
-        *(quoted or ["(none found in the session)", ""]),
-        "## Observed activity (session store tail)",
-        tail[-TAIL_CHARS:] if tail else "(no transcript)",
-    ]) + "\n")
+    ]
+    quoted = quote_operator(operator, room=boot.handoff_room(lead)) or \
+        ["(none found in the session)"]
+    atomic.write_text(path, "\n\n".join(lead + quoted + [
+        "## Observed activity (session store tail)\n"
+        + (tail[-TAIL_CHARS:] if tail else "(no transcript)")]) + "\n")
     return path
 
 

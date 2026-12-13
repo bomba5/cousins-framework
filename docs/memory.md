@@ -700,9 +700,11 @@ and no MCP server but `dream`, whose four tools are the memory operations:
 | `remember` | writes a claim the slice shows and no live claim on the topic says word for word. `derived_from` optionally names the claims it was read out of. |
 
 What a pass writes (a `merge` fact, a `remember`) follows the
-[rubric](#what-gets-saved), which its prompt carries. A claim it merges from
-claims that are not all certain goes in at hypothesis. What a pass may
-not do is refused in code, whatever the model asks for.
+[rubric](#what-gets-saved), which its prompt carries. The prompt also tells
+it to write a claim merged from claims that are not all certain at level
+hypothesis; the code takes the level the pass gives (conclusion when it
+gives none). What a pass may not do is refused in code, whatever the
+model asks for.
 It acts only on claims shown in its own slice, named by id and written
 before the pass began. It retires only L3 and L4 claims: what the
 operator, the framework or a tool said (L0-L2) is never retired, though a

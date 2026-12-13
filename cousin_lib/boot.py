@@ -374,6 +374,25 @@ def _open_loops_section(status):
 
 ACTIVE_STATE_DEGRADED = "(no active state - degraded boot)"
 HANDOFF_RESERVE = 800
+# The handoff's block in the active-state layer: its heading, where the rest
+# is, and its cap. An emergency handoff sizes its operator quotes by these
+# (handoff_room), so what it promises the digest shows is what it shows.
+HANDOFF_HEADING = "### handoff.md (most recent snapshot)"
+HANDOFF_WHERE = " (in data/handoff.md)"
+HANDOFF_CAP = 1500
+_MORE_WORST = 10 ** 6       # a MORE line's count, sized for any file
+
+
+def handoff_room(lead):
+    """How many characters of paragraphs the handoff block still shows
+    after `lead`, its first paragraphs, within HANDOFF_CAP: what is left
+    once the heading, the lead and a MORE line for the rest are counted.
+    A paragraph that is not the file's last costs its length plus 2 (its
+    own line break and the one joining it). Valid when the block gets its
+    full cap; a layer crowded by open loops can give it less."""
+    lead_chars = sum(len(p) + 1 for p in lead)
+    used = _block_size(HANDOFF_HEADING, lead_chars, len(lead), _MORE_WORST, HANDOFF_WHERE)
+    return HANDOFF_CAP - used - 1
 
 
 def active_state_blocks(home, *, open_loops=_open_loops_section):
@@ -399,8 +418,8 @@ def active_state_blocks(home, *, open_loops=_open_loops_section):
     if handoff:
         # the reserve keeps the handoff's first paragraph (its position)
         # beside a long list of open loops
-        blocks.append(("### handoff.md (most recent snapshot)", _paragraphs(handoff),
-                       " (in data/handoff.md)", 1500, HANDOFF_RESERVE))
+        blocks.append((HANDOFF_HEADING, _paragraphs(handoff), HANDOFF_WHERE, HANDOFF_CAP,
+                       HANDOFF_RESERVE))
     return blocks
 
 

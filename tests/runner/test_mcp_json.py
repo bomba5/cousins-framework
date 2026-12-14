@@ -375,7 +375,29 @@ class TestPolicy(McpCase):
                                     "tool_input": {"entity_id": "light.hall"}}, "t", {}))
             return (out or {}).get("hookSpecificOutput", {}).get("permissionDecision")
         self.assertEqual(decide("mcp__ha__call_service"), "deny")
-        self.assertEqual(decide("mcp__ha__get_state"), "deny")    # ask is enforced as deny
+        # an ask on a user server's tool waits for the operator, like any
+        # other (docs/decisions.md, "Approvals"): here the operator denies it
+        import threading
+        from cousin_lib import decisions
+        root = self.home.parent.parent
+
+        def operator():
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                rows = (decisions.list_decisions(status="open", root=root)
+                        if decisions.db_path(root).exists() else [])
+                if rows:
+                    decisions.answer(rows[0]["id"], option="deny", user="ana",
+                                     authenticated=True, root=root)
+                    return
+                time.sleep(0.02)
+        t = threading.Thread(target=operator, daemon=True)
+        t.start()
+        self.assertEqual(decide("mcp__ha__get_state"), "deny")
+        t.join(5)
+        [row] = decisions.list_decisions(root=root)
+        self.assertEqual((row["kind"], row["context"]["tool"], row["answer_option"]),
+                         ("approval", "mcp__ha__get_state", "deny"))
         self.assertIn(decide("mcp__notes__read"), (None, "allow"))
 
 

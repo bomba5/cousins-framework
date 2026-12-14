@@ -3,6 +3,33 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.16.0 - 2026-12-13
+
+### Added
+
+- **Approvals: `ask` rules ask the operator.** On the `sdk` runner a
+  `policy.toml` `ask` rule no longer acts as a deny. The call opens an
+  approval on the Decisions page and the turn waits in
+  `waiting_permission`: approve once, deny with a note, or approve and
+  remember. A timeout (`ask_timeout_s`, 900 by default) is a deny with
+  the reason given to the model, and a stop, a flip or an interrupt ends
+  the wait as a deny. Only a logged-in console user can answer an
+  approval; with no console users, approvals cannot be answered and
+  every `ask` call is denied at its deadline. `cousin-decision answer`
+  refuses approvals. A standing approval (`standing_approval_days`, 30
+  by default) covers the exact call that was approved unless the
+  operator widens it to a pattern over the target; it is keyed on the
+  cousin's home and can be revoked from the console. Every request,
+  answer, timeout and use is kept in an audit table in the decision
+  register. See [decisions.md](docs/decisions.md#approvals).
+
+### Changed
+
+- **`ask` on the tmux lane is now a deny.** It used to be left out of
+  the tmux CLI's settings, so the tool ran without asking; it is now
+  written into `permissions.deny`. The opencode lane still denies with
+  "approvals need the sdk runner".
+
 ## 4.15.0 - 2026-12-13
 
 ### Added

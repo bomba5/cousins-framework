@@ -21,7 +21,7 @@ refused and the answer names the `${VAR}` reference to write instead; a literal 
 as masked, and a save must replace it). A reference to an account variable
 is refused too: the runner skips such a server.
 
-policy.toml can never deny (or ask for, which is enforced as a deny)
+policy.toml can never deny (or ask for, which holds it or denies it)
 mcp__cousin__handoff, and a change that removes a deny entry, an ask entry
 or turns the outbound filter off answers 409 `needs_confirm` until it is
 sent again with `confirm_loosening`. A change to .mcp.json, policy.toml
@@ -55,6 +55,15 @@ REGISTRY_DEFAULTS = {"ceiling": mcp_server.DEFAULT_CEILING,
                      "timeout": mcp_server.DEFAULT_TIMEOUT,
                      "max_output": mcp_server.DEFAULT_MAX_OUTPUT}
 POLICY_LISTS = ("deny_tools", "deny_bash_patterns", "ask")
+# the numbers an ask reads (runner/policy.py): name -> (default, low, high)
+POLICY_NUMBERS = {"ask_timeout_s": runner_policy.ASK_TIMEOUT_S,
+                  "standing_approval_days": runner_policy.STANDING_DAYS}
+
+
+def _policy_defaults():
+    values = {"deny_tools": [], "deny_bash_patterns": [], "ask": [], "outbound_filter": True}
+    values.update({k: b[0] for k, b in POLICY_NUMBERS.items()})
+    return values
 POLICY_HEADER = ("# policy.toml - what this cousin's model may not do, as code.\n"
                  "# Written from the console; every key is explained in\n"
                  "# templates/policy.toml.example. A guardrail, not a sandbox: the model\n"
@@ -720,8 +729,8 @@ def _template_values(root):
 
 
 def _policy_values(text):
-    """(values, parse error): the four keys as the file writes them."""
-    values = {"deny_tools": [], "deny_bash_patterns": [], "ask": [], "outbound_filter": True}
+    """(values, parse error): the keys as the file writes them."""
+    values = _policy_defaults()
     try:
         data = tomllib.loads(text)
     except tomllib.TOMLDecodeError as err:
@@ -732,6 +741,10 @@ def _policy_values(text):
             values[key] = got
     if isinstance(data.get("outbound_filter"), bool):
         values["outbound_filter"] = data["outbound_filter"]
+    for key in POLICY_NUMBERS:
+        got = data.get(key)
+        if isinstance(got, int) and not isinstance(got, bool):
+            values[key] = got
     try:
         runner_policy.Policy.parse(text)
     except runner_policy.PolicyError as err:
@@ -744,8 +757,10 @@ def policy_answer(home, root):
     body = {"ok": True, "file": runner_policy.FILE, "exists": path.is_file(),
             "etag": _etag(path), "error": None, "lane": _lane(home),
             "protected": runner_policy.HANDOFF_TOOL, "restart_note": RESTART_NOTE,
-            "template": _template_values(root)}
-    values = {"deny_tools": [], "deny_bash_patterns": [], "ask": [], "outbound_filter": True}
+            "template": _template_values(root),
+            "bounds": {k: {"default": b[0], "min": b[1], "max": b[2]}
+                       for k, b in POLICY_NUMBERS.items()}}
+    values = _policy_defaults()
     if path.is_file():
         try:
             values, body["error"] = _policy_values(path.read_text())
@@ -779,6 +794,15 @@ def _policy_in(req):
     if not isinstance(flag, bool):
         raise HttpError(400, "outbound_filter must be true or false")
     values["outbound_filter"] = flag
+    for key, (_default, low, high) in POLICY_NUMBERS.items():
+        # absent: the file keeps what it says (an older client sends none)
+        got = req.body.get(key)
+        if got is None:
+            values[key] = None
+            continue
+        if isinstance(got, bool) or not isinstance(got, int) or not low <= got <= high:
+            raise HttpError(400, "%s must be a whole number from %d to %d" % (key, low, high))
+        values[key] = got
     if problems:
         raise HttpError(400, "%d pattern%s do%s not compile" % (
             len(problems), "" if len(problems) == 1 else "s", "es" if len(problems) == 1 else ""),
@@ -798,7 +822,7 @@ def _write_policy(req, home):
     with _lock(req.server):
         _check_etag(req, path)
         fresh = False
-        old = {"deny_tools": [], "deny_bash_patterns": [], "ask": [], "outbound_filter": True}
+        old = _policy_defaults()
         if path.is_file():
             try:
                 parsed, error = _policy_values(path.read_text())
@@ -819,9 +843,15 @@ def _write_policy(req, home):
                 and req.body.get("confirm_loosening") is not True:
             raise HttpError(409, "this change loosens the policy: send it again with"
                             " confirm_loosening", needs_confirm=True, removed=removed)
+        for key in POLICY_NUMBERS:
+            if values[key] is None:
+                values[key] = old[key]
         present = _keys_in(path) if path.is_file() and not fresh else set()
+        # a number is written only when it changes: a file that never set
+        # one keeps reading the default, never a copy of it
         changes = [("", key, values[key]) for key in runner_policy.KEYS
-                   if key not in present or old[key] != values[key]]
+                   if (key not in present and key not in POLICY_NUMBERS)
+                   or old[key] != values[key]]
         if not changes:
             return
         try:

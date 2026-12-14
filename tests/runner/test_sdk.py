@@ -759,6 +759,56 @@ class TestSdkRunner(HermeticCase):
         self.assertIn(("waiting_permission", "running"), moves())
         self.assertEqual(moves()[-1], ("running", "idle"))
 
+    def test_an_approval_that_waits_holds_waiting_permission_past_a_message(self):
+        """A message settles a CLI permission, not a policy.toml approval
+        that still waits on the operator (approve.Approver.pending)."""
+        r, made = self._runner([[init_msg(), "PAUSE", assistant(text="mid"), "PAUSE",
+                                 assistant(text="done"), result()]])
+        r.start()
+        r.enqueue(self._op("needs approval"))
+        self.assertTrue(self._reached_init(r))
+        self._ask_permission(r)
+        r.approvals._waiting = 1
+        made["client"].resume()
+        self.assertTrue(_wait(lambda: any(e["kind"] == "text" for e in r.events())
+                              and made["client"].paused))
+        self.assertEqual(r.state(), "waiting_permission")
+        r.approvals._waiting = 0
+        made["client"].resume()
+        def moves():
+            return [(e["payload"]["from"], e["payload"]["to"])
+                    for e in r.events() if e["kind"] == "state"]
+        self.assertTrue(_wait(lambda: _results(r) and ("running", "idle") in moves()))
+        self.assertIn(("waiting_permission", "running"), moves())
+
+    def test_a_stop_cancels_an_approval_wait_and_the_hooks_outlast_its_deadline(self):
+        from cousin_lib.runner import approve
+        from cousin_lib.runner.policy import Policy
+        r, _ = self._runner([], policy=Policy(ask=("Bash",), ask_timeout_s=120))
+        self.assertIsNone(r._approval_cancelled())
+        pre = r.options().hooks["PreToolUse"]
+        self.assertEqual({m.timeout for m in pre}, {120 + approve.HOOK_SLACK_S})
+        r.begin_stop()
+        self.assertEqual(r._approval_cancelled(), "the runner is stopping")
+
+    def test_an_interrupt_ends_an_approval_wait_as_a_deny(self):
+        """The runner's own interrupt flag ends the wait: whether the CLI
+        also cancels the hook on an interrupt is not counted on."""
+        from cousin_lib import decisions
+        from cousin_lib.runner.policy import Policy
+        r, _ = self._runner([], policy=Policy(ask=("Bash",), ask_timeout_s=60))
+        r.approvals.poll_s = 0.05
+        r._interrupt_requested = True
+        decision, reason = asyncio.run(r.approvals.decide(
+            {"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_use_id": "t"},
+            rule="Bash", reason="policy.toml: ask lists Bash", timeout_s=60, standing_days=30))
+        self.assertEqual(decision, "deny")
+        self.assertIn("the turn was interrupted", reason)
+        [row] = decisions.list_decisions(root=r.root)
+        self.assertEqual((row["status"], row["closed_reason"], row["cousin"]),
+                         ("withdrawn", "the turn was interrupted", r.home.name))
+        self.assertEqual(r.approvals.pending(), 0)
+
     def test_a_turn_that_times_out_while_waiting_permission_fails_and_recovers(self):
         r, _ = self._runner([[init_msg(), "HANG", result()]], idle_timeout_s=1.0)
         r.start()

@@ -657,6 +657,25 @@ def _name_removed_keys(runner):
           file=sys.stderr)
 
 
+def _close_orphan_approvals(runner):
+    """approvals.close_orphans for this runner's cousin, with a `system`
+    `approvals` event when it closed any. Never fatal: a store that cannot
+    be read leaves them to the console's sweep (approvals.sweep_overdue)."""
+    from cousin_lib import approvals
+    home = Path(runner.home)
+    try:
+        # keyed by the home directory's name, never cousin.toml's slug (the
+        # cousin can edit that, and another cousin's slug would cancel its
+        # requests)
+        n = approvals.close_orphans(getattr(runner, "root", None) or root_for(home), home.name,
+                                    home=home)
+    except Exception:  # noqa: BLE001 - a sweep must never fail a start
+        return
+    if n:
+        runner.stream.append("system", {"subtype": "approvals", "closed": n,
+                                        "why": "the runner that asked was restarted"})
+
+
 def _name_lane_gaps(runner):
     """A kind with no tool gate (perimeter.UNGATED_KINDS) says so at
     start: one `system` `perimeter` event and one stderr line. A warning,
@@ -759,6 +778,10 @@ def _serve(runner, once, harness=None):
                                   held=earlier.get("held"), requeued=True)
             except OSError:
                 pass
+        # An approval this cousin still has open was opened by a runner
+        # that is gone (the lock says none other is alive): nothing waits
+        # on it, so it is closed as cancelled, never left for the operator.
+        _close_orphan_approvals(runner)
         # Before start: the head of this process's stream says what runs
         # here, for a reader with no runner object (runner/status.py).
         # commit_attribution rides along so a reader can

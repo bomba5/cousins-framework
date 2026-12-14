@@ -1945,6 +1945,8 @@ const RP_SYSTEM_LINES = {
   config: p => ["rp-warn", "config · " + (p.key && p.key !== p.where ? (p.where || "") + " " + p.key : (p.key || p.where || "?"))
                            + " is no longer read (2.0.0); cousin-migrate tidy removes it"],
   typing_blocked: p => ["rp-warn", "typing blocked · " + (p.what || "?") + (p.screen ? " (" + p.screen + ")" : "")],
+  // approvals a restarted runner closed at its start (runner/main.py)
+  approvals: p => ["rp-dim", "approvals closed · " + (p.closed || 0) + (p.why ? " · " + rpCut(p.why, 140) : "")],
 };
 const RP_SYSTEM_BOOT = { session: 1 };
 // lines a start writes, kept under its boot group (rpBootGroup)
@@ -1961,6 +1963,13 @@ const RP_KIND_LINES = {
   other: p => ["rp-dim", "SDK message · " + (p.type || "?")],
   permission: p => ["rp-warn", p.tool_name ? "permission asked · " + p.tool_name
                                             : "notification · " + rpCut(p.message || p.event || "", 140)],
+  // an ask rule's approval (runner/approve.py), one line per phase
+  approval: p => [p.phase === "asked" || p.phase === "timeout" ? "rp-warn" : "rp-dim",
+                  "approval" + (p.id != null ? " #" + p.id : "") + " · " + (p.phase || "?")
+                  + (p.tool ? " · " + p.tool : "")
+                  + (p.phase === "standing" && p.standing != null ? " · standing #" + p.standing : "")
+                  + (p.option ? " · " + p.option : "") + (p.by ? " by " + p.by : "")
+                  + (p.why ? " · " + rpCut(p.why, 140) : "")],
 };
 
 // A gate that sent a turn back (hooks.gate_events; the opencode lane's

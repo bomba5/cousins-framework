@@ -29,7 +29,7 @@ import sys
 import threading
 import time
 
-from cousin_lib import decisions, jobs, loops, meetings, tracker
+from cousin_lib import approvals, decisions, jobs, loops, meetings, tracker
 from cousin_lib.config import FrameworkConfig
 from cousin_lib.console import router
 
@@ -152,9 +152,11 @@ def _default_sources(root):
         # what answers still owe (a memory, a turn, a group now due), retried
         # here, in the one poller thread, one pass at a time
         # (an answer younger than ANSWER_GRACE_S is its own request's)
+        # and an approval whose runner died is closed once it is overdue
         "decisions_retry": lambda: (
+            approvals.sweep_overdue(root),
             decisions.redeliver(root=root, min_age=decisions.ANSWER_GRACE_S)
-            if decisions.owed(root=root) else []),
+            if decisions.owed(root=root) else [])[1],
     }
 
 

@@ -13,7 +13,8 @@
 // into a tool error the model sees ("denied by policy: <reason>") and the
 // turn goes on. The decision is policy.Policy.decide's: deny_tools, then
 // deny_bash_patterns against a string `command` argument (any tool but the
-// cousin's own), then ask, which is enforced as deny. Tool names are matched
+// cousin's own), then ask, which is enforced as deny on this lane (approvals
+// need the sdk runner: docs/decisions.md, "Approvals"). Tool names are matched
 // in ONE form, the SDK lane's (`Bash`, `mcp__cousin__reply`), mapped from
 // opencode's (`bash`, `cousin_reply`) by the table the runner renders, so a
 // policy.toml written for either lane means the same on both.
@@ -33,7 +34,7 @@
 
 const ENV = "COUSIN_POLICY_FILE";
 const PREFIX = "denied by policy: ";
-const ASK_SUFFIX = " (no operator approval surface yet: ask is enforced as deny)";
+const ASK_SUFFIX = " (ask is enforced as deny on the opencode lane: approvals need the sdk runner)";
 
 function fs() {
   const get = typeof process !== "undefined" ? process.getBuiltinModule : undefined;

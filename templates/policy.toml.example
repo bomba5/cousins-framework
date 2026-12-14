@@ -19,5 +19,7 @@ deny_bash_patterns = [                                # regexes on any tool's st
     # credential files belong to the same Unix user)
     '\bcousin-account\b',
 ]
-ask = []                                              # operator approval; no approval surface yet: enforced as deny
+ask = []                                              # tools held for the operator's answer (sdk lane; a deny on opencode and tmux)
+ask_timeout_s = 900                                   # an unanswered ask is denied after this (10-3600)
+standing_approval_days = 30                           # how long "approve and remember" holds (1-365)
 outbound_filter = true                                # reply and send cross config/outbound-filter.json

@@ -960,7 +960,9 @@ key to an account. `account` and `api_key_file` together is refused.
 The runner waits at most 10 minutes for the next message of a turn (a stream
 gone silent fails the turn) and puts no limit on a whole turn. These are
 constructor defaults of the SDK runner (`idle_timeout_s`, `turn_timeout_s`),
-not cousin.toml keys. After a result, a row written whose echo has not come
+not cousin.toml keys. While a call waits for your [approval](decisions.md#approvals)
+the idle bound stands still; a `turn_timeout_s`, where one is set, keeps
+running. After a result, a row written whose echo has not come
 waits at most a minute (`carry_idle_s`, a class default): then it goes back
 to the queue on a fresh client resuming the session, instead of failing.
 
@@ -1508,14 +1510,16 @@ write it.
 `bypassPermissions`, so this is where a runner cousin's deny rules live
 instead of a settings file's). The hook fires for every tool call of the
 session, including the calls a subagent makes inside its own turn (the hook
-input then carries `agent_id`), so a deny reaches a subagent too. Four keys,
+input then carries `agent_id`), so a deny reaches a subagent too. Six keys,
 all optional:
 
 | key | default | meaning |
 |---|---|---|
 | `deny_tools` | `[]` | tool names the model may never call; exact name or a `prefix*`. To deny subagents, list both `Task` and `Agent` (the tool's older and newer names) |
 | `deny_bash_patterns` | `[]` | regexes checked against the `command` string of any tool whose input carries one (`Bash`, `PowerShell`, `Monitor`, any other); never against a command a tool builds on the far side (an MCP server that shells out). The cousin's own `mcp__cousin__*` tools are skipped: their `command` is a verb such as `add` or `pass`, not a command line |
-| `ask` | `[]` | tools that need operator approval; there is no approval surface yet, so they are enforced as `deny`, and the reason says so |
+| `ask` | `[]` | tools that need your approval, exact name or a `prefix*`. On the `sdk` lane each call waits for your answer on the console's Decisions page (approve once, deny, approve and remember) and runs only if you approve; see [approvals](decisions.md#approvals). On `opencode` the policy plugin denies an `ask` tool with a reason that says approvals need the `sdk` runner; on `tmux` the tool is in the pane's `permissions.deny`, so the agent CLI refuses it with its own message. Only a logged-in console user can answer an approval |
+| `ask_timeout_s` | `900` | seconds an `ask` call waits for your answer before it is denied; a whole number from 10 to 3600 |
+| `standing_approval_days` | `30` | days a standing approval ("approve and remember") holds; a whole number from 1 to 365 |
 | `outbound_filter` | `true` | whether `reply` and `send` cross `config/outbound-filter.json` |
 
 Two failure modes: the file absent means every tool is allowed, said once in
@@ -1555,8 +1559,19 @@ What it is and is not:
 - The CLI runs every `PreToolUse` callback that matches a call concurrently,
   and a deny from any of them wins; the order of the callbacks sequences
   nothing. The recorder (a subagent's or a background shell's job row) checks
-  the policy itself and records nothing for a call the policy denies or asks
-  about.
+  the policy itself and records nothing for a call the policy denies; for a
+  call it asks about, it waits for the same answer and records the call only
+  if you approve it.
+- The Agent SDK gives a hook matcher 60 seconds unless told otherwise (its
+  documented default). The runner sets both of its `PreToolUse` matchers to
+  `ask_timeout_s` plus 60 seconds, so a call that waits for you is ended by
+  the runner's own deadline (a deny with a reason), never cut by the CLI's.
+  Checked live against the pinned SDK and CLI (0.2.180, 2.1.321): a
+  callback that took 120 seconds under a 300-second matcher timeout was
+  waited for, and its command ran. An interrupt while a callback waits
+  cancels the callback and ends the turn with the call refused; the runner
+  also ends its own wait on an interrupt, so it does not rely on that. A
+  deny's reason reaches the model as the tool's error.
 - Beside policy.toml, two rules are built in, both for a subagent only (a
   call whose hook input carries `agent_id`), and both checked before the
   file:
@@ -1595,6 +1610,9 @@ differences:
   and its change note do not reach this lane.
 - opencode's own permission config is allow-all and any interactive ask it
   still raises is rejected at once (an `error` event), so a turn never waits.
+- `ask` is a deny on this lane, with a reason that says approvals need the
+  `sdk` runner. `ask_timeout_s` and `standing_approval_days` are read but
+  have no effect here.
 - The subagent `reply` rule and the memory perimeter above are not
   enforced on this lane.
 
@@ -1621,7 +1639,9 @@ recall, and the stream gets a `config_change` event naming the files:
 - **`policy.toml`.** The live session moves to the union of the policy it
   has and the new file, never less. What the edit adds to `deny_tools`,
   `deny_bash_patterns` or `ask` is enforced from that prompt. What it removes
-  stays enforced until the next runner start. An addition that would deny
+  stays enforced until the next runner start. A new `ask_timeout_s` or
+  `standing_approval_days` waits for the next start too (the hooks' own
+  timeout is set when the session connects). An addition that would deny
   `mcp__cousin__handoff` is left out, and the note says so (the console
   refuses that edit too). `outbound_filter` is never switched off live. A
   file that no longer parses leaves the session on the policy it has, and the

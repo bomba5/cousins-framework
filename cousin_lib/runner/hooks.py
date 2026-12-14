@@ -5,9 +5,11 @@ A hook never raises into the SDK: the failure becomes a `hook` event.
 | event                           | callback                                  |
 |---------------------------------|-------------------------------------------|
 | PreToolUse:policy (no matcher)  | memory perimeter (a background pass),    |
-|                                 | policy.toml deny/ask, `policy`;           |
-|                                 | ask -> deny                               |
-| PreToolUse (Agent|Task|Bash)    | recorder, only when the policy allows;    |
+|                                 | policy.toml deny/ask, `policy`; ask ->    |
+|                                 | the approver's wait (approve.py), or a    |
+|                                 | deny with no approver                     |
+| PreToolUse (Agent|Task|Bash)    | recorder, only for a call that runs (an   |
+|                                 | ask waits for its answer first);          |
 |                                 | its updatedInput output or {}             |
 | PostToolUse, PostToolUseFailure | recorder (job close, activity line)       |
 | SubagentStop                    | recorder (background agent close)         |
@@ -24,7 +26,9 @@ concurrently, and a deny from any of them wins by aggregation: list
 order sequences nothing. So the policy callback cannot run "before" the
 recorder, and the recorder checks the policy itself (`gate`, the same
 decision the policy callback returns) and records nothing for a call
-the policy denies or asks about. The hooks fire inside a subagent's
+the policy denies; for a call it asks about, the recorder awaits the
+approver's outcome for that tool_use_id and records only an approved
+one. The hooks fire inside a subagent's
 turn too (the input carries `agent_id`); a subagent's `reply` with no
 `thread` is denied, because the live turn's implicit thread is the
 parent's, not the subagent's.
@@ -40,10 +44,11 @@ import contextlib
 import functools
 import inspect
 import os
+import re
 import threading
 
 from cousin_lib import perimeter, recording, skills
-from cousin_lib.runner import contract
+from cousin_lib.runner import approve, contract
 from cousin_lib.runner.envelope import CONTEXT_MARK
 
 RECORD_EVENTS = ("PreToolUse", "PostToolUse", "PostToolUseFailure", "SubagentStop")
@@ -67,6 +72,95 @@ PERMISSION_NOTIFICATION = "permission_prompt"
 REPLY_TOOL = "mcp__cousin__reply"
 SEND_TOOL = "mcp__cousin__send"
 SUBAGENT_REPLY_REASON = "a subagent must name the thread it answers"
+# An `ask` with no approver (a session built without one) is a deny.
+NO_APPROVER = " (this session has no approval surface: ask is enforced as deny)"
+# Answering a decision is the operator's act: a cousin's shell (or the job
+# tool's argv) that runs `cousin-decision ... answer`, posts to the answer
+# route, or writes the register's database is refused (self_answer_refusal).
+# A speed bump against a mistake, like the framework's git rules, not a
+# wall: a script or another interpreter spells the same thing. What holds
+# for an approval is elsewhere: the console answers one only under a
+# logged-in user, and the CLI never does (decisions.APPROVAL_AUTH_REFUSAL).
+APPROVAL_SELF_ANSWER_REASON = ("framework: answering a decision or an approval is the"
+                               " operator's act (the console's Decisions page), and the"
+                               " register's database is not the cousin's to write")
+OWN_PREFIX = "mcp__cousin__"
+# what may stand before the command a segment runs
+_LEADING = ("(", ")", "{", "}", "!", "$(", "`", "$")
+_WRAPPERS = ("env", "sudo", "nice", "nohup", "exec", "command", "timeout", "stdbuf", "time",
+             "setsid", "ionice", "doas", "xargs")
+_WRAPPER_VALUE_FLAGS = ("-u", "-n", "-C", "-c", "-k", "-s", "-g", "-o", "-e", "-i")
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_DURATION = re.compile(r"^\d+(\.\d+)?[smhd]?$")
+_ANSWER_ROUTE = re.compile(r"/api/decisions/[^/\s]+/answer")
+_REGISTER_DB = "decisions.db"
+
+
+def _command_of(args):
+    """The command a segment runs, its wrappers and assignments skipped:
+    `COUSIN_HOME= env -u X nice -n 5 cousin-decision ...` runs
+    cousin-decision. A segment that runs only assignments runs nothing."""
+    i = 0
+    while i < len(args):
+        token = args[i]
+        if token in _LEADING or _ASSIGNMENT.match(token):
+            i += 1
+            continue
+        if os.path.basename(token) in _WRAPPERS:
+            i += 1
+            while i < len(args) and (args[i].startswith("-") or _ASSIGNMENT.match(args[i])
+                                     or _DURATION.match(args[i])):
+                i += 2 if args[i] in _WRAPPER_VALUE_FLAGS else 1
+            continue
+        return args[i:]
+    return []
+
+
+def _segment_refusal(args):
+    run = _command_of(args)
+    if not run:
+        return None
+    head, rest = os.path.basename(run[0]), run[1:]
+    if head == "cousin-decision" or (head.startswith("python") and "cousin_lib.decisions" in rest):
+        if "answer" in rest or any("$" in a or "`" in a for a in rest):
+            # `answer`, or an argument it cannot read (a variable may be it)
+            return APPROVAL_SELF_ANSWER_REASON
+    if head in ("curl", "wget", "http", "https", "xh") \
+            and any(_ANSWER_ROUTE.search(a) for a in rest):
+        return APPROVAL_SELF_ANSWER_REASON
+    if head == "sqlite3" and "-readonly" not in rest \
+            and any(os.path.basename(a).startswith(_REGISTER_DB) for a in rest):
+        return APPROVAL_SELF_ANSWER_REASON
+    return None
+
+
+def self_answer_refusal(tool_name, tool_input):
+    """APPROVAL_SELF_ANSWER_REASON for a call that would answer a decision
+    from the cousin's side, else None: a string `command` (any tool but the
+    cousin's own verbs) parsed into shell segments, and an `argv` list (the
+    job tool's `run`) as one command. A mention passes: a commit message
+    that names the command, a grep for the database, a copy of it (a read),
+    `sqlite3 -readonly` on it."""
+    if not isinstance(tool_input, dict):
+        return None
+    argv = tool_input.get("argv")
+    if isinstance(argv, list) and argv and all(isinstance(a, str) for a in argv):
+        refusal = _segment_refusal(list(argv))
+        if refusal:
+            return refusal
+    command = tool_input.get("command")
+    if not isinstance(command, str) or str(tool_name or "").startswith(OWN_PREFIX):
+        return None
+    for path in perimeter._bash_write_targets(command):
+        if os.path.basename(path).startswith(_REGISTER_DB):
+            return APPROVAL_SELF_ANSWER_REASON
+    for segment in perimeter._segments(perimeter._shell_tokens(command)):
+        refusal = _segment_refusal(segment)
+        if refusal:
+            return refusal
+    return None
+
+
 # The thread kinds where a person waits on the chat surface: a turn on one
 # that ends without `reply` is sent back once by the reply gate (here on
 # the sdk lane, in opencode.py's _on_idle on the opencode lane).
@@ -223,6 +317,9 @@ def gate(policy, payload, *, root=None, home=None, slug=None):
     of course. The deny is per call and names the path, so it reads as a
     boundary rather than a failure."""
     tool_name, tool_input = payload.get("tool_name"), payload.get("tool_input")
+    refusal = self_answer_refusal(tool_name, tool_input)
+    if refusal:
+        return "deny", refusal
     # Skills change only through the console's approval, for every session
     # and not only a background pass (docs/reference/skills.md).
     refusal = skills.guard_tool(tool_name, tool_input, root=root, home=home,
@@ -268,7 +365,7 @@ def callbacks(home, *, slug, root, machine, stream, recall=None, recorder=None,
               checkpoints=None, body_for_prompt=None, lock=None, policy=None,
               request_rollover=None, live_threads=None, reply_gate=True,
               peer_gate=True, watch=None, policy_changed=None, thread_for_prompt=None,
-              memory_watch=None, skill_hint=None):
+              memory_watch=None, skill_hint=None, approver=None):
     """The callbacks by hook event name, plain `async def cb(input,
     tool_use_id, context)` functions: no SDK types, so tests drive them
     directly. `build_hooks` wraps them in HookMatchers.
@@ -311,6 +408,9 @@ def callbacks(home, *, slug, root, machine, stream, recall=None, recorder=None,
     vectors are taken once): the line, naming the skills the cousin loads
     that match the body, follows recall in the additionalContext, and
     the `skills_hint` event carries the hits. None: no hint.
+    approver: an approve.Approver (one per runner); a call the policy asks
+    about waits on it for the operator's answer, and the recorder awaits
+    the same outcome. None: an ask is a deny, and the reason says so.
     thread_for_prompt: `f(prompt) -> thread id or None`; a submitted
     prompt resets the answered state of its own thread only, so a peer's
     message folded into an operator turn does not undo the operator's
@@ -391,9 +491,20 @@ def callbacks(home, *, slug, root, machine, stream, recall=None, recorder=None,
             if event == "PostToolUse":
                 note_reply(payload)
             # A call the policy denies never runs: no job row, no rewrite.
-            if event == "PreToolUse" and policy is not None \
-                    and gate(live["policy"], payload, root=root, home=home, slug=slug)[0] != "allow":
-                return {}
+            # One it asks about runs only once approved: wait for that.
+            if event == "PreToolUse" and policy is not None:
+                decision = gate(live["policy"], payload, root=root, home=home, slug=slug)[0]
+                if decision == "ask" and approver is not None and payload.get("tool_use_id"):
+                    try:
+                        allowed = await asyncio.wait_for(
+                            asyncio.shield(approver.outcome(payload["tool_use_id"])),
+                            live["policy"].ask_timeout_s + approve.HOOK_SLACK_S)
+                    except asyncio.TimeoutError:
+                        allowed = False
+                    if not allowed:
+                        return {}
+                elif decision != "allow":
+                    return {}
             # The recorder checks `cancelled` before it registers a row: once
             # the hook has answered without it, a late row would be one nobody
             # closes (no rewrite, no trap), so the late recording is dropped.
@@ -572,16 +683,24 @@ def callbacks(home, *, slug, root, machine, stream, recall=None, recorder=None,
         return {"systemMessage": "Context compaction imminent - checkpoint written to %s"
                                  % path.relative_to(home)}
 
-    def on_policy(payload):
-        decision, reason = gate(live["policy"], payload, root=root, home=home, slug=slug)
+    async def on_policy(payload):
+        current = live["policy"]
+        decision, reason = gate(current, payload, root=root, home=home, slug=slug)
         if decision == "allow":
             return {}
         event = {"tool": payload.get("tool_name"), "decision": decision, "reason": reason}
         if payload.get("agent_id"):
             event["agent_id"] = payload["agent_id"]
         stream.append("policy", event)
-        if decision == "ask":
-            reason += " (no operator approval surface yet: ask is enforced as deny)"
+        if decision == "ask" and approver is not None:
+            decision, reason = await approver.decide(
+                payload, rule=current.ask_rule(payload.get("tool_name")) or "",
+                reason=reason, timeout_s=current.ask_timeout_s,
+                standing_days=current.standing_approval_days)
+            if decision == "allow":
+                return {}
+        elif decision == "ask":
+            reason += NO_APPROVER
             with lock:
                 if machine.state == "running":
                     machine.to("waiting_permission", reason)
@@ -626,13 +745,19 @@ def build_hooks(home, **kw):
     returned table. The position orders nothing: the CLI runs every
     matched PreToolUse callback concurrently and a deny wins by
     aggregation, which is why the recorder checks the policy itself.
-    Imports the SDK here only."""
+    With a policy, both PreToolUse matchers get the timeout
+    `ask_timeout_s + approve.HOOK_SLACK_S` (the SDK's default is 60 s): a
+    call that waits on the operator is held by our own deadline, never cut
+    by the CLI's. Imports the SDK here only."""
     from claude_agent_sdk import HookMatcher
+    policy = kw.get("policy")
+    pre_timeout = (policy.ask_timeout_s + approve.HOOK_SLACK_S) if policy is not None else None
     out = {}
     for key, cb in callbacks(home, **kw).items():
         event, _, _tag = key.partition(":")
         matcher = PRE_MATCHER if event == "PreToolUse" and not _tag else None
-        entry = HookMatcher(matcher=matcher, hooks=[cb])
+        extra = {"timeout": pre_timeout} if event == "PreToolUse" and pre_timeout else {}
+        entry = HookMatcher(matcher=matcher, hooks=[cb], **extra)
         if _tag:
             out.setdefault(event, []).insert(0, entry)
         else:

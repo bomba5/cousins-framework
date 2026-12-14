@@ -29,6 +29,22 @@ function decisionAnswerText(d) {
   if (opt) return opt.key + ": " + opt.text + (free && free !== opt.text ? " (" + free + ")" : "");
   return free;
 }
+function approvalSecondsLeft(d, nowMs) {
+  const at = d && d.context && d.context.deadline ? Date.parse(d.context.deadline) : NaN;
+  if (isNaN(at)) return null;
+  return Math.max(0, Math.round((at - (nowMs === void 0 ? Date.now() : nowMs)) / 1e3));
+}
+function approvalAuditText(e) {
+  if (!e) return "";
+  const id = e.id !== void 0 ? " #" + e.id : e.standing !== void 0 ? " standing #" + e.standing : "";
+  const parts = [e.event + id];
+  if (e.tool) parts.push(e.tool);
+  if (e.option) parts.push(e.option);
+  if (e.by) parts.push("by " + e.by);
+  if (e.why) parts.push("(" + e.why + ")");
+  if (e.note) parts.push("note: " + e.note);
+  return parts.join(" ");
+}
 function decisionOwes(d) {
   if (!d || d.status !== "answered") return "";
   if (d.undeliverable) return "undeliverable: " + d.undeliverable;
@@ -36,6 +52,117 @@ function decisionOwes(d) {
   if (!d.remembered) out.push("memory not written");
   if (!d.delivered) out.push("turn not delivered");
   return out.join(", ");
+}
+function ApprovalCard({ d, busy, onAnswer, answerable }) {
+  const ctx = d.context || {};
+  const [text, setText] = React.useState("");
+  const [pattern, setPattern] = React.useState("");
+  const [now, setNow] = React.useState(Date.now());
+  React.useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1e3);
+    return () => clearInterval(id);
+  }, []);
+  const left = approvalSecondsLeft(d, now);
+  const send = (option) => onAnswer(d, option, text.trim(), option === "remember" ? pattern.trim() : "");
+  const locked = busy || !answerable;
+  return /* @__PURE__ */ React.createElement(
+    "div",
+    {
+      className: "panel",
+      "data-decision": d.id,
+      "data-approval": d.id,
+      style: { marginBottom: 8, padding: "10px 14px", borderLeft: "3px solid var(--amber)" }
+    },
+    /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, alignItems: "baseline", flexWrap: "wrap" } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-3)" } }, "#", d.id, " approval"), /* @__PURE__ */ React.createElement("span", { style: { fontWeight: 600 } }, "@", d.cousin, " wants to call ", ctx.tool), /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }), left !== null && /* @__PURE__ */ React.createElement("span", { className: "mono", style: { fontSize: 11, color: left < 60 ? "var(--red)" : "var(--fg-2)" } }, left > 0 ? `denied in ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` : "timing out")),
+    /* @__PURE__ */ React.createElement("div", { className: "muted", style: { marginTop: 4, fontSize: 12 } }, "rule: ", ctx.rule || "-", ctx.agent_id ? " (from a subagent)" : ""),
+    /* @__PURE__ */ React.createElement("div", { style: { marginTop: 6, fontSize: 12 } }, /* @__PURE__ */ React.createElement("span", { className: "muted" }, ctx.target_kind || "target", ": "), /* @__PURE__ */ React.createElement("code", { style: { whiteSpace: "pre-wrap", wordBreak: "break-all" } }, ctx.target)),
+    /* @__PURE__ */ React.createElement("details", { style: { marginTop: 6 } }, /* @__PURE__ */ React.createElement("summary", { className: "muted", style: { fontSize: 11, cursor: "pointer" } }, "the whole input", ctx.truncated ? ` (cut: ${ctx.input_chars} characters, shown in part)` : ""), /* @__PURE__ */ React.createElement("pre", { className: "mono", style: { fontSize: 11, whiteSpace: "pre-wrap", wordBreak: "break-all", maxHeight: 260, overflow: "auto" } }, ctx.input)),
+    ctx.truncated && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 4, fontSize: 11, color: "var(--amber)" } }, "This call is longer than the console keeps: you see part of it."),
+    !answerable && /* @__PURE__ */ React.createElement("div", { "data-approval-locked": true, style: { marginTop: 6, fontSize: 12, color: "var(--amber)" } }, "Only a logged-in console user can answer an approval, and this console has no users: add one with ", /* @__PURE__ */ React.createElement("code", null, "cousin-console adduser"), ". Unanswered, the call is denied at its deadline."),
+    /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 } }, (d.options || []).map((o) => /* @__PURE__ */ React.createElement(
+      "button",
+      {
+        key: o.key,
+        className: "btn" + (o.key === "deny" ? " danger" : o.key === "once" ? " primary" : ""),
+        disabled: locked,
+        "data-option": o.key,
+        onClick: () => send(o.key),
+        title: o.key === "remember" ? pattern.trim() ? "approve, and let calls whose target matches the pattern run without asking, whatever their other input (* and ? never match ; & | ` $ < > \\ or a line break, and in a path never /: ** does)" : "approve, and let exactly this call run again without asking (a Bash description or timeout may differ; any other field may not)" : o.text
+      },
+      o.text
+    ))),
+    /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 6, marginTop: 8, alignItems: "flex-start" } }, /* @__PURE__ */ React.createElement("span", { className: "muted", style: { fontSize: 11, paddingTop: 4 } }, "remember pattern"), /* @__PURE__ */ React.createElement(
+      "textarea",
+      {
+        className: "txt mono",
+        rows: pattern.includes("\n") ? 4 : 1,
+        style: { flex: 1 },
+        value: pattern,
+        "data-approval-pattern": true,
+        disabled: locked,
+        onChange: (e) => setPattern(e.target.value),
+        placeholder: "empty: remember exactly this call. A glob widens it to this " + (ctx.target_kind || "target") + " with any other input: * any run of characters and ? one, never ; & | ` $ < > \\ or a line break" + (ctx.target_kind === "path" ? "; in a path * stays in one directory, ** crosses, .. never matches" : "")
+      }
+    ), ctx.pattern && /* @__PURE__ */ React.createElement(
+      "button",
+      {
+        className: "btn ghost",
+        disabled: locked,
+        "data-approval-widen": true,
+        onClick: () => setPattern(ctx.pattern),
+        title: "fill the box with this target, to edit it into a wider glob"
+      },
+      "use the target"
+    )),
+    /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 6, marginTop: 6 } }, /* @__PURE__ */ React.createElement(
+      "input",
+      {
+        className: "txt",
+        style: { flex: 1 },
+        value: text,
+        onChange: (e) => setText(e.target.value),
+        disabled: locked,
+        placeholder: "a note: why (the cousin reads it on a deny; a standing approval keeps it)"
+      }
+    ))
+  );
+}
+function ApprovalsPanel({ busy, setBusy, setStatus }) {
+  const [data, setData] = React.useState(null);
+  const [showAll, setShowAll] = React.useState(false);
+  const pull = React.useCallback(async () => {
+    const d = await apiGet("/api/approvals?limit=50");
+    if (d) setData(d);
+  }, []);
+  React.useEffect(() => {
+    pull();
+    const on = () => pull();
+    window.addEventListener("fw-decisions-refresh", on);
+    const id = setInterval(() => {
+      if (!document.hidden) pull();
+    }, 15e3);
+    return () => {
+      window.removeEventListener("fw-decisions-refresh", on);
+      clearInterval(id);
+    };
+  }, [pull]);
+  const revoke = async (s) => {
+    setBusy(true);
+    try {
+      const { r, d } = await apiSend("POST", `/api/approvals/standing/${s.id}/revoke`, {});
+      if (!r.ok || d.error) throw new Error(d.error || `HTTP ${r.status}`);
+      setStatus({ ok: true, msg: `revoked standing approval #${s.id}` });
+      await pull();
+    } catch (e) {
+      setStatus({ ok: false, msg: String(e.message || e) });
+    } finally {
+      setBusy(false);
+    }
+  };
+  if (!data) return null;
+  const standing = (data.standing || []).filter((s) => showAll || s.status === "active");
+  const audit = data.audit || [];
+  return /* @__PURE__ */ React.createElement("div", { style: { marginTop: 24 }, "data-approvals-panel": true }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 10, marginBottom: 6 } }, /* @__PURE__ */ React.createElement("span", { className: "eyebrow" }, "standing approvals"), /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }), /* @__PURE__ */ React.createElement("button", { className: "btn ghost", onClick: () => setShowAll(!showAll) }, showAll ? "active only" : "show expired and revoked")), standing.length === 0 ? /* @__PURE__ */ React.createElement("div", { className: "muted" }, "No standing approval", showAll ? "" : " is active", ".") : /* @__PURE__ */ React.createElement("table", { className: "data", "data-approvals-standing": true }, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("th", null, "id"), /* @__PURE__ */ React.createElement("th", null, "cousin"), /* @__PURE__ */ React.createElement("th", null, "rule"), /* @__PURE__ */ React.createElement("th", null, "tool"), /* @__PURE__ */ React.createElement("th", null, "matches"), /* @__PURE__ */ React.createElement("th", null, "added by"), /* @__PURE__ */ React.createElement("th", null, "reason"), /* @__PURE__ */ React.createElement("th", null, "created"), /* @__PURE__ */ React.createElement("th", null, "expires"), /* @__PURE__ */ React.createElement("th", null, "uses"), /* @__PURE__ */ React.createElement("th", null))), /* @__PURE__ */ React.createElement("tbody", null, standing.map((s) => /* @__PURE__ */ React.createElement("tr", { key: s.id, "data-standing": s.id }, /* @__PURE__ */ React.createElement("td", { className: "mono" }, "#", s.id), /* @__PURE__ */ React.createElement("td", null, "@", s.cousin), /* @__PURE__ */ React.createElement("td", { className: "mono" }, s.rule), /* @__PURE__ */ React.createElement("td", { className: "mono" }, s.tool), /* @__PURE__ */ React.createElement("td", { className: "mono", style: { wordBreak: "break-all", whiteSpace: "pre-wrap" } }, s.match === "exact" ? "exactly the approved call: " + (s.target || "") : s.pattern), /* @__PURE__ */ React.createElement("td", null, s.added_by), /* @__PURE__ */ React.createElement("td", null, s.reason), /* @__PURE__ */ React.createElement("td", { className: "mono" }, (s.created_at || "").replace("T", " ").slice(0, 16)), /* @__PURE__ */ React.createElement("td", { className: "mono" }, (s.expires_at || "").replace("T", " ").slice(0, 16)), /* @__PURE__ */ React.createElement("td", { className: "mono" }, s.uses), /* @__PURE__ */ React.createElement("td", null, s.status === "active" ? /* @__PURE__ */ React.createElement("button", { className: "btn", disabled: busy, "data-revoke": s.id, onClick: () => revoke(s) }, "revoke") : /* @__PURE__ */ React.createElement("span", { className: "muted" }, s.status)))))), /* @__PURE__ */ React.createElement("div", { className: "eyebrow", style: { marginTop: 16, marginBottom: 6 } }, "approvals audit (newest first)"), audit.length === 0 ? /* @__PURE__ */ React.createElement("div", { className: "muted" }, "Nothing yet.") : /* @__PURE__ */ React.createElement("table", { className: "data", "data-approvals-audit": true }, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("th", null, "when"), /* @__PURE__ */ React.createElement("th", null, "cousin"), /* @__PURE__ */ React.createElement("th", null, "what"))), /* @__PURE__ */ React.createElement("tbody", null, audit.map((e, i) => /* @__PURE__ */ React.createElement("tr", { key: i }, /* @__PURE__ */ React.createElement("td", { className: "mono" }, (e.at || "").replace("T", " ").slice(0, 19)), /* @__PURE__ */ React.createElement("td", null, "@", e.cousin), /* @__PURE__ */ React.createElement("td", { className: "mono", style: { wordBreak: "break-all" } }, approvalAuditText(e), e.target ? ": " + e.target : ""))))));
 }
 function DecisionCard({ d, busy, onAnswer }) {
   const [text, setText] = React.useState("");
@@ -80,6 +207,7 @@ function DecisionCard({ d, busy, onAnswer }) {
 function DecisionsView() {
   const [rows, setRows] = React.useState(null);
   const [open, setOpen] = React.useState(0);
+  const [answerable, setAnswerable] = React.useState(false);
   const [busy, setBusy] = React.useState(false);
   const [status, setStatus] = React.useState(null);
   const [showAnswered, setShowAnswered] = React.useState(false);
@@ -88,6 +216,7 @@ function DecisionsView() {
     if (d) {
       setRows(d.decisions || []);
       setOpen(d.open || 0);
+      setAnswerable(!!d.approvals_answerable);
     }
   }, []);
   React.useEffect(() => {
@@ -102,19 +231,21 @@ function DecisionsView() {
       clearInterval(id);
     };
   }, [pull]);
-  const answer = async (d, option, text) => {
+  const answer = async (d, option, text, pattern) => {
     setBusy(true);
     try {
       const body = {};
       if (option) body.option = option;
       if (text) body.answer = text;
+      if (pattern) body.pattern = pattern;
       const { r, d: out } = await apiSend("POST", `/api/decisions/${d.id}/answer`, body);
       if (!r.ok || out.error) throw new Error(out.error || `HTTP ${r.status}`);
       const how = {
         delivered: "sent to @" + d.cousin,
         waiting: "kept until its group is answered",
         pending: "kept; delivery is retried",
-        undeliverable: "kept, but it cannot reach @" + d.cousin
+        undeliverable: "kept, but it cannot reach @" + d.cousin,
+        runner: "@" + d.cousin + "'s runner reads it"
       }[out.decision.delivery] || "";
       setStatus({ ok: true, msg: `answered #${d.id}` + (how ? ", " + how : "") });
       await pull();
@@ -154,14 +285,16 @@ function DecisionsView() {
     "retry now (",
     owing,
     " owed)"
-  ), status && /* @__PURE__ */ React.createElement("span", { style: { fontSize: 11, fontFamily: "var(--mono)", color: status.ok ? "var(--green)" : "var(--red)" } }, status.msg)), grouped.length === 0 && /* @__PURE__ */ React.createElement("div", { className: "muted" }, "No cousin is waiting on a decision."), grouped.map((c) => /* @__PURE__ */ React.createElement("div", { key: c.cousin, style: { marginBottom: 16 } }, /* @__PURE__ */ React.createElement("div", { className: "eyebrow", style: { marginBottom: 6 } }, "@", c.cousin), c.groups.map((g) => /* @__PURE__ */ React.createElement("div", { key: g.key, "data-decision-group": g.key, style: { marginLeft: g.title ? 8 : 0 } }, g.title && /* @__PURE__ */ React.createElement("div", { style: { fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-2)", margin: "4px 0" } }, g.title, g.rows.length > 1 ? " (answers go back together)" : ""), g.rows.map((d) => /* @__PURE__ */ React.createElement(DecisionCard, { key: d.id, d, busy, onAnswer: answer })))))), answered.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 20 } }, /* @__PURE__ */ React.createElement("button", { className: "btn ghost", onClick: () => setShowAnswered(!showAnswered) }, showAnswered ? "hide" : "show", " ", answered.length, " answered"), showAnswered && /* @__PURE__ */ React.createElement("table", { className: "data", style: { marginTop: 8 }, "data-decisions-answered": true }, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("th", null, "id"), /* @__PURE__ */ React.createElement("th", null, "cousin"), /* @__PURE__ */ React.createElement("th", null, "question"), /* @__PURE__ */ React.createElement("th", null, "answer"), /* @__PURE__ */ React.createElement("th", null, "by"), /* @__PURE__ */ React.createElement("th", null, "when"), /* @__PURE__ */ React.createElement("th", null, "owed"))), /* @__PURE__ */ React.createElement("tbody", null, answered.map((d) => /* @__PURE__ */ React.createElement("tr", { key: d.id }, /* @__PURE__ */ React.createElement("td", { className: "mono" }, "#", d.id), /* @__PURE__ */ React.createElement("td", null, "@", d.cousin), /* @__PURE__ */ React.createElement("td", null, d.question, decisionGroupTitle(d) ? /* @__PURE__ */ React.createElement("div", { className: "muted", style: { fontSize: 11 } }, decisionGroupTitle(d)) : null), /* @__PURE__ */ React.createElement("td", null, decisionAnswerText(d)), /* @__PURE__ */ React.createElement("td", null, d.answered_by), /* @__PURE__ */ React.createElement("td", { className: "mono" }, (d.answered_at || "").replace("T", " ").slice(0, 16)), /* @__PURE__ */ React.createElement("td", { className: decisionOwes(d) ? "" : "muted" }, decisionOwes(d) || "nothing")))))));
+  ), status && /* @__PURE__ */ React.createElement("span", { style: { fontSize: 11, fontFamily: "var(--mono)", color: status.ok ? "var(--green)" : "var(--red)" } }, status.msg)), grouped.length === 0 && /* @__PURE__ */ React.createElement("div", { className: "muted" }, "No cousin is waiting on a decision."), grouped.map((c) => /* @__PURE__ */ React.createElement("div", { key: c.cousin, style: { marginBottom: 16 } }, /* @__PURE__ */ React.createElement("div", { className: "eyebrow", style: { marginBottom: 6 } }, "@", c.cousin), c.groups.map((g) => /* @__PURE__ */ React.createElement("div", { key: g.key, "data-decision-group": g.key, style: { marginLeft: g.title ? 8 : 0 } }, g.title && /* @__PURE__ */ React.createElement("div", { style: { fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-2)", margin: "4px 0" } }, g.title, g.rows.length > 1 ? " (answers go back together)" : ""), g.rows.map((d) => d.kind === "approval" ? /* @__PURE__ */ React.createElement(ApprovalCard, { key: d.id, d, busy, onAnswer: answer, answerable }) : /* @__PURE__ */ React.createElement(DecisionCard, { key: d.id, d, busy, onAnswer: answer })))))), /* @__PURE__ */ React.createElement(ApprovalsPanel, { busy, setBusy, setStatus }), answered.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 20 } }, /* @__PURE__ */ React.createElement("button", { className: "btn ghost", onClick: () => setShowAnswered(!showAnswered) }, showAnswered ? "hide" : "show", " ", answered.length, " answered"), showAnswered && /* @__PURE__ */ React.createElement("table", { className: "data", style: { marginTop: 8 }, "data-decisions-answered": true }, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("th", null, "id"), /* @__PURE__ */ React.createElement("th", null, "cousin"), /* @__PURE__ */ React.createElement("th", null, "question"), /* @__PURE__ */ React.createElement("th", null, "answer"), /* @__PURE__ */ React.createElement("th", null, "by"), /* @__PURE__ */ React.createElement("th", null, "when"), /* @__PURE__ */ React.createElement("th", null, "owed"))), /* @__PURE__ */ React.createElement("tbody", null, answered.map((d) => /* @__PURE__ */ React.createElement("tr", { key: d.id }, /* @__PURE__ */ React.createElement("td", { className: "mono" }, "#", d.id), /* @__PURE__ */ React.createElement("td", null, "@", d.cousin), /* @__PURE__ */ React.createElement("td", null, d.question, decisionGroupTitle(d) ? /* @__PURE__ */ React.createElement("div", { className: "muted", style: { fontSize: 11 } }, decisionGroupTitle(d)) : null), /* @__PURE__ */ React.createElement("td", null, decisionAnswerText(d)), /* @__PURE__ */ React.createElement("td", null, d.answered_by), /* @__PURE__ */ React.createElement("td", { className: "mono" }, (d.answered_at || "").replace("T", " ").slice(0, 16)), /* @__PURE__ */ React.createElement("td", { className: decisionOwes(d) ? "" : "muted" }, decisionOwes(d) || "nothing")))))));
 }
 Object.assign(window, {
   DecisionsView,
   decisionGroups,
   decisionGroupTitle,
   decisionAnswerText,
-  decisionOwes
+  decisionOwes,
+  approvalSecondsLeft,
+  approvalAuditText
 });
 registerView({
   id: "decisions",

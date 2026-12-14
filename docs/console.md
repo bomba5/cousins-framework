@@ -331,7 +331,8 @@ the console.)
 - **Policy** (`<home>/policy.toml`): `deny_tools` and `ask` as chips,
   `deny_bash_patterns` one per line (compiled on save; on opencode a pattern
   JavaScript cannot compile is flagged, since it would deny every command),
-  and `outbound_filter`. `mcp__cousin__handoff` can never be denied: every
+  `outbound_filter`, and the two numbers an `ask` reads, `ask_timeout_s` and
+  `standing_approval_days` (a number is written only when you change it). `mcp__cousin__handoff` can never be denied: every
   generation ends through it. A change that removes a deny entry or switches the
   filter off lists what it removes and needs "save and loosen". A guardrail,
   not a sandbox: the model can rewrite the file.
@@ -879,6 +880,21 @@ the whole group is answered. Answered decisions are below, collapsed, with
 who answered and when; one whose memory or turn is still owed says "memory
 not written" or "turn not delivered". The console retries those on its
 own; **retry now** does it at once. See [decisions](decisions.md).
+
+An [approval](glossary.md#approval) (a tool call an `sdk` cousin's
+`policy.toml` `ask` holds for you) is a card with an amber edge among the
+open decisions: the cousin, the tool, the rule, the call's target, the whole
+input under **the whole input**, and the time left before it is denied. Its
+buttons are **approve once**, **deny** and **approve and remember**, and the
+note is your reason. Left empty, the **remember pattern** box remembers
+exactly this call, its whole input; a glob written there (**use the target**
+fills in this call's target to edit) widens it to any call with a matching
+target. Only a logged-in user can answer an approval: in a console with no
+users the card says so and its buttons are off. Below
+the lists, **standing approvals** shows the active ones (**show expired and
+revoked** for the rest), each with **revoke**, and **approvals audit** the
+newest audit lines across the install. See
+[approvals](decisions.md#approvals).
 
 ## Meetings
 

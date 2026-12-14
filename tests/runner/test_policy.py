@@ -137,9 +137,9 @@ class TestHookEnforcement(HermeticCase):
                                              "tool_use_id": "t2"}, "t2", {}))
         self.assertEqual(out["hookSpecificOutput"]["permissionDecision"], "deny")
         reason = out["hookSpecificOutput"]["permissionDecisionReason"]
-        # no approval surface exists yet, and the model is told so without a
-        # promise of when
-        self.assertIn("no operator approval surface yet", reason)
+        # callbacks built without an approver (approve.py) have no approval
+        # surface, and the model is told so without a promise of when
+        self.assertIn("this session has no approval surface", reason)
         self.assertNotIn("phase", reason)
         states = [e["payload"]["to"] for e in stream.tail() if e["kind"] == "state"]
         self.assertIn("waiting_permission", states); self.assertEqual(machine.state, "running")

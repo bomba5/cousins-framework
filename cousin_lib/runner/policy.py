@@ -17,6 +17,12 @@ guardrail against a known command line, not a sandbox: the same effect
 can be spelled another way. Deny the tool itself with `deny_tools` when
 the risk is the tool, not the shape of one command.
 
+`ask` names tools that need the operator's approval. On the sdk lane the
+PreToolUse callback holds such a call for the answer (runner/approve.py,
+docs/decisions.md "Approvals"), for at most `ask_timeout_s`; an "approve
+and remember" holds `standing_approval_days`. The opencode and tmux lanes
+have no approval surface and deny an `ask` tool.
+
 The file lives in the home it governs, so the model can rewrite it. A
 rewrite mid-session only ever TIGHTENS the live session (`tightened_by`:
 entries it adds apply at the next prompt, config_watch); anything it
@@ -34,7 +40,13 @@ FILE = "policy.toml"
 # The cousin's own tools take a registry verb in `command` ("add", "pass"),
 # not a command line, so the command patterns never look at them.
 OWN_TOOL_PREFIX = "mcp__cousin__"
-KEYS = ("deny_tools", "deny_bash_patterns", "ask", "outbound_filter")
+KEYS = ("deny_tools", "deny_bash_patterns", "ask", "outbound_filter", "ask_timeout_s",
+        "standing_approval_days")
+# The two numbers an `ask` reads (cousin_lib/runner/approve.py): how long a
+# call waits for the operator's answer before it is denied, and how long an
+# "approve and remember" holds. Each is (default, lowest, highest).
+ASK_TIMEOUT_S = (900, 10, 3600)
+STANDING_DAYS = (30, 1, 365)
 # The framework's own command rules, before any policy.toml (#287): a git
 # hook is the repository's gate, and these refuse the usual ways around
 # it. A text scan is a speed bump against an honest mistake, not a wall: an
@@ -64,13 +76,22 @@ FRAMEWORK_BASH_DENY = (
      "framework: changing .git/hooks changes the repository's gate"),
 )
 # Every generation ends through this tool: a policy that denies it (or
-# asks for it, which is enforced as a deny) leaves a cousin that cannot
-# hand over. The console refuses such an edit (handoff_blockers).
+# asks for it, which holds it for the operator or denies it) leaves a
+# cousin that cannot hand over. The console refuses such an edit (handoff_blockers).
 HANDOFF_TOOL = OWN_TOOL_PREFIX + "handoff"
 
 
 class PolicyError(RunnerError):
     pass
+
+
+def _int_in(data, key, bounds):
+    default, low, high = bounds
+    value = data.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int) or not low <= value <= high:
+        raise PolicyError("%s: %s must be a whole number from %d to %d"
+                          % (FILE, key, low, high))
+    return value
 
 
 def _str_list(data, key):
@@ -87,6 +108,8 @@ class Policy:
     ask: tuple = ()
     outbound_filter: bool = True
     source: str = "none"
+    ask_timeout_s: int = ASK_TIMEOUT_S[0]
+    standing_approval_days: int = STANDING_DAYS[0]
 
     @classmethod
     def load(cls, home):
@@ -121,7 +144,10 @@ class Policy:
         if not isinstance(flag, bool):
             raise PolicyError("%s: outbound_filter must be true or false" % FILE)
         return cls(deny_tools=_str_list(data, "deny_tools"), deny_bash_patterns=tuple(patterns),
-                   ask=_str_list(data, "ask"), outbound_filter=flag, source=source)
+                   ask=_str_list(data, "ask"), outbound_filter=flag, source=source,
+                   ask_timeout_s=_int_in(data, "ask_timeout_s", ASK_TIMEOUT_S),
+                   standing_approval_days=_int_in(data, "standing_approval_days",
+                                                  STANDING_DAYS))
 
     def tightened_by(self, other):
         """The policy a live session moves to when policy.toml changes to
@@ -130,7 +156,10 @@ class Policy:
         its own rules by editing the file, so removals wait for the next
         start; an addition that would deny the handoff is left out (the
         console refuses such an edit too). Returns (policy, added, removed,
-        skipped), each a list of "key: entry" strings."""
+        skipped), each a list of "key: entry" strings. ask_timeout_s and
+        standing_approval_days keep this policy's values: the hooks' own
+        timeout was set from them at connect, so a change waits for the next
+        start (it is listed in `removed`, the list that says so)."""
         pats = [p.pattern for p in self.deny_bash_patterns]
         other_pats = [p.pattern for p in other.deny_bash_patterns]
         added, removed, skipped = [], [], []
@@ -149,6 +178,9 @@ class Policy:
                 added.append("%s: %s" % (key, entry))
             removed += ["%s: %s" % (key, e) for e in mine if e not in theirs]
             merged[key] = tuple(out)
+        for key in ("ask_timeout_s", "standing_approval_days"):
+            if getattr(other, key) != getattr(self, key):
+                removed.append("%s: %s" % (key, getattr(self, key)))
         if self.outbound_filter and not other.outbound_filter:
             removed.append("outbound_filter: true")
         elif other.outbound_filter and not self.outbound_filter:
@@ -157,7 +189,8 @@ class Policy:
                       deny_bash_patterns=tuple(re.compile(p) for p in merged["deny_bash_patterns"]),
                       ask=merged["ask"],
                       outbound_filter=self.outbound_filter or other.outbound_filter,
-                      source=other.source)
+                      source=other.source, ask_timeout_s=self.ask_timeout_s,
+                      standing_approval_days=self.standing_approval_days)
         return live, added, removed, skipped
 
     def _named(self, names, tool):
@@ -169,8 +202,9 @@ class Policy:
 
     def handoff_blockers(self):
         """[(key, entry)] for each deny_tools or ask entry that names
-        HANDOFF_TOOL (exactly or as a prefix*); ask counts, because it is
-        enforced as a deny. Empty when the handoff stays allowed."""
+        HANDOFF_TOOL (exactly or as a prefix*); ask counts, because a
+        handoff held for the operator (or denied, off the sdk lane) is a
+        handoff that may never come. Empty when the handoff stays allowed."""
         return [(key, entry) for key, names in (("deny_tools", self.deny_tools),
                                                 ("ask", self.ask))
                 for entry in names if self._named((entry,), HANDOFF_TOOL)]
@@ -199,6 +233,11 @@ class Policy:
         if hit:
             return "ask", "%s: ask lists %s" % (FILE, hit)
         return "allow", ""
+
+    def ask_rule(self, tool_name):
+        """The `ask` entry that names this tool (exactly or as a prefix*),
+        or None: what an approval and a standing approval are keyed on."""
+        return self._named(self.ask, tool_name)
 
     def describe(self):
         """One line for the stream at start."""

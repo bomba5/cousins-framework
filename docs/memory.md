@@ -477,6 +477,47 @@ fill themselves in:
   `topics`). A refused topic stops the batch there; the ones before it
   stay marked and the error names both.
 
+## What gets saved
+
+The framework has one written rubric for what a memory may say. Its exact
+text is in `cousin_lib/memory_rubric.py`, and every prompt in which the
+framework asks a model to write, judge or hand off memory carries it:
+
+- the review gate's reviewer ([below](#the-review-gate-on-the-sdk-lane)),
+- a [dreaming](#dreaming) pass,
+- a [memory proposal](#memory-proposals-on-the-sdk-lane),
+- the handoff request at a [rollover](glossary.md#rollover), on every
+  runner kind.
+
+The rules, in short:
+
+1. Save only what the conversation or a tool result shows. Your own reading
+   of it is at most a conclusion.
+2. Never infer a person's traits, feelings or preferences. Save one only when
+   that person stated it.
+3. A setup failure, a dead end or "tool X is broken" is not a lesson until
+   it fails again on a second try. Even then it is never a general fact.
+4. One claim per topic.
+5. An operator-level entry carries the cite of the message where the
+   operator said it. Without that cite it is not operator-level.
+6. A claim that is not certain is a hypothesis, not a conclusion.
+
+A handoff adds two more. The cousin marks every claim it has not verified
+as unverified, and writes it into `learned` at level hypothesis. It quotes
+the operator's own recent words verbatim instead of retelling them.
+
+The store enforces what code can check. It refuses an operator-level write
+without a cite, and writes a framework or tool write without one as a
+conclusion ([truth levels](#truth-levels)). The rest is judgement, so the
+rubric writes it down. The transcript miner makes no model call, so it does
+not read the rubric: it keeps a hedged sentence as a hypothesis, nothing
+more.
+
+The rubric's text is static, with nothing per turn in it. Each prompt
+above is a message of its own, so the rubric is in no cached prefix: the
+system prompt and the tool definitions stay as they were. That is why the
+`handoff` tool's description does not carry it.
+
 ## Valid time, tensions and the review gate
 
 Raw memory is append-only, so when a claim was true is worked out from
@@ -658,7 +699,12 @@ and no MCP server but `dream`, whose four tools are the memory operations:
 | `settle` | retires the losing claims of a contradiction. `evidence` must be a quote from one of them, and the topic keeps at least one live claim. |
 | `remember` | writes a claim the slice shows and no live claim on the topic says word for word. `derived_from` optionally names the claims it was read out of. |
 
-What a pass may not do is refused in code, whatever the model asks for.
+What a pass writes (a `merge` fact, a `remember`) follows the
+[rubric](#what-gets-saved), which its prompt carries. The prompt also tells
+it to write a claim merged from claims that are not all certain at level
+hypothesis; the code takes the level the pass gives (conclusion when it
+gives none). What a pass may not do is refused in code, whatever the
+model asks for.
 It acts only on claims shown in its own slice, named by id and written
 before the pass began. It retires only L3 and L4 claims: what the
 operator, the framework or a tool said (L0-L2) is never retired, though a
@@ -954,8 +1000,8 @@ ranking it measures.
 After a turn in which the cousin reached a decision (a sentence the
 transcript miner keeps that also says "decided", "agreed", "from now
 on", "the fix is" and the like) and recorded nothing with the memory
-tool, the runner queues one question: those sentences, and whether any
-is worth keeping. It runs when nothing else is waiting, never about its
+tool, the runner queues one question: those sentences, whether any
+is worth keeping, and the [rubric](#what-gets-saved) an answer follows. It runs when nothing else is waiting, never about its
 own turn, never about an idle one (nobody in the chat started it and
 every call only read), and at most `PROPOSAL_CAP` times a rolling day
 (`cousin_lib/runner/extract.py`). The answer is an ordinary `remember`
@@ -974,7 +1020,12 @@ authored topics since it last looked (`cousin_lib/review_gate.py`). Over
 them in the background, at most 20 entries per call: each call has no
 tools and keeps no session, and runs on
 the cousin's own account, on `[memory] review_model` or else the
-cousin's own model (`SdkRunner._model_review`). It answers each entry
+cousin's own model (`SdkRunner._model_review`). The reviewer reads
+each entry's line with its truth level and its cite, never the
+conversation, and judges it by the [rubric](#what-gets-saved). It drops an
+entry for rule 1, 2 or 3 only when the line itself shows the break. When
+only the conversation could tell, or the entry breaks rule 4, 5 or 6, it
+keeps the entry and names the rule in its reason, so the owner can fix it. It answers each entry
 with a verdict and a reason of a few words (`{"<id>": {"verdict": "keep"
 or "drop", "why": "..."}}`; the older bare `{"<id>": "keep"}` is read
 too); a drop's reason, at most 200 characters on one line, goes into

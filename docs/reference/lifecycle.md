@@ -78,7 +78,7 @@ The row's body is the reason, and the model reads it in its handoff request: `co
 
 What the runner does with the row, on the `sdk` kind (the other kinds follow the same shape; [runners](runners.md) lists where they differ):
 
-1. **Handoff.** Ask the model for its handoff through the `handoff` tool, which writes STATUS.md's open loops, what the session learned, and LAST `data/handoff.md`. If the model doesn't call it within 300 seconds, ends its turn without it, or the turn fails, the runner writes an emergency handoff itself (`# EMERGENCY HANDOFF (framework-generated)`, `degraded_state: true`, the reason, and the last 2000 characters of the session) and the generation still ends. A rate limit or a needed login postpones the rollover instead.
+1. **Handoff.** Ask the model for its handoff through the `handoff` tool, which writes STATUS.md's open loops, what the session learned, and LAST `data/handoff.md`. The request carries the [memory rubric](../memory.md#what-gets-saved) with its handoff rules. Mark what is not verified as unverified (in `learned`, level hypothesis), and quote the operator's recent words verbatim. If the model doesn't call the tool within 300 seconds, ends its turn without it, or the turn fails, the runner writes an [emergency handoff](#the-emergency-handoff) itself and the generation still ends. It holds `# EMERGENCY HANDOFF (framework-generated)`, `degraded_state: true`, the reason, the operator's last messages and the session's last 2000 characters of assistant text. A rate limit or a needed login postpones the rollover instead.
 2. **End hooks.** Run the `[session]` end hooks (see [session hooks](#inside-a-generation-session-hooks)).
 3. **Archive.** Copy STATUS.md and `data/handoff.md` to `data/generations/gen-NNNN/` for the generation that's ending.
 4. **Final mine.** Mine what is left of the old session's transcript into raw memory (the runner mines every [turn](../glossary.md#turn); the opencode kind does not mine yet, see [runners](runners.md#known-gaps)).
@@ -102,6 +102,12 @@ A runner that is not running is handled two ways on purpose. `cousin-flip` and a
 The daily cadence keeps its stagger: the loops daemon flips at most one cousin per tick.
 
 `--dry-run` doesn't touch the runner: it loads the cousin's `cousin.toml` and answers ok with the rollover stage skipped (`{"stage": "rollover", "skipped": "dry-run"}`). A cousin with no runner kind is refused, as a real flip would be.
+
+### The emergency handoff
+
+The emergency handoff keeps the operator's own words, since no model wrote a handoff that could quote them. Under "The operator's last messages (verbatim, newest first)" it quotes up to the newest 3 of them, each with its time. They come from the cousin's [inbox](../glossary.md#inbox), never from the transcript's text: rows on the operator's own [thread](../glossary.md#thread), from chat, sent by the operator `cousin.toml` names, and closed as delivered to the model. Each body is the row's body as stored, without the framework's context block. So a line that only looks like an operator message (inside a person's message, a context block, a tool's output) is never quoted. Without an `[operator]` name nothing is quoted. Every runner kind reads the same store.
+
+The quotes are written newest first, each a paragraph of its own, and sized to the digest. The digest shows `data/handoff.md` by whole paragraphs in a block of at most 1500 characters, and stops at the first paragraph that does not fit. So the handoff keeps only the quotes that fit in that block after its header and the line above them: the newest always, cut with a note when it is too long alone, then older ones while they fit. That holds when the block gets its full 1500 characters. When STATUS.md's open loops fill the layer, the block can shrink to the header, and the quotes are then only in the file, which the digest names. A line above the quotes says they were already delivered to the last generation: context to check against STATUS.md, not new requests. The reason line is cut at 300 characters, so a long error never crowds them out. When none is found, or the store cannot be read, the section says none was found and the handoff is still written.
 
 ### A clean stop
 

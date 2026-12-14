@@ -169,6 +169,20 @@ class TestRollover(OpencodeCase):
         emergency = [p for p in self.payloads(r, "rollover") if p.get("handoff") == "emergency"]
         self.assertTrue(emergency)
 
+    def test_an_emergency_handoff_quotes_the_operators_last_message_verbatim(self):
+        home = self.home()
+        with open(home / "cousin.toml", "a") as fh:
+            fh.write('\n[operator]\nname = "Priya"\n')
+        r = self.started(self.runner([[("text", "on it")], [("text", "I would rather not")]],
+                                     home=home))
+        a = r.enqueue(_op("Reconcile March before April.\nNot the other way."))
+        self.assertTrue(_wait(lambda: self.outcome(r, a) == "delivered"))
+        out = r.rollover("contract")
+        self.assertEqual(out["handoff"], "emergency")
+        handoff = (r.home / "data" / "handoff.md").read_text()
+        self.assertIn("operator:priya at ", handoff)
+        self.assertIn("> Reconcile March before April.\n> Not the other way.\n", handoff)
+
     def test_a_new_session_that_cannot_be_created_keeps_the_old_one(self):
         r = self.started(self.runner())
         old, g0 = r.opencode_session, boot.read_generation(r.home)

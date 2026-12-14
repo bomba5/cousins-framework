@@ -3,6 +3,31 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.15.0 - 2026-12-13
+
+### Added
+
+- **A written memory rubric.** One set of rules for what a memory may
+  say and at which truth level now goes into every prompt that decides
+  what gets kept: the review gate, dreaming, memory proposals and the
+  handoff request. Save only what the conversation or a tool showed; no
+  guessed traits; dead ends are not lessons; one claim per topic;
+  operator level needs the operator's cite; uncertain claims are
+  hypotheses. The review gate drops an entry only when its own line
+  shows the break, otherwise it keeps it and names the rule. None of
+  this text is in the system prompt or a tool description, so the
+  cached prefix is unchanged. See
+  [memory.md](docs/memory.md#what-gets-saved).
+
+### Changed
+
+- **The emergency handoff quotes the operator.** When a cousin ends
+  without its own handoff, the fallback now quotes the operator's last
+  three delivered chat messages, read from the inbox store (operator
+  thread, chat source, the configured operator as sender), ahead of the
+  transcript tail. Nothing is taken from transcript text, so a header
+  written inside another message cannot pass as the operator's.
+
 ## 4.14.0 - 2026-12-13
 
 ### Added

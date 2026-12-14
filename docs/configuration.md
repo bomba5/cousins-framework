@@ -995,8 +995,8 @@ drops 10 points below the threshold or 5 turns pass, whichever comes first.
 One pending rollover per cousin: a second request joins the first, except a
 long or multi-line reason (a bequest), which is never merged away. A handoff
 the model does not write within 5 minutes becomes an emergency handoff built
-from the session transcript and marked `degraded_state: true`; the generation
-still ends.
+from the session transcript (the operator's last messages verbatim, then the
+session's tail) and marked `degraded_state: true`; the generation still ends.
 
 `reply_gate` (`true` or `false`, default `true`) applies to the `sdk` and
 `opencode` lanes; the `tmux` lane has no reply gate. When a turn that answers

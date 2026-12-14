@@ -169,8 +169,9 @@ rollover it also archives those files under `data/generations/gen-NNNN/`.
 
 **Without it.** The next session starts from whatever the last one left on
 disk. If the cousin does not call the tool in time, the runner writes an
-emergency handoff from the last 2000 characters of the session, marked
-`degraded_state: true`, and the generation still ends.
+emergency handoff from the operator's last messages, quoted verbatim, and
+the last 2000 characters of the session, marked `degraded_state: true`,
+and the generation still ends.
 
 **Knob.** None: it is the rollover.
 

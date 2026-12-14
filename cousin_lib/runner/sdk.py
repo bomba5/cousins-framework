@@ -3173,8 +3173,10 @@ class SdkRunner:
         except BaseException:  # noqa: BLE001 - a dying client; the file is what matters
             pass
         tail = await asyncio.to_thread(self.session_store.tail_text, self._resume_id or "", 2000)
+        said = await asyncio.to_thread(rollover.safe_operator_messages, self.inbox, self.home)
         await asyncio.to_thread(rollover.write_emergency_handoff, self.home,
-                                name=self.tool_context.name, reason=why, tail=tail)
+                                name=self.tool_context.name, reason=why, tail=tail,
+                                operator=said)
         self.stream.append("rollover", {"phase": "handoff", "handoff": "emergency", "why": why})
         return "emergency"
 

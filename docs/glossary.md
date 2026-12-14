@@ -93,6 +93,13 @@ a recurring prompt or command from a cousin's `[[loops]]`, run by
 the loops daemon (`cousin-loops`); heartbeats and daily flips are its too. See
 [jobs-and-loops.md](jobs-and-loops.md).
 
+### monitor loop
+
+a loop with a `monitor` script. When the loop is due, the
+loops daemon runs the script first. It wakes the cousin only when the
+output changed since the last time it did. See
+[jobs-and-loops.md](jobs-and-loops.md#monitor-loops).
+
 ### operator
 
 the person a cousin answers to, from `[operator]` in its

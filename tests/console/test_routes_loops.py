@@ -3,6 +3,7 @@ heartbeat, the daemon status on every response, recent fires, drift
 from the fire log, the per-cousin editor and its round-trips, and fire
 as a request row."""
 import json
+import pathlib
 import time
 import tomllib
 import unittest
@@ -89,6 +90,54 @@ class TestLoopsView(ConsoleCase):
         _, body = self.get("/api/loops")
         self.assertEqual(body["loops"][0]["state"], "failed")
 
+    def test_a_monitor_loop_shows_its_script_and_last_result(self):
+        home = self.cousin("wren", extra=(
+            '\n[[loops]]\nname = "watch"\ninterval_seconds = 600\n'
+            'prompt = "look"\nmonitor = "bin/check.sh"\n'
+            '[[loops]]\nname = "slow"\ninterval_seconds = 600\n'
+            'prompt = "look"\nmonitor = "bin/check.sh"\nmonitor_timeout = 90\n'))
+        (home / "bin").mkdir()
+        (home / "bin" / "check.sh").write_text("#!/bin/sh\necho hi\n")
+        (home / "bin" / "check.sh").chmod(0o755)
+        now = time.time()
+        loops._save_state({
+            "last_tick": now, "last_beat": {},
+            "last_fires": {"wren|watch": now - 3000},
+            "monitor": {
+                "wren|watch": {"hash": "h", "output": "secret output", "changed_at": now - 3000,
+                               "checked": now - 100,
+                               "last": {"result": "no_change", "ts": now - 100}},
+                "wren|slow": {"retry_at": now + 250,
+                              "last": {"result": "error", "ts": now - 50,
+                                       "error": "monitor 'bin/check.sh' exited 2"}}}})
+        self.serve()
+        _, body = self.get("/api/loops")
+        rows = {(r["cousin"], r["name"]): r for r in body["loops"]}
+        watch = rows[("wren", "watch")]
+        self.assertEqual((watch["monitor"], watch["monitorTimeout"]), ("bin/check.sh", 60))
+        self.assertEqual(watch["monitorLast"], {"result": "no_change", "ts": int(now - 100),
+                                                "changedAt": int(now - 3000)})
+        self.assertEqual(watch["state"], "healthy")
+        self.assertEqual(watch["lastFireTs"], int(now - 3000))
+        # due again an interval after the run that woke nobody
+        self.assertEqual(watch["nextFireTs"], int(now - 100 + 600))
+        self.assertNotIn("secret output", json.dumps(body))
+        slow = rows[("wren", "slow")]
+        self.assertEqual(slow["monitorTimeout"], 90)
+        # what the file says: the editor seeds its field from this, so an
+        # edit of `watch` does not write monitor_timeout = 60 (N1)
+        self.assertIsNone(watch["monitorTimeoutSet"])
+        self.assertEqual(slow["monitorTimeoutSet"], 90)
+        self.assertEqual(slow["state"], "failed")
+        # a failed run is retried after its backoff, not at the next interval
+        self.assertEqual(slow["nextFireTs"], int(now + 250))
+        self.assertEqual(slow["monitorLast"]["result"], "error")
+        self.assertIn("exited 2", slow["monitorLast"]["error"])
+        self.assertIsNone(rows[("wren", "context-heartbeat")]["monitorLast"])
+        _, body = self.get("/api/cousins/wren/loops")
+        self.assertEqual(body["monitor"]["watch"]["result"], "no_change")
+        self.assertEqual(body["loops"][0]["monitor"], "bin/check.sh")
+
     def test_recent_fires(self):
         self.cousin("wren")
         self.cousin("toki", ctype="worker")
@@ -147,6 +196,73 @@ class TestEditor(ConsoleCase):
         self.assertIn("[0]", body["error"])
         self.assertEqual(self.post("/api/cousins/wren/loops",
                                    {"loops": "no"})[0], 400)
+
+    def test_monitor_keys_save_and_a_bad_path_is_refused(self):
+        home = self.cousin("wren", extra=LOOPS)
+        (home / "bin").mkdir()
+        (home / "bin" / "check.sh").write_text("#!/bin/sh\necho hi\n")
+        (home / "bin" / "check.sh").chmod(0o755)
+        self.serve()
+        entry = {"name": "watch", "interval_seconds": 600, "prompt": "look",
+                 "enabled": True, "monitor": "bin/check.sh", "monitor_timeout": 30}
+        status, body = self.post("/api/cousins/wren/loops", {"loops": [entry]})
+        self.assertEqual(status, 200, body)
+        data = tomllib.loads((home / "cousin.toml").read_text())
+        self.assertEqual((data["loops"][0]["monitor"], data["loops"][0]["monitor_timeout"]),
+                         ("bin/check.sh", 30))
+        status, body = self.post("/api/cousins/wren/loops", {"loops": [
+            dict(entry, monitor="../../etc/passwd")]})
+        self.assertEqual(status, 400)
+        self.assertIn("escapes the cousin home", body["error"])
+        self.assertEqual(tomllib.loads((home / "cousin.toml").read_text())["loops"][0]["monitor"],
+                         "bin/check.sh")
+
+    def test_a_save_is_refused_while_the_loops_on_file_do_not_load(self):
+        # the bad entry is not in the editor: saving would drop it unseen
+        home = self.cousin("wren", extra=LOOPS + '[[loops]]\nname = "Bad!"\nprompt = "p"\n')
+        before = (home / "cousin.toml").read_text()
+        self.serve()
+        status, body = self.post("/api/cousins/wren/loops", {"loops": [
+            {"name": "report", "interval_seconds": 60, "prompt": "p", "enabled": True}]})
+        self.assertEqual(status, 400, body)
+        self.assertIn("fix them by hand first", body["error"])
+        self.assertEqual((home / "cousin.toml").read_text(), before)
+
+    def test_the_edit_form_seeds_the_timeout_from_the_file_not_the_default(self):
+        import re
+        from cousin_lib import console
+        jsx = (pathlib.Path(console.__file__).parent.parent / "console_static"
+               / "views.jsx").read_text()
+        seed = re.search(r"const \[monitorTimeout, setMonitorTimeout\] = React\.useState\(([^;]*)\);",
+                         jsx)
+        self.assertIsNotNone(seed)
+        self.assertIn("monitorTimeoutSet", seed.group(1))
+        self.assertNotRegex(seed.group(1), r"loop\.monitorTimeout\b(?!Set)")
+
+    def test_a_monitor_the_policy_refuses_stays_editable(self):
+        # S1: a policy tightened after the loop existed
+        home = self.cousin("wren", extra=(
+            '\n[[loops]]\nname = "watch"\ninterval_seconds = 600\n'
+            'prompt = "look"\nmonitor = "bin/check.sh"\n'))
+        (home / "policy.toml").write_text('deny_tools = ["Bash"]\n')
+        self.serve()
+        _, body = self.get("/api/loops")
+        self.assertEqual(body["errors"], [])
+        self.assertIn(("wren", "watch"), {(r["cousin"], r["name"]) for r in body["loops"]})
+        status, body = self.post("/api/cousins/wren/loops/watch/hidden", {"hidden": True})
+        self.assertEqual(status, 200, body)
+        _, body = self.get("/api/cousins/wren/loops")
+        status, body = self.post("/api/cousins/wren/loops", {"loops": [
+            dict(body["loops"][0], prompt="edited")]})
+        self.assertEqual(status, 200, body)
+        loop = tomllib.loads((home / "cousin.toml").read_text())["loops"][0]
+        self.assertEqual((loop["monitor"], loop["prompt"], loop.get("hidden")),
+                         ("bin/check.sh", "edited", True))
+        self.assertNotIn("monitor_timeout", loop)
+        status, body = self.post("/api/cousins/wren/loops", {"loops": [
+            dict(loop, monitor="bin/new.sh")]})
+        self.assertEqual(status, 400)
+        self.assertIn("deny_tools lists Bash", body["error"])
 
     def test_hidden_round_trips_through_the_save(self):
         home = self.cousin("wren", extra=LOOPS)

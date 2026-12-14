@@ -847,6 +847,8 @@ account = "metered"
 | `prompt` | required | the text typed into the cousin when it fires |
 | `enabled` | `true` | |
 | `hidden` | `false` | hides it in the console's loops tab |
+| `monitor` | none | a script file, relative to the cousin home. When the loop is due, the loops daemon runs it first. The prompt goes only when the script's output changed ([monitor loops](jobs-and-loops.md#monitor-loops)). It MUST stay inside the home. The cousin's `policy.toml` MUST let it run Bash on it: Bash not in `deny_tools` or `ask`, no `deny_bash_patterns` match on the path. It MUST be executable. Each run checks both. It runs with no arguments and no shell, so it is a path, never a command line |
+| `monitor_timeout` | `60` | seconds the `monitor` script may run, 1 to 600; only with `monitor` |
 
 Exactly one of `interval_seconds`, `daily_at` and `cron`. See
 [jobs and loops](jobs-and-loops.md).

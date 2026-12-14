@@ -3,6 +3,24 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.14.0 - 2026-12-13
+
+### Added
+
+- **Monitor loops.** A `[[loops]]` entry may name a `monitor` script, a
+  file under the cousin's home, with an optional `monitor_timeout`
+  (60 s by default). When the loop is due, the loops daemon runs the
+  script first and hashes its output. The same output as last time
+  delivers nothing and is logged as `no_change`; changed output, or the
+  first run, delivers the loop's prompt with a `MONITOR CHANGE
+  DETECTED` block holding the diff. A failed run (non-zero exit,
+  timeout, missing or non-executable file) is an error, never a change,
+  and is retried within five minutes. The script gets a small
+  environment, and a cousin whose `policy.toml` would not let it run the
+  script through Bash cannot have one. The console's loops tab sets the
+  script and shows the last result. See
+  [jobs-and-loops.md](docs/jobs-and-loops.md#monitor-loops).
+
 ## 4.13.0 - 2026-12-08
 
 ### Added

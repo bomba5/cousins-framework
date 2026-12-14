@@ -291,6 +291,7 @@ was last seen. One ok result resets the streak.
 | `cousin:<slug>` | the walk over one cousin: it raised, or its `[[loops]]` don't load |
 | `loop:<slug>\|<name>` | a loop's due check; for a [worker](glossary.md#worker) cousin, its firing (a missing `config/worker-cmd` fails) |
 | `delivery:<slug>` | a delivery to the cousin (the coalesced beat and loops, a ready file) |
+| `monitor:<slug>\|<name>` | a [monitor loop](jobs-and-loops.md#monitor-loops)'s script run: a failed run (a non-zero exit, a timeout, a missing file) fails. Seen only when the script runs |
 | `distill:<slug>` | keeping the [distilled](glossary.md#distilled) views level with raw |
 | `requests` | fire requests; fails when one ended `failed` this tick |
 | `schedules` | one-shot schedules; fails when a due job was kept pending by an error |

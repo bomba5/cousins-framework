@@ -47,12 +47,14 @@ prompt = "Review the week in memory/raw and update STATUS.md."
 | `prompt` | required, not blank. Delivered as written |
 | `enabled` | default true. Any false-ish value (`false`, `0`) turns it off |
 | `hidden` | only the console reads this: it hides the loop from the list |
+| `monitor` | optional. A script file, relative to the cousin home, run before the loop is delivered; see [Monitor loops](#monitor-loops) |
+| `monitor_timeout` | optional, only with `monitor`. Seconds the script may run, a whole number from 1 to 600. Default 60 |
 
 Exactly one of `interval_seconds`, `daily_at` and `cron`. None or two is an error, not a guess.
 
-A loop that doesn't validate (bad name, no schedule or two, empty prompt, a `cron` field that doesn't parse) is skipped and the reason is reported: on the daemon's stderr every tick, and in the `errors` list of the console's loops tab (System). A `cousin.toml` that doesn't parse at all is reported the same way, naming the file. The other loops of that cousin and every other cousin still run.
+A loop that doesn't validate (bad name, no schedule or two, empty prompt, a `cron` field that doesn't parse, a `monitor` that breaks its rules) is skipped and the reason is reported: on the daemon's stderr every tick, and in the `errors` list of the console's loops tab (System). A `cousin.toml` that doesn't parse at all is reported the same way, naming the file. The other loops of that cousin and every other cousin still run.
 
-Saving loops from the console (or `loops.save_cousin_loops`) validates the whole list first, each `cron` expression included, and refuses it naming the bad entry (`loops[2]: duplicate name 'digest'`), then rewrites only the `[[loops]]` tables, keeps the rest of the file, and checks the result parses back to the same thing before it replaces the file. `days` is lowercased on the way.
+Saving loops from the console (or `loops.save_cousin_loops`) validates the whole list first, each `cron` expression and `monitor` file included, and refuses it naming the bad entry (`loops[2]: duplicate name 'digest'`), then rewrites only the `[[loops]]` tables, keeps the rest of the file, and checks the result parses back to the same thing before it replaces the file. `days` is lowercased on the way.
 
 ## When a loop is due
 
@@ -63,6 +65,8 @@ Saving loops from the console (or `loops.save_cousin_loops`) validates the whole
 | `cron` | the current minute matches, and it hasn't fired since that minute started |
 
 Missed time is caught up late rather than skipped, but only once. A `daily_at` loop whose cousin was down at 07:30 fires when the cousin comes back that day. An interval loop that missed five intervals fires once, not five times. A cron loop has no catch-up: if the daemon wasn't ticking during the matching minute, that run is gone.
+
+For a [monitor loop](#monitor-loops), "its last fire" is its last run: a fire, or a script run that sent nothing (no change, or a failure).
 
 Cron fields take `*`, numbers, `a-b` ranges, `,` lists and `/step`. Day of week is 0 to 7 with both 0 and 7 meaning Sunday. Names like `mon` or `jan` aren't understood. When both day of month and day of week are restricted, either one matching is enough, like real cron: `0 9 1 * 1` fires on the 1st and on every Monday.
 
@@ -75,7 +79,7 @@ Every tick does this, in this order:
    - a [worker](../glossary.md#worker) cousin runs its due loops as jobs (see [Workers](#worker-cousins)) and that's all;
    - a cousin that isn't alive is skipped. A cousin with no `[agent] runner` is refused by 2.0.0 and gets nothing. A [runner](../glossary.md#runner) cousin (`[agent] runner` set, whatever the kind - `sdk`, `tmux`, `opencode` or `fake`) is alive when its runner holds `run/runner.lock`;
    - its trigger files are delivered, one delivery each;
-   - the context heartbeat (if due) and every due loop are collected and delivered together, as one message.
+   - the context heartbeat (if due) and every due loop are collected and delivered together, as one message. A due [monitor loop](#monitor-loops) is in that message only when its script's output changed.
 3. **Requests.** Consume pending manual fires.
 4. **One-shots.** Deliver due `cousin-schedule` jobs.
 5. **Index, outbox, chat and meetings.** Queue the memory index refresh for the cousins that need it, send again what the outbox holds that is due ([chat](../chat.md#cousins-on-another-install)), put again every inbound chat row still waiting for its [inbox](../glossary.md#inbox) put after two minutes (its sender died in between; [the chat API](chat-api.md)), and run the meetings' tick.
@@ -105,12 +109,90 @@ What the cousin gets:
   ```
 
   The heartbeat always comes first, then the loops in file order;
+- a [monitor loop](#monitor-loops) whose output changed: its prompt, then the `MONITOR CHANGE DETECTED` block;
 - a manual fire: `[Framework scheduler: manual fire]` then `### <name>` and the prompt;
 - a trigger file: `[Framework scheduler: ready-file trigger]` then `### <name>` and the prompt;
 - a one-shot: `[cousin-schedule] #<id>, set <time>, due <time>, fired <time> (on time | N min late). ...`, a blank line, then the prompt (see [One-shots](#one-shots));
 - a flip warning: `[cousin-flip] wrap up tool calls - flip in 5 minutes`, and so on.
 
 Nothing is recorded as fired until the row is in the inbox. If the put fails (the inbox can't be opened or written), the loops stay due, the heartbeat's file changes stay unreported, the trigger file stays, the one-shot stays pending, and the next tick tries again. The flip side: if the daemon dies between the put and saving its state, the same thing is delivered again. So everything here is at least once. Write loop prompts that don't mind running twice now and then; heartbeats already don't. A one-shot is the exception for a runner cousin: its put carries the key `schedule:<id>`, the inbox keeps one row per key, and the repeat after a crash finds the first row and marks the job fired without a second delivery.
+
+## Monitor loops
+
+A loop with `monitor` runs a script before it wakes the model, and is delivered only when the script printed something new.
+
+```toml
+[[loops]]
+name = "watch-feed"
+interval_seconds = 900
+monitor = "bin/check-feed.sh"
+monitor_timeout = 30
+prompt = "The feed changed. Read the new items and tell ana what matters."
+```
+
+**The path.** `monitor` is relative to the cousin home. The file it names, with every symlink followed, MUST be inside the home. It runs as it is, with no arguments and no shell. So a value with a space (`"bin/check.sh --all"`) is refused as a command line. An absolute path, a `~` path and a path that leads out of the home are refused too.
+
+The loader and the save check the same rules ([A loop](#a-loop)). The loader skips a loop that breaks one and reports it, naming the cousin and the file. The save refuses it, naming the entry. The file itself is checked only when it runs. A file that is missing, not a regular file or not executable is a failed run, never a config error. So the loop stays in the loops tab with its error, and a save from the console keeps it.
+
+**The policy.** The cousin's `policy.toml` MUST let it run the path through Bash: `Bash` not in `deny_tools` or `ask`, and no `deny_bash_patterns` match on the path. A `policy.toml` that can't be read refuses it too. Each run checks this before anything runs. A refused run is a failed run (`monitor refused: the cousin's policy.toml does not let it run commands (...)`), and the script never starts. Like a missing file, it is not a config error. A policy tightened after the loop was made leaves the loop loaded and in the loops tab, and a save keeps it as it is. A save does refuse a monitor the file does not hold yet, on a new loop or as a changed path. It names the entry and the policy's reason.
+
+**Who can set a monitor.** Anyone who can write the cousin's `cousin.toml`. That is the operator, from the console's loops tab or by hand. It is also the cousin itself, whose home is writable to it. The script runs as the loops daemon's user, usually the cousin's own. So a monitor gives no more than the cousin's Bash already gives. It runs outside the session, though, so no PreToolUse hook sees it. That is why a policy that denies the cousin Bash refuses its monitors ([the policy](#monitor-loops), above). The daemon reads `policy.toml` from disk at every run. A cousin that can rewrite its own `policy.toml` can lift that refusal at once, where a running session only loosens at its next start. If the refusal has to hold, make `policy.toml` (and `cousin.toml`) read-only to the cousin's user, or run the cousin as a user of its own.
+
+**The run.** When the loop is due, the daemon runs the script in the cousin home, with stdin closed. The script does not get the daemon's whole environment. It gets `PATH`, `HOME`, `USER`, `LOGNAME`, `LANG`, `LC_ALL`, `LC_CTYPE`, `TZ`, `TMPDIR` and `FRAMEWORK_ROOT`, where the daemon has them. It also gets `COUSIN_HOME` and `COUSIN_LOOP` (the loop's name). At `monitor_timeout` (default 60 s) the daemon kills the script's whole process group. It kills the group after a normal exit too, before it collects the exit. So the group id can't belong to another process by then. A child that left the group (`setsid`, an ssh control master) and still holds the output open can't stall the run either. The run ends 5 seconds after the script exits, as a failure (`exited but its output stayed open`). The daemon hashes every byte of stdout with sha256, exactly as printed: nothing is trimmed or normalised. It keeps the first 64 KiB of stdout, decoded as UTF-8, for the next diff. Stderr is only read for the error of a failed run.
+
+The run happens on a thread of its own, so the tick never waits for it. The first tick after the script ends handles the result. It does so even when the loop is no longer due by then, as after a cron minute that passed. The loop was due when the run started. A result not handled within 10 minutes (its cousin went down) is dropped, and the schedule decides again. While a run is going, the loop isn't started again. A run can still be going 30 seconds after its timeout and those 5 seconds. Then the daemon gives up on it and reports a failed run (`still running ...`). If it ends later, its result is dropped. A result is also dropped when the loop's `monitor` or `monitor_timeout` changed while it ran, or the loop was disabled or removed. A result is only judged against the settings it ran with.
+
+**The result.** It is compared with the hash stored at the last fire that woke the model:
+
+| result | what happens |
+|---|---|
+| first run (no stored hash) | delivered, with the block below |
+| a different hash | delivered, with the block below |
+| the same hash | `no_change`: nothing is delivered |
+| the script failed | `error`: nothing is delivered. The stored hash and output stay as they were. The error goes to the daemon's stderr (`loop wren\|watch-feed: monitor failed, not fired: ...`), and the health row `monitor:<slug>\|<name>` fails. A failure is never a change |
+
+A non-zero exit, a timeout, output left open, a missing or refused file and a start that failed are all failures. A `no_change` run counts as the loop's run for its schedule, so the loop runs again at its next due time, not on every tick. A missed `daily_at` loop still runs once, and so does an interval loop; a cron loop runs only in a matching minute.
+
+A failed run does not use up the loop's slot. The loop stays due and is tried again after a short wait: `min(interval_seconds, 300)` seconds, or 300 seconds for a `daily_at` or `cron` loop. So a `daily_at` loop whose script failed at 07:30 tries again at 07:35, not tomorrow. A cron loop tries again only if a matching minute comes after the wait. A script that keeps failing is tried, and reported, every 5 minutes for as long as its loop is due.
+
+A delivered change is the loop's prompt, a blank line, then:
+
+```
+MONITOR CHANGE DETECTED
+The output of the monitor script bin/check-feed.sh changed since the last time this loop woke you.
+--- diff against the previous output ---
+--- previous output
++++ current output
+@@ -1,2 +1,2 @@
+ item one
+-item two
++item three
+--- current output ---
+item one
+item three
+--- end of monitor output ---
+```
+
+The first run says `First run of the monitor script ...: there is no earlier output to compare.` and has no diff. The diff is cut at 4000 characters and the current output at 8000. Each cut adds a note that says so. When the output was too long to keep whole, the block says the diff covers only its start. In a coalesced delivery the block stays in the loop's own `### <name>` section.
+
+The new hash and output are stored only once the delivery is stored, like every fire. A failed delivery leaves the old ones, the loop stays due, and the next tick runs the script again. A daemon that dies between the put and saving its state delivers the change again.
+
+**What doesn't run it.** A manual fire, a `<name>.ready` trigger file and the console's fire button send the prompt as written. They don't run the script, and they don't touch the stored output. The context heartbeat does not change.
+
+**Every [lane](../glossary.md#lane).** The daemon decides before anything reaches the cousin. So the `sdk`, `tmux`, `opencode` and `fake` [kinds](../glossary.md#kind) all get the same deliveries. A [worker](../glossary.md#worker) cousin's loop runs its job only on a change, with the block after the prompt in `{prompt}`. Starting the job stores the new output.
+
+**What is stored.** `data/loops-state.json` keeps an entry per `slug|loop` under `monitor`:
+
+| key | what |
+|---|---|
+| `hash` | sha256 of the stdout of the last run that woke the model |
+| `output`, `truncated` | that run's kept stdout, and whether it was cut. It is cut over 64 KiB, and over 65536 characters as written to the file, where text that isn't ASCII grows |
+| `changed_at` | when that change was delivered |
+| `checked` | the last run that delivered or found no change |
+| `retry_at` | after a failed run: when it is tried again |
+| `last` | the last result: `{"result": "no_change" \| "changed" \| "error", "ts", "error"?}`. The console's loops tab shows it |
+
+When a loop is removed or loses its `monitor`, the next tick drops its entry, and when the cousin is gone, all of its entries. A disabled loop keeps it.
 
 ## Context heartbeats
 
@@ -237,8 +319,8 @@ Neither kind starts a stopped cousin. A daily flip skips a cousin whose runner i
 
 | path | what |
 |---|---|
-| `data/loops-state.json` | `last_tick`, `last_beat` per slug, `beat_checked` per slug (the last due beat that found nothing changed), `last_fires` per `slug\|loop`, `last_flips`, warning and report bookkeeping. The daemon's memory; losing it means every interval loop fires on the next tick |
-| `data/loops-fires.jsonl` | one `{"ts", "cousin", "loop"}` line per delivered loop fire. The console's drift chart reads it. Heartbeats aren't in it |
+| `data/loops-state.json` | `last_tick`, `last_beat` per slug, `beat_checked` per slug (the last due beat that found nothing changed), `last_fires` per `slug\|loop`, `monitor` per `slug\|loop` (a [monitor loop](#monitor-loops)'s last output and result), `last_flips`, warning and report bookkeeping. The daemon's memory; losing it means every interval loop fires on the next tick |
+| `data/loops-fires.jsonl` | one `{"ts", "cousin", "loop"}` line per delivered loop fire. The console's drift chart reads it. Heartbeats aren't in it, and neither is a monitor run that sent nothing |
 | `data/health.json` | per component: ok or failing, consecutive failures, since when, the last error ([operations](../operations.md#health)) |
 | `data/loop-requests.db` | the request queue |
 | `data/scheduled.db` | one-shots |

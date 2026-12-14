@@ -8,8 +8,10 @@ bugs were writes nobody read, living in whichever process happened to
 take the call.
 """
 import json
+import os
 import re
 import sqlite3
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -233,6 +235,10 @@ def load_cousin_loops(home, *, include_disabled=False):
             errors.append("loop %r in %s: cron %r: %s"
                           % (name, home, entry["cron"], cron_error(entry["cron"])))
             continue
+        monitor_err = monitor_config_error(entry, home)
+        if monitor_err:
+            errors.append("loop %r in %s: %s" % (name, home, monitor_err))
+            continue
         if not entry.get("enabled", True) and not include_disabled:
             continue  # truthiness, by spec
         loops.append(entry)
@@ -242,11 +248,12 @@ def load_cousin_loops(home, *, include_disabled=False):
 _WEEKDAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
 
 
-def validate_loops(entries):
+def validate_loops(entries, home=None):
     """Every reason a [[loops]] array would be refused, each naming its
     index: the name pattern and uniqueness, exactly one schedule form,
-    a non-empty prompt, days a list of three-letter weekdays. Empty
-    list means valid."""
+    a non-empty prompt, days a list of three-letter weekdays, a monitor
+    and its timeout (with `home`, the monitor's file too:
+    monitor_config_error). Empty list means valid."""
     if not isinstance(entries, list):
         return ["loops must be a list"]
     errors, seen = [], set()
@@ -287,6 +294,9 @@ def validate_loops(entries):
                            or len(d) != 3 for d in days)):
                 errors.append("%s: days must be a list of three-letter"
                               " weekdays" % tag)
+        monitor_err = monitor_config_error(entry, home)
+        if monitor_err:
+            errors.append("%s: %s" % (tag, monitor_err))
     return errors
 
 
@@ -309,6 +319,10 @@ def _render_loop(entry):
     lines.append("prompt = %s" % _toml_string(entry["prompt"]))
     lines.append("enabled = %s"
                  % ("true" if entry.get("enabled", True) else "false"))
+    if entry.get("monitor"):
+        lines.append("monitor = %s" % _toml_string(entry["monitor"]))
+    if entry.get("monitor_timeout") is not None:
+        lines.append("monitor_timeout = %d" % entry["monitor_timeout"])
     if entry.get("hidden"):
         lines.append("hidden = true")
     return "\n".join(lines) + "\n"
@@ -340,6 +354,10 @@ def _normalized(entries):
                 item[form] = e[form]
         if e.get("days") is not None:
             item["days"] = [d.lower() for d in e["days"]]
+        if e.get("monitor"):
+            item["monitor"] = e["monitor"]
+        if e.get("monitor_timeout") is not None:
+            item["monitor_timeout"] = e["monitor_timeout"]
         if e.get("hidden"):
             item["hidden"] = True
         norm.append(item)
@@ -353,7 +371,7 @@ def save_cousin_loops(home, entries):
     normalized entries as the file now holds them."""
     import os
     import tomllib
-    errors = validate_loops(entries)
+    errors = validate_loops(entries, home) or _new_monitor_refusals(home, entries)
     if errors:
         raise ValueError("; ".join(errors))
     path = Path(home) / "cousin.toml"
@@ -575,7 +593,467 @@ def next_due(loop, last_fire, *, now=None, horizon_days=8):
     return 0
 
 
-def _fire_worker_loops(config, state, now, report):
+# Monitor-mode loops: a loop with `monitor` runs a script in the cousin's
+# home when it is due, and wakes the model only when the script's stdout
+# differs from what it printed at the last fire that did wake it.
+MONITOR_TIMEOUT = 60             # seconds, unless the loop sets monitor_timeout
+MONITOR_TIMEOUT_MAX = 600
+MONITOR_GRACE = 5                # seconds the output may stay open after the script exits
+MONITOR_STUCK = 30               # past timeout + grace + this, a run in flight is an error
+MONITOR_KEEP_BYTES = 65536       # stdout kept for the next diff (the hash covers all of it)
+MONITOR_STATE_CHARS = 65536      # the kept output, JSON-encoded, in loops-state.json
+MONITOR_STDERR_CHARS = 300       # of stderr, in the error of a failed run
+MONITOR_DIFF_CHARS = 4000
+MONITOR_OUTPUT_CHARS = 8000
+MONITOR_RESULT_TTL = 600         # a finished run not handled by then is dropped
+MONITOR_RETRY_SECONDS = 300      # after a failed run: min(interval, this)
+MONITOR_HEADING = "MONITOR CHANGE DETECTED"
+# What the script's environment carries over from the daemon's: never the
+# rest, so a token the daemon holds does not reach a script the cousin wrote.
+MONITOR_ENV_KEEP = ("PATH", "HOME", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE",
+                    "TZ", "TMPDIR", "FRAMEWORK_ROOT")
+
+
+def _monitor_shape_error(value):
+    """Why a monitor value is not a relative path that stays in the home,
+    read as text alone, or None."""
+    if not isinstance(value, str) or not value:
+        return "monitor must be a non-empty path"
+    if "\0" in value or any(ch.isspace() for ch in value):
+        return ("monitor %r is a file path, never a command line:"
+                " no spaces, no arguments" % value)
+    if os.path.isabs(value) or value.startswith("~"):
+        return "monitor %r must be relative to the cousin home" % value
+    norm = os.path.normpath(value)
+    if norm == ".":
+        return "monitor %r is not a file" % value
+    if norm == ".." or norm.startswith(".." + os.sep):
+        return "monitor %r escapes the cousin home" % value
+    return None
+
+
+def _monitor_target(home, value):
+    """(resolved path, None) for a monitor value that names a place in the
+    cousin home, symlinks followed, else (None, why). The path need not
+    exist."""
+    why = _monitor_shape_error(value)
+    if why:
+        return None, why
+    try:
+        base = Path(home).resolve()
+        real = (base / value).resolve()
+    except (OSError, RuntimeError) as err:
+        return None, "monitor %r: %s" % (value, err)
+    if base not in real.parents:
+        return None, "monitor %r escapes the cousin home" % value
+    return real, None
+
+
+def _policy_refusal(home, value):
+    """Why the cousin's policy.toml forbids a monitor, or None. A monitor
+    runs a program for the cousin outside its session's PreToolUse hook,
+    so a policy that would not let it run that path through Bash (Bash in
+    deny_tools or ask, or a deny_bash_patterns match) forbids it here too;
+    a policy.toml that cannot be read forbids it (fail closed)."""
+    from cousin_lib.runner import policy as policy_mod
+    try:
+        rules = policy_mod.Policy.load(home)
+    except policy_mod.PolicyError as err:
+        return "monitor refused: %s" % err
+    verdict, reason = rules.decide("Bash", {"command": value})
+    if verdict != "allow":
+        return ("monitor refused: the cousin's %s does not let it run commands"
+                " (%s)" % (policy_mod.FILE, reason))
+    return None
+
+
+def monitor_config_error(entry, home=None):
+    """Why a loop's `monitor` / `monitor_timeout` cannot be used, or None.
+    The path is relative to the home and must stay in it (symlinks
+    resolved). Only that is a config error. A file that is missing, not a
+    regular file or not executable, and a policy.toml that does not let the
+    cousin run it, are reported by each run (run_monitor), so the loop stays
+    loaded and visible and a save never drops it; save_cousin_loops refuses
+    a NEW monitor the policy refuses (_new_monitor_refusals). Without
+    `home` only the shape."""
+    if "monitor" not in entry:
+        if "monitor_timeout" in entry:
+            return "monitor_timeout without a monitor"
+        return None
+    value = entry.get("monitor")
+    timeout = entry.get("monitor_timeout")
+    if timeout is not None and (isinstance(timeout, bool) or not isinstance(timeout, int)
+                                or not 1 <= timeout <= MONITOR_TIMEOUT_MAX):
+        return "monitor_timeout must be a whole number of seconds from 1 to %d" \
+            % MONITOR_TIMEOUT_MAX
+    if home is None:
+        return _monitor_shape_error(value)
+    _real, why = _monitor_target(home, value)
+    return why
+
+
+def _new_monitor_refusals(home, entries):
+    """For save_cousin_loops: an error per entry that brings a monitor
+    the file does not hold yet (a new loop's, or a changed path) and that
+    the cousin's policy.toml refuses. A monitor already on file is kept as
+    it is, refused or not: an unrelated edit never drops or rewrites it,
+    and each run reports the refusal."""
+    import tomllib
+    try:
+        on_file = tomllib.loads((Path(home) / "cousin.toml").read_text()).get("loops", [])
+    except (OSError, tomllib.TOMLDecodeError):
+        on_file = []
+    if isinstance(on_file, dict):
+        on_file = [on_file]
+    known = {e.get("monitor") for e in on_file if isinstance(e, dict)}
+    errors = []
+    for idx, entry in enumerate(entries):
+        value = entry.get("monitor") if isinstance(entry, dict) else None
+        if not value or value in known:
+            continue
+        why = _policy_refusal(home, value)
+        if why:
+            errors.append("loops[%d]: %s" % (idx, why))
+    return errors
+
+
+def _exited(proc):
+    """True once the script has exited, WITHOUT reaping it: until
+    proc.wait() its pid, and so its process group id, cannot be reused, so
+    killing the group stays safe."""
+    if not hasattr(os, "waitid"):
+        return proc.poll() is not None
+    try:
+        return os.waitid(os.P_PID, proc.pid,
+                         os.WEXITED | os.WNOHANG | os.WNOWAIT) is not None
+    except ChildProcessError:
+        return True
+
+
+def _kill_group(proc):
+    import signal
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def run_monitor(home, loop):
+    """Run a loop's monitor script once, with no arguments and no shell, in
+    the cousin home, stdin closed, a small environment (MONITOR_ENV_KEEP
+    plus COUSIN_HOME and COUSIN_LOOP). One thread reads stdout and stderr
+    with select against a deadline, so nothing here can block: past the
+    loop's timeout, or MONITOR_GRACE after the script exited with its output
+    still held open (a child that left its process group), the run ends.
+    The group is killed before the script is reaped. Returns {"ok": True,
+    "hash", "output", "truncated"} (sha256 over every stdout byte, exactly
+    as printed; `output` the first MONITOR_KEEP_BYTES decoded) or {"ok":
+    False, "error"}: a path or a policy.toml that refuses it (checked
+    before anything runs), a missing or refused file, a start that failed,
+    a timeout, output left open, a non-zero exit."""
+    import hashlib
+    import selectors
+    import subprocess
+
+    value = loop.get("monitor")
+    real, why = _monitor_target(home, value)
+    if why:
+        return {"ok": False, "error": why}
+    why = _policy_refusal(home, value)
+    if why:
+        return {"ok": False, "error": why}      # the script never runs
+    if not real.exists():
+        return {"ok": False, "error": "monitor %r: no such file in %s" % (value, home)}
+    if not real.is_file():
+        return {"ok": False, "error": "monitor %r is not a regular file" % value}
+    if not os.access(real, os.X_OK):
+        return {"ok": False, "error": "monitor %r is not executable (chmod +x it)" % value}
+    timeout = loop.get("monitor_timeout") or MONITOR_TIMEOUT
+    env = {k: os.environ[k] for k in MONITOR_ENV_KEEP if k in os.environ}
+    env.update(COUSIN_HOME=str(home), COUSIN_LOOP=str(loop.get("name", "")))
+    try:
+        proc = subprocess.Popen([str(real)], cwd=str(home), env=env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, start_new_session=True)
+    except OSError as err:
+        return {"ok": False, "error": "monitor %r did not start: %s" % (value, err)}
+    digest = hashlib.sha256()
+    kept, errs, total = bytearray(), bytearray(), 0
+    sel = selectors.DefaultSelector()
+    out_fd = proc.stdout.fileno()
+    sel.register(out_fd, selectors.EVENT_READ)
+    sel.register(proc.stderr.fileno(), selectors.EVENT_READ)
+    deadline = time.monotonic() + timeout
+    exited_at, failure = None, None
+    try:
+        while True:
+            now = time.monotonic()
+            if exited_at is None and _exited(proc):
+                exited_at = now
+            if exited_at is not None and not sel.get_map():
+                break
+            if exited_at is None and now >= deadline:
+                failure = "monitor %r timed out after %ds" % (value, timeout)
+                break
+            if exited_at is not None and now >= exited_at + MONITOR_GRACE:
+                failure = ("monitor %r exited but its output stayed open (a child"
+                           " outside its process group holds it)" % value)
+                break
+            if not sel.get_map():
+                time.sleep(0.05)        # output closed, the script still runs
+                continue
+            for key, _mask in sel.select(timeout=0.2):
+                chunk = os.read(key.fd, 65536)
+                if not chunk:
+                    sel.unregister(key.fd)
+                elif key.fd == out_fd:
+                    digest.update(chunk)
+                    total += len(chunk)
+                    if len(kept) < MONITOR_KEEP_BYTES:
+                        kept.extend(chunk[:MONITOR_KEEP_BYTES - len(kept)])
+                elif len(errs) < 4096:
+                    errs.extend(chunk[:4096 - len(errs)])
+    finally:
+        _kill_group(proc)       # the pid is still reserved: not reaped yet
+        sel.close()
+        for pipe in (proc.stdout, proc.stderr):
+            try:
+                pipe.close()    # no other thread reads it: this never blocks
+            except OSError:
+                pass
+        rc = proc.wait()
+    if failure:
+        return {"ok": False, "error": failure}
+    if rc != 0:
+        tail = errs.decode("utf-8", "replace").strip()[-MONITOR_STDERR_CHARS:]
+        return {"ok": False, "error": "monitor %r exited %d%s"
+                % (value, rc, (": " + " ".join(tail.split())) if tail else "")}
+    return {"ok": True, "hash": digest.hexdigest(),
+            "output": bytes(kept).decode("utf-8", "replace"),
+            "truncated": total > MONITOR_KEEP_BYTES}
+
+
+def _cut(text, limit, what):
+    if len(text) <= limit:
+        return text
+    return text[:limit] + "\n[... %s cut at %d characters]" % (what, limit)
+
+
+def _fit_state(text):
+    """(text, cut): the longest start of `text` whose JSON encoding (ASCII,
+    as the state file writes it) fits MONITOR_STATE_CHARS. Non-ASCII text
+    grows up to twelvefold there."""
+    if len(json.dumps(text)) <= MONITOR_STATE_CHARS:
+        return text, False
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if len(json.dumps(text[:mid])) <= MONITOR_STATE_CHARS:
+            lo = mid
+        else:
+            hi = mid - 1
+    return text[:lo], True
+
+
+def _monitor_block(loop, stored, out):
+    """The block a changed run adds after the loop's prompt."""
+    import difflib
+    if stored.get("hash") is None:
+        head = ("First run of the monitor script %s: there is no earlier output"
+                " to compare." % loop["monitor"])
+        diff = None
+    else:
+        head = ("The output of the monitor script %s changed since the last time"
+                " this loop woke you." % loop["monitor"])
+        diff = "\n".join(difflib.unified_diff(
+            (stored.get("output") or "").splitlines(), out["output"].splitlines(),
+            fromfile="previous output", tofile="current output", lineterm=""))
+        if stored.get("truncated") or out["truncated"]:
+            head += " The output is too long to keep whole; the diff covers only its start."
+    parts = [MONITOR_HEADING, head]
+    if diff is not None:
+        parts += ["--- diff against the previous output ---",
+                  _cut(diff, MONITOR_DIFF_CHARS, "diff")]
+    parts += ["--- current output ---",
+              _cut(out["output"].rstrip("\n"), MONITOR_OUTPUT_CHARS, "output"),
+              "--- end of monitor output ---"]
+    return "\n".join(parts)
+
+
+# Runs in flight and finished, keyed "slug|loop". The daemon runs each
+# script on a thread of its own, so a slow script never holds the tick;
+# its result is handled by the first tick after it ends. Each record
+# carries the monitor and timeout it ran with: a result for another
+# configuration is never judged against this one.
+_monitor_runs = {"lock": threading.Lock(), "inflight": {}, "done": {}}
+
+
+def _monitor_conf(loop):
+    return [loop.get("monitor"), loop.get("monitor_timeout") or MONITOR_TIMEOUT]
+
+
+def _monitor_run_result(home, loop, key, now, *, background):
+    """The finished run for `key`, or None while one runs (one is started
+    when none is in flight). Without `background` the run happens here. A
+    run still in flight past its timeout + MONITOR_GRACE + MONITOR_STUCK is
+    given up on and returned as an error; its late result is dropped."""
+    runs, conf = _monitor_runs, _monitor_conf(loop)
+    with runs["lock"]:
+        done = runs["done"].pop(key, None)
+        if (done is not None and done["conf"] == conf
+                and now - done["finished"] <= MONITOR_RESULT_TTL):
+            return done
+        run = runs["inflight"].get(key)
+        if run is not None and run["conf"] == conf:
+            age = now - run["started"]
+            if age <= conf[1] + MONITOR_GRACE + MONITOR_STUCK:
+                return None
+            del runs["inflight"][key]
+            return {"ok": False, "conf": conf, "finished": now,
+                    "error": "monitor %r still running %ds after it started (timeout %ds);"
+                             " given up" % (conf[0], age, conf[1])}
+        token = object()
+        runs["inflight"][key] = {"token": token, "started": now, "conf": conf}
+
+    def work():
+        out = None
+        try:
+            out = run_monitor(home, loop)
+        except Exception as err:  # noqa: BLE001 - a run never stops the loops
+            out = {"ok": False, "error": "%s: %s" % (type(err).__name__, err)}
+        finally:
+            # whatever happened, the run is no longer in flight
+            if out is None:
+                out = {"ok": False, "error": "monitor %r: the run ended without a result"
+                       % conf[0]}
+            out["finished"] = now if not background else time.time()
+            out["conf"] = conf
+            with runs["lock"]:
+                current = runs["inflight"].get(key)
+                if current is not None and current["token"] is token:
+                    del runs["inflight"][key]
+                    runs["done"][key] = out
+
+    if not background:
+        work()
+        with runs["lock"]:
+            return runs["done"].pop(key, None)
+    threading.Thread(target=work, name="monitor " + key, daemon=True).start()
+    return None
+
+
+def _monitor_waiting(key, loop, now):
+    """True when a finished run for `key`, run with this loop's monitor and
+    timeout, waits to be handled. One for another configuration, or older
+    than MONITOR_RESULT_TTL (its cousin went down meanwhile), is dropped,
+    and the loop's own schedule decides again."""
+    with _monitor_runs["lock"]:
+        done = _monitor_runs["done"].get(key)
+        if done is not None and (done["conf"] != _monitor_conf(loop)
+                                 or now - done["finished"] > MONITOR_RESULT_TTL):
+            del _monitor_runs["done"][key]
+            done = None
+        return done is not None
+
+
+def _drop_runs(slug, loops):
+    """Forget finished runs of this cousin's loops that are no longer
+    enabled monitor loops (removed, disabled, or without a monitor now)."""
+    live = {"%s|%s" % (slug, loop["name"]) for loop in loops if loop.get("monitor")}
+    with _monitor_runs["lock"]:
+        for key in [k for k in _monitor_runs["done"]
+                    if k.startswith(slug + "|") and k not in live]:
+            del _monitor_runs["done"][key]
+
+
+def _prune_monitor_state(state, slug, home):
+    """Forget the stored output of a loop that is gone or has no monitor
+    any more (a disabled one keeps it), so the state file does not keep
+    it for ever. Only when the cousin's loops all load."""
+    stored = state.get("monitor") or {}
+    mine = [k for k in stored if k.startswith(slug + "|")]
+    if not mine:
+        return
+    loops, errors = load_cousin_loops(home, include_disabled=True)
+    if errors:
+        return
+    keep = {"%s|%s" % (slug, loop["name"]) for loop in loops if loop.get("monitor")}
+    for key in mine:
+        if key not in keep:
+            del stored[key]
+
+
+def _prune_gone_cousins(state, slugs):
+    """Forget the monitor state of cousins that no longer exist."""
+    stored = state.get("monitor") or {}
+    for key in [k for k in stored if k.partition("|")[0] not in slugs]:
+        del stored[key]
+
+
+def _last_run(state, key):
+    """When the loop last ran: its last fire, or a monitor run that woke
+    nobody because nothing changed. The due check counts from this, so an
+    unchanged monitor runs again at its next due time, not at every tick."""
+    checked = ((state.get("monitor") or {}).get(key) or {}).get("checked") or 0
+    return max(state["last_fires"].get(key, 0) or 0, checked)
+
+
+def _monitor_held(state, key, now):
+    """True while a failed monitor run waits out its retry backoff."""
+    retry_at = ((state.get("monitor") or {}).get(key) or {}).get("retry_at") or 0
+    return now < retry_at
+
+
+def _monitor_due(loop, state, key, now):
+    """The due check of a monitor loop: a finished run waiting to be
+    handled, or the loop's schedule, unless a failed run's backoff holds it."""
+    if _monitor_waiting(key, loop, now):
+        return True
+    return _loop_due(loop, _last_run(state, key), now) and not _monitor_held(state, key, now)
+
+
+def _monitor_gate(key, home, loop, state, now, report, *, background):
+    """For a due monitor loop: None when nothing is delivered this tick (the
+    run is still going, the output did not change, or the run failed),
+    else (text, commit): the loop's prompt with the change block, and the
+    commit that stores the new hash and output, which the caller runs only
+    once the delivery is stored. A failure never counts as a change and
+    leaves the stored hash alone; it does not use up the loop's slot
+    either: the loop stays due and is tried again after
+    min(interval, MONITOR_RETRY_SECONDS)."""
+    out = _monitor_run_result(home, loop, key, now, background=background)
+    if out is None:
+        return None
+    stored = state.setdefault("monitor", {}).setdefault(key, {})
+    if not out["ok"]:
+        interval = int(loop.get("interval_seconds") or 0)
+        stored["retry_at"] = now + (min(interval, MONITOR_RETRY_SECONDS) if interval
+                                    else MONITOR_RETRY_SECONDS)
+        stored["last"] = {"result": "error", "ts": now, "error": out["error"]}
+        report["errors"].append("loop %s: monitor failed, not fired: %s" % (key, out["error"]))
+        report.setdefault("monitored", []).append((key, "error"))
+        _health(report, "monitor:" + key, False, out["error"])
+        return None
+    _health(report, "monitor:" + key, True)
+    stored.pop("retry_at", None)
+    if stored.get("hash") == out["hash"]:
+        stored["checked"] = now
+        stored["last"] = {"result": "no_change", "ts": now}
+        report.setdefault("monitored", []).append((key, "no_change"))
+        return None
+    text = "%s\n\n%s" % (loop["prompt"], _monitor_block(loop, stored, out))
+
+    def commit():
+        output, cut = _fit_state(out["output"])
+        stored.update(hash=out["hash"], output=output, truncated=out["truncated"] or cut,
+                      changed_at=now, checked=now,
+                      last={"result": "changed", "ts": now})
+        report.setdefault("monitored", []).append((key, "changed"))
+
+    return text, commit
+
+
+def _fire_worker_loops(config, state, now, report, *, monitor_background=False):
     """A worker cousin has no session and no beats; a due loop runs
     the worker command template from host configuration as a tracked
     background job. The EXIT CODE lands in the job row (the jobs
@@ -592,13 +1070,17 @@ def _fire_worker_loops(config, state, now, report):
     home = root / "cousins" / config.slug
     loops, errors = load_cousin_loops(home)
     report["errors"].extend(errors)
+    _prune_monitor_state(state, config.slug, home)
+    _drop_runs(config.slug, loops)
     try:
         template = (root / "config" / "worker-cmd").read_text().strip()
     except OSError:
         template = ""
     for loop in loops:
         key = "%s|%s" % (config.slug, loop["name"])
-        if not _loop_due(loop, state["last_fires"].get(key, 0), now):
+        monitored = bool(loop.get("monitor"))
+        if not (_monitor_due(loop, state, key, now) if monitored
+                else _loop_due(loop, state["last_fires"].get(key, 0), now)):
             _health(report, "loop:" + key, True)
             continue
         if not template:
@@ -607,7 +1089,15 @@ def _fire_worker_loops(config, state, now, report):
                 " write config/worker-cmd (loop stays due)" % key)
             _health(report, "loop:" + key, False, report["errors"][-1])
             continue
-        cmd = [part.replace("{prompt}", loop["prompt"])
+        prompt, monitor_commit = loop["prompt"], None
+        if monitored:
+            gate = _monitor_gate(key, home, loop, state, now, report,
+                                 background=monitor_background)
+            if gate is None:
+                _health(report, "loop:" + key, True)
+                continue
+            prompt, monitor_commit = gate
+        cmd = [part.replace("{prompt}", prompt)
                    .replace("{home}", str(home))
                for part in shlex.split(template)]
         job_id = jobs.register_job(
@@ -618,6 +1108,8 @@ def _fire_worker_loops(config, state, now, report):
         jobs.record_spawn(job_id, jobs._spawn_tracked(cmd, log_path, job_id))
         # The RUN is the firing; the rc arrives in the job row when
         # the detached runner finishes.
+        if monitor_commit is not None:
+            monitor_commit()
         state["last_fires"][key] = now
         report["fired"].append(key)
         _health(report, "loop:" + key, True)
@@ -1161,7 +1653,7 @@ def _check_upkeep(slug, home, state, now, report):
 
 
 def tick(*, deliver, is_alive, now=None, do_flip=_default_do_flip,
-         index_refresh=False, dreams=False, skills=False):
+         index_refresh=False, dreams=False, skills=False, monitor_background=False):
     """One scheduler tick, per docs/reference/loops.md: per-cousin
     exception isolation, liveness gate, coalesced delivery,
     commit-after-delivery, request consumption, one-shot firing
@@ -1172,11 +1664,17 @@ def tick(*, deliver, is_alive, now=None, do_flip=_default_do_flip,
     `cousin:<slug>` the cousin's walk (an exception, or loops that do
     not load), `loop:<slug>|<name>` a loop's due check (a worker's: its
     firing), `delivery:<slug>` a delivery to the cousin, `distill:<slug>`,
-    `requests`, `schedules`, `index-refresh` and `index:<slug>`,
+    `monitor:<slug>|<name>` a monitor loop's script run (a failure
+    fails), `requests`, `schedules`, `index-refresh` and `index:<slug>`,
     `dream-due:<slug>` and `dreaming:<slug>` (a finished pass: error or
     lost fails, done, no_change and budget are ok), `skills-check` (a
     staleness run of the approved skills, skills_check.py), `outbox`,
-    `meetings`, `chat-redelivery`."""
+    `meetings`, `chat-redelivery`.
+
+    A loop with `monitor` runs its script first (_monitor_gate) and is
+    delivered only when the script's output changed; with
+    `monitor_background` (the daemon) the script runs on a thread and its
+    result is handled by a later tick, so the tick never waits on it."""
     now = now or time.time()
     state = _load_state()
     report = {"fired": [], "errors": [], "requests": 0, "flips": [],
@@ -1187,12 +1685,14 @@ def tick(*, deliver, is_alive, now=None, do_flip=_default_do_flip,
     expire_stale_requests(now=now)
     _walk_timed_flips(state, deliver, timed_flip(do_flip), now, report)
     _fire_daily_flips(state, daily_flip(do_flip), is_alive, now, report)
+    _prune_gone_cousins(state, {c.slug for c in FrameworkConfig.from_env().list_cousins()})
     for config in FrameworkConfig.from_env().list_cousins():
         walk_errors = []
         try:
             slug = config.slug
             if config.type == "worker":
-                walk_errors += _fire_worker_loops(config, state, now, report)
+                walk_errors += _fire_worker_loops(
+                    config, state, now, report, monitor_background=monitor_background)
                 continue
             home = FrameworkConfig.from_env().root / "cousins" / slug
             _keep_distilled(slug, home, report)
@@ -1202,6 +1702,8 @@ def tick(*, deliver, is_alive, now=None, do_flip=_default_do_flip,
             loops, errors = load_cousin_loops(home)
             report["errors"].extend(errors)
             walk_errors += errors
+            _prune_monitor_state(state, slug, home)
+            _drop_runs(slug, loops)
             # Trigger files first: each is its own delivery, so its
             # removal maps one-to-one onto a delivery that succeeded.
             _fire_ready_files(slug, home, loops, state, deliver, now,
@@ -1222,18 +1724,31 @@ def tick(*, deliver, is_alive, now=None, do_flip=_default_do_flip,
                     # due, nothing changed: no beat, so last_beat stays; the
                     # console reads this as quiet, not as due now (#305)
                     state.setdefault("beat_checked", {})[slug] = now
-            due = []
+            due, monitor_commits = [], []
             for loop in loops:
                 key = "%s|%s" % (slug, loop["name"])
+                monitored = bool(loop.get("monitor"))
                 try:
-                    is_due = _loop_due(loop, state["last_fires"].get(key, 0), now)
+                    # a finished monitor run is handled whether or not the
+                    # loop is still due: it was due when the run started
+                    is_due = (_monitor_due(loop, state, key, now) if monitored
+                              else _loop_due(loop, state["last_fires"].get(key, 0), now))
+                    gate = None
+                    if is_due and monitored:
+                        gate = _monitor_gate(key, home, loop, state, now, report,
+                                             background=monitor_background)
                 except Exception as err:  # noqa: BLE001 - one loop never stops the rest
                     report["errors"].append("loop %s: %s" % (key, err))
                     _health(report, "loop:" + key, False, err)
                     continue
                 _health(report, "loop:" + key, True)
-                if is_due:
-                    due.append(loop)
+                if not is_due or (monitored and gate is None):
+                    continue
+                due.append(loop)
+                if monitored:
+                    sections.append((loop["name"], gate[0]))
+                    monitor_commits.append(gate[1])
+                else:
                     sections.append((loop["name"], loop["prompt"]))
             if not sections:
                 continue
@@ -1251,6 +1766,8 @@ def tick(*, deliver, is_alive, now=None, do_flip=_default_do_flip,
                 if beat_commit is not None:
                     beat_commit()
                     state["last_beat"][slug] = now
+                for commit in monitor_commits:
+                    commit()
                 for loop in due:
                     key = "%s|%s" % (slug, loop["name"])
                     state["last_fires"][key] = now
@@ -1587,7 +2104,7 @@ def loops_main(argv=None):
             try:
                 report = tick(deliver=_default_deliver,
                               is_alive=_default_is_alive, index_refresh=True,
-                              dreams=True, skills=True)
+                              dreams=True, skills=True, monitor_background=True)
             except Exception as err:
                 # The tick's own failure is the one the daemon dies of:
                 # on record before the supervisor restarts it.

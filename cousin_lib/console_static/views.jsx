@@ -884,6 +884,11 @@ function LoopEditModal({ cousin, loop, onClose, onSaved }) {
   const [prompt, setPrompt] = React.useState(loop.prompt || "");
   const [enabled, setEnabled] = React.useState(loop.enabled !== false);
   const [hidden, setHidden] = React.useState(!!loop.hidden);
+  const [monitor, setMonitor] = React.useState(loop.monitor || "");
+  // only the timeout cousin.toml holds: the effective default (60) is the
+  // placeholder, so an edit never writes monitor_timeout = 60 on its own
+  const [monitorTimeout, setMonitorTimeout] = React.useState(
+    loop.monitor && loop.monitorTimeoutSet != null ? String(loop.monitorTimeoutSet) : "");
   const [busy, setBusy] = React.useState(false);
   const [err, setErr] = React.useState(null);
 
@@ -910,6 +915,12 @@ function LoopEditModal({ cousin, loop, onClose, onSaved }) {
           const dl = days.split(",").map(s => s.trim()).filter(Boolean);
           if (dl.length) entry.days = dl;
         } else entry.interval_seconds = Number(intervalSec) || 0;
+        // monitor mode: a script path in the cousin home; no path, no monitor
+        delete entry.monitor; delete entry.monitor_timeout;
+        if (monitor.trim()) {
+          entry.monitor = monitor.trim();
+          if (monitorTimeout.trim()) entry.monitor_timeout = Number(monitorTimeout);
+        }
         return entry;
       });
       const { r: r2, d } = await apiSend("POST", `/api/cousins/${cousin}/loops`, { loops: updated });
@@ -936,6 +947,14 @@ function LoopEditModal({ cousin, loop, onClose, onSaved }) {
             <Field label="days (mon,tue...)"><input className="txt" value={days} onChange={e => setDays(e.target.value)} style={{ width: "100%" }} placeholder="all" /></Field>
           </div>
           <Field label="cron (5-field, optional; wins over the other forms)"><input className="txt" value={cron} onChange={e => setCron(e.target.value)} style={{ width: "100%" }} placeholder='e.g. "*/15 * * * *"' /></Field>
+          <div style={{ display: "grid", gridTemplateColumns: "3fr 1fr", gap: 8 }}>
+            <Field label="monitor (optional: a script in the cousin home, run first; the prompt is sent only when its output changed)">
+              <input className="txt" value={monitor} onChange={e => setMonitor(e.target.value)} style={{ width: "100%" }} placeholder="e.g. bin/check-feed.sh" />
+            </Field>
+            <Field label="monitor_timeout (s)">
+              <input className="txt" type="number" value={monitorTimeout} onChange={e => setMonitorTimeout(e.target.value)} style={{ width: "100%" }} placeholder="60" disabled={!monitor.trim()} />
+            </Field>
+          </div>
           <Field label="prompt"><textarea className="txt" value={prompt} onChange={e => setPrompt(e.target.value)} style={{ width: "100%", minHeight: 200, resize: "vertical", fontFamily: "var(--mono)", fontSize: 12 }} /></Field>
           <div style={{ display: "flex", gap: 14 }}>
             <label style={{ fontSize: 12, color: "var(--fg-1)", display: "inline-flex", alignItems: "center", gap: 6 }}>
@@ -973,6 +992,27 @@ function fmtCountdown(secs) {
   if (secs < 3600) return `${Math.floor(secs / 60)}m ${secs % 60}s`;
   if (secs < 86400) return `${Math.floor(secs / 3600)}h ${Math.floor((secs % 3600) / 60)}m`;
   return `${Math.floor(secs / 86400)}d ${Math.floor((secs % 86400) / 3600)}h`;
+}
+
+// A monitor loop's last script run, as the daemon recorded it:
+// no_change (it ran, nothing was sent), changed (the prompt went with
+// the diff) or error (nothing was sent; the stored output is kept).
+function MonitorCell({ l }) {
+  if (!l.monitor) return <span style={{ opacity: 0.4 }}>-</span>;
+  const m = l.monitorLast;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const tone = !m ? "var(--fg-3)" : m.result === "error" ? "var(--red)"
+    : m.result === "changed" ? "var(--accent)" : "var(--fg-2)";
+  const title = [`script: ${l.monitor} (timeout ${l.monitorTimeout}s)`,
+                 m && m.error ? `error: ${m.error}` : null,
+                 m && m.changedAt ? `last change ${fmtAgo(nowSec - m.changedAt)}` : null]
+    .filter(Boolean).join("\n");
+  return (
+    <span title={title} style={{ color: tone, fontFamily: "var(--mono)", fontSize: 11 }}>
+      {m ? `${m.result.replace("_", " ")} ${fmtAgo(nowSec - m.ts)}` : "not run yet"}
+      {m && m.error && <div style={{ fontSize: 10, whiteSpace: "normal" }}>{m.error.slice(0, 120)}</div>}
+    </span>
+  );
 }
 
 function LoopsTable({ loops, allCousins }) {
@@ -1072,6 +1112,7 @@ function LoopsTable({ loops, allCousins }) {
         <td data-label="drift" className="num" style={{ color: l.drift > 300 ? "var(--red)" : l.drift > 60 ? "var(--amber)" : "var(--fg-2)" }}>
           {l.drift ? l.drift + "s" : "-"}
         </td>
+        <td data-label="monitor" className="muted"><MonitorCell l={l} /></td>
         <td data-label="note" className="muted">{l.note || <span style={{opacity:0.4}}>-</span>}</td>
         <td data-label="actions" style={{ textAlign: "right", whiteSpace: "nowrap" }}>
           {editable && (
@@ -1138,6 +1179,7 @@ function LoopsTable({ loops, allCousins }) {
             <th>last fire</th>
             <th>next in</th>
             <th className="num">drift</th>
+            <th>monitor</th>
             <th>note</th>
             <th style={{ width: 180 }}></th>
           </tr>
@@ -1145,7 +1187,7 @@ function LoopsTable({ loops, allCousins }) {
         <tbody>
           {visibleLoops.map((l, i) => renderRow(l, i))}
           {visibleLoops.length === 0 && (
-            <tr><td colSpan={9} className="muted" style={{ textAlign: "center", padding: 20 }}>no loops configured</td></tr>
+            <tr><td colSpan={10} className="muted" style={{ textAlign: "center", padding: 20 }}>no loops configured</td></tr>
           )}
         </tbody>
       </table>

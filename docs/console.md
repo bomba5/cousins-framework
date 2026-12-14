@@ -784,14 +784,25 @@ with the list before and after.
 A tab of [System](#system). One table of every loop of every cousin, plus a `context-heartbeat` row per
 running cousin: cousin, loop, state (healthy, idle, disabled, failed),
 schedule, last fire, a live countdown to the next one, drift (how late the
-last fire was; amber over a minute, red over five), and the start of the
-prompt. If the loops daemon isn't running, a banner says so, and a
+last fire was; amber over a minute, red over five), the monitor column and the
+start of the prompt. The monitor column shows the last script run of a
+[monitor loop](jobs-and-loops.md#monitor-loops): `no change`, `changed` or
+`error`, with how long ago. An error is shown under it. Hover for the script,
+its timeout and the last change. A monitor whose last run failed puts
+the loop in the `failed` state. If the loops daemon isn't running, a banner says so, and a
 `cousin.toml` that can't be parsed is named in red.
 
 Per row:
 
 - **edit**: name, `interval_seconds`, `daily_at` (HH:MM) with `days`, or a
-  five-field `cron` (which wins over the others), the prompt, and hidden.
+  five-field `cron` (which wins over the others), the `monitor` script and
+  its `monitor_timeout` (an empty script turns monitor mode off), the prompt,
+  and hidden. It refuses a monitor path that leaves the cousin home, with the
+  reason. It also refuses a new or changed monitor that the cousin's
+  `policy.toml` does not let run Bash. That is Bash in `deny_tools` or
+  `ask`, or a `deny_bash_patterns` match on the path. A monitor already saved stays as
+  it is, and its runs show the refusal. So does a file that isn't executable
+  yet. A timeout field left empty writes no `monitor_timeout`.
 - **drift**: a chart of the last fire-to-fire intervals against the
   configured one. It needs at least two fires in the daemon's log.
 - **fire**: asks the daemon to fire the loop now. The toast says "requested"

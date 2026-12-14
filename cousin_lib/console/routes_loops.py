@@ -1,8 +1,8 @@
 """Loops routes (docs/reference/console-api.md, "Loops"): rows from every
 cousin's [[loops]] plus a synthetic context-heartbeat row per
 non-worker cousin, the daemon status on every response, recent fires,
-drift from the daemon's fire log, the per-cousin editor, and fire as a
-request row the daemon consumes."""
+drift from the daemon's fire log, each monitor loop's last result, the
+per-cousin editor, and fire as a request row the daemon consumes."""
 from __future__ import annotations
 
 import time
@@ -37,17 +37,41 @@ def _worker_failed(slug, key):
     return False
 
 
+def _monitor_last(state, key):
+    """The last monitor result the daemon recorded for a loop, for the
+    console: {"result": "no_change" | "changed" | "error", "ts", "error"?,
+    "changedAt"}, or None before the first run. Never the output."""
+    stored = (state.get("monitor") or {}).get(key) or {}
+    last = stored.get("last")
+    if not isinstance(last, dict):
+        return None
+    out = {"result": last.get("result"), "ts": int(float(last.get("ts") or 0))}
+    if last.get("error"):
+        out["error"] = str(last["error"])
+    out["changedAt"] = int(float(stored.get("changed_at") or 0))
+    return out
+
+
 def _row(config, entry, state, now, fires):
     key = "%s|%s" % (config.slug, entry["name"])
     last = float(state.get("last_fires", {}).get(key, 0) or 0)
     enabled = bool(entry.get("enabled", True))
     interval = int(entry.get("interval_seconds") or 0)
+    monitor = entry.get("monitor") or ""
+    monitor_last = _monitor_last(state, key) if monitor else None
+    # the due check counts from a monitor run that found no change too, and
+    # a failed run is retried after its backoff (loops._monitor_gate)
+    stored = ((state.get("monitor") or {}).get(key) or {}) if monitor else {}
+    ran = max(last, float(stored.get("checked") or 0))
+    retry_at = float(stored.get("retry_at") or 0)
     if not enabled:
         loop_state = "disabled"
     elif config.type == "worker" and _worker_failed(config.slug, key):
         loop_state = "failed"
+    elif monitor_last and monitor_last["result"] == "error":
+        loop_state = "failed"
     else:
-        loop_state = "healthy" if last else "idle"
+        loop_state = "healthy" if ran else "idle"
     series = fires.get(key, [])
     drift = 0
     if interval and len(series) >= 2:
@@ -66,10 +90,19 @@ def _row(config, entry, state, now, fires):
         "hidden": bool(entry.get("hidden", False)),
         "lastFireTs": int(last),
         "lastTick": int(now - last) if last else 0,
-        "nextFireTs": loops.next_due(entry, last, now=now) if enabled else 0,
+        "nextFireTs": (int(max(loops.next_due(entry, ran, now=now), retry_at))
+                       if enabled else 0),
         "drift": drift,
         "note": (entry.get("prompt") or "")[:60],
         "source": "framework",
+        "monitor": monitor,
+        "monitorTimeout": (int(entry.get("monitor_timeout") or loops.MONITOR_TIMEOUT)
+                           if monitor else 0),
+        # what cousin.toml says, null when unset: the editor writes
+        # monitor_timeout back only when the operator set one
+        "monitorTimeoutSet": (int(entry["monitor_timeout"])
+                              if monitor and entry.get("monitor_timeout") is not None else None),
+        "monitorLast": monitor_last,
     }
 
 
@@ -96,6 +129,10 @@ def _beat_row(config, state, now):
         "nextFireTs": (int(max(now, last + interval)) if interval > 0 and not quiet
                        else 0),
         "drift": 0,
+        "monitor": "",
+        "monitorTimeout": 0,
+        "monitorTimeoutSet": None,
+        "monitorLast": None,
         "note": ("context heartbeat: quiet, nothing changed since the last beat;"
                  " it beats on the next change" if quiet
                  else "context heartbeat (the daemon's own beat)"),
@@ -186,6 +223,8 @@ def register():
                "last_fires": {k[len(prefix):]: v for k, v in
                               (state.get("last_fires") or {}).items()
                               if k.startswith(prefix)},
+               "monitor": {e["name"]: _monitor_last(state, prefix + e["name"])
+                           for e in entries if e.get("monitor")},
                "daemon": loops.daemon_status()}
         if errors:
             out["errors"] = errors
@@ -193,7 +232,12 @@ def register():
 
     @router.route("POST", "/api/cousins/{slug}/loops")
     def save(req, slug):
-        home = cousin_home(req.server, slug)
+        home, _entries, errors = _cousin_entries(req.server, slug)
+        if errors:
+            # the entries that did not load are not in the editor: a save
+            # would drop them from cousin.toml without a word
+            raise HttpError(400, "cousin.toml has invalid loops; fix them"
+                                 " by hand first: %s" % "; ".join(errors))
         entries = req.body.get("loops")
         if not isinstance(entries, list):
             raise HttpError(400, "loops must be a list")

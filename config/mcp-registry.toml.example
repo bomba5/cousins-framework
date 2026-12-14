@@ -28,9 +28,10 @@ command = "cousin-memory"
 description = "Durable memory: search what you wrote, log a decision with its reasoning, remember a fact with its truth level (operator = the operator said it, needs cite), mark a topic obsolete when something superseded it (why required; it leaves the distilled views, raw keeps the history), recall what you wrote (the best matches for a keyword, or the newest entries), checkpoint your current activity."
 
 [tools.memory.properties]
-query = { type = "string", description = "search text (search)" }
+query = { type = "string", optional = true, description = "search text (search); not needed with around" }
 top = { type = "integer", description = "max results (search)" }
-collection = { type = "string", enum = ["memory", "notes", "harness"], description = "limit to one collection (search)" }
+collection = { type = "string", enum = ["memory", "notes", "harness", "chat"], description = "limit to one collection (search); chat is your own chat history, searched only when named, and only the threads the live turn may see" }
+around = { type = "string", optional = true, description = "a chat hit's id (57, or inbox:12): the few messages before and after it on its thread, instead of a search (search, collection chat)" }
 json = { type = "boolean", description = "hits as a JSON list (search)" }
 topic = { type = "string", description = "decision topic (decide, remember), one claim per topic: the newest entry on a topic is the one the distilled views show, so independent facts get topics of their own; the topic to retire (obsolete)" }
 topics = { type = "array", items = "string", optional = true, description = "more topics to retire in the same call, with the same why: the views are rebuilt once for all of them (obsolete)" }
@@ -53,7 +54,7 @@ text = { type = "string", description = "what you are doing now (activity)" }
 
 [tools.memory.commands.search]
 argv = ["search", "{query}"]
-options = { top = "--top", collection = "--collection", json = "--json" }
+options = { top = "--top", collection = "--collection", json = "--json", around = "--around" }
 
 [tools.memory.commands.decide]
 argv = ["decide", "--stdin"]

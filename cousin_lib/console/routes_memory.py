@@ -295,7 +295,7 @@ def _decision_mirrors(home, line_no, sha):
 # action, obsolete). "operator" only for the operator account.
 WRITE_LEVELS = ("operator", "tool", "conclusion", "hypothesis")
 NOTE_MAX = 300
-SEARCH_COLLECTIONS = ("memory", "notes", "harness", "raw")
+SEARCH_COLLECTIONS = ("memory", "notes", "harness", "raw", "chat")
 SEARCH_TOP_MAX = 50
 PORTRAIT_MAX = 64 * 1024
 PORTRAIT_SHA_CHARS = 16
@@ -445,6 +445,20 @@ def _search_hits(req, home, query, top, collection):
             "notice": notice}
 
 
+def _chat_hits(req, home, query, top):
+    """The cousin's chat history, searched the way its own `chat`
+    collection is (chat_search), as the operator: the console has no
+    per-user permissions, so a console search is a search outside any
+    turn that sees every thread, person: and channel: ones included
+    whatever `[chat_search] operator_sees_persons` says. Not recorded
+    anywhere."""
+    from cousin_lib import chat_search
+    hits, _scope = chat_search.search(home, query, top=top, root=req.server.root,
+                                      see_persons=True)
+    return {"query": query, "collection": "chat", "hits": hits, "semantic": "off",
+            "notice": None}
+
+
 def _jsonable(value):
     return json.loads(json.dumps(value, default=str))
 
@@ -578,7 +592,26 @@ def _register_actions():
             raise HttpError(400, "collection must be one of %s"
                             % ", ".join(SEARCH_COLLECTIONS))
         top = max(1, min(SEARCH_TOP_MAX, req.int_query("top", 10)))
+        if collection == "chat":
+            return 200, _chat_hits(req, home, query, top)
         return 200, _search_hits(req, home, query, top, collection)
+
+    @router.route("GET", "/api/memory/{slug}/chat/around")
+    def chat_around(req, slug):
+        """The messages before and after one chat hit (`cousin-memory
+        search --collection chat --around ID`), the operator's view."""
+        from cousin_lib import chat_search
+        home = cousin_home(req.server, slug)
+        ref = (req.query.get("id") or "").strip()
+        if not ref:
+            raise HttpError(400, "id is required")
+        try:
+            out = chat_search.around(home, ref, context=req.int_query(
+                "context", chat_search.AROUND_DEFAULT), root=req.server.root,
+                see_persons=True)
+        except chat_search.NotFound as err:
+            raise HttpError(404, str(err))
+        return 200, out
 
     @router.route("GET", "/api/memory/{slug}/writer")
     def writer(req, slug):

@@ -91,6 +91,45 @@ class Search(ActionsCase):
         self.assertIn("embedding config", body["notice"])
 
 
+class ChatSearch(ActionsCase):
+    """The memory explorer's "chat history" collection: the cousin's own
+    chat search, as the operator (every thread), and the read-around."""
+
+    def setUp(self):
+        super().setUp()
+        from cousin_lib.server.storage import ChatStore
+        store = ChatStore(self.home / "data" / "chat.db")
+        try:
+            for chat_user, user, text in (("ana", "Ana", "the kestrel ate the seed"),
+                                          ("sam", "Sam", "a kestrel on my fence"),
+                                          ("sam", "Sam", "it flew off")):
+                store.add_message(chat_user=chat_user, user=user, message=text,
+                                  msg_type="user")
+        finally:
+            store.close()
+
+    def test_every_thread_is_searched_and_a_hit_can_be_read_around(self):
+        self.serve()
+        status, body = self.get("/api/memory/wren/search?q=kestrel&collection=chat")
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["collection"], "chat")
+        self.assertEqual({h["thread"] for h in body["hits"]}, {"operator:Ana", "person:sam"})
+        self.assertNotIn(str(self.root), json.dumps(body), "no absolute path is served")
+        sam = next(h for h in body["hits"] if h["thread"] == "person:sam")
+        status, out = self.get("/api/memory/wren/chat/around?id=%s" % sam["id"])
+        self.assertEqual(status, 200, out)
+        self.assertEqual([m["text"] for m in out["messages"]],
+                         ["a kestrel on my fence", "it flew off"])
+        # the memory collections are not searched with it
+        self.assertFalse(any(h.get("collection") != "chat" for h in body["hits"]))
+
+    def test_refusals(self):
+        self.serve()
+        self.assertEqual(self.get("/api/memory/wren/chat/around")[0], 400)
+        self.assertEqual(self.get("/api/memory/wren/chat/around?id=999")[0], 404)
+        self.assertEqual(self.get("/api/memory/nobody/chat/around?id=1")[0], 404)
+
+
 class Writer(ActionsCase):
     def test_the_operator_account_may_write_operator_level(self):
         self.users("ana", "bob")

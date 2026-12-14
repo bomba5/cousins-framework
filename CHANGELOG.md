@@ -3,6 +3,25 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.17.0 - 2026-12-13
+
+### Added
+
+- **Search your own chat history.** The memory tool's `search` (and
+  `cousin-memory search --collection chat`) gains a `chat` collection
+  over the cousin's own threads, kept in a full-text index in
+  `data/chat-search.db` that follows `chat.db` and the inbox. Hits give
+  thread, sender, time and a short snippet; `around` reads the few
+  messages around a hit. People's threads stay private: a person's turn
+  sees only that person's thread, operator, loop and system turns see
+  no person or channel threads unless `[chat_search]
+  operator_sees_persons = true`, and between turns nothing comes back
+  while a runner is running. Ranking uses only the threads the turn may
+  see and shows no scores; operator and person threads come first. The
+  console's memory explorer searches it too. Existing homes need their
+  registry synced (`cousin-upgrade --apply-homes`) before the new
+  collection is accepted. See [memory.md](docs/memory.md).
+
 ## 4.16.0 - 2026-12-13
 
 ### Added

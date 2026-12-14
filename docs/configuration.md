@@ -829,6 +829,12 @@ account = "metered"
 | `review_batch` | `3` | when more than this many entries on authored topics were written since the review gate last looked (on the runner lane, after every turn), they are held for review, out of the memory views until kept (`cousin-memory review`) |
 | `review_model` | the cousin's own model | the model the runner's review gate asks to keep or drop held entries (SDK lane) |
 
+`[chat_search]`:
+
+| key | default | meaning |
+|---|---|---|
+| `operator_sees_persons` | `false` | `true` lets the cousin's chat search find `person:` and `channel:` [threads](glossary.md#thread) in operator, loop, schedule and system turns (and in a CLI search while no runner runs for the cousin). By default people's threads are private from the operator's turns, as the operator's are from theirs; a person's turn sees only that person's thread either way. Not a boolean: the search refuses to run ([memory](memory.md#who-sees-which-thread)) |
+
 `[lifecycle]`:
 
 | key | default | meaning |

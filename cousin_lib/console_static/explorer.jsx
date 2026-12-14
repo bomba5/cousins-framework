@@ -1054,6 +1054,7 @@ function MemorySearch({ slug, onHistory }) {
             <option value="notes">notes</option>
             <option value="raw">raw entries</option>
             <option value="harness">harness auto-memory</option>
+            <option value="chat">chat history</option>
           </select>
           <select className="sel-inline" value={top} onChange={e => setTop(Number(e.target.value))}>
             {[5, 10, 20, 50].map(n => <option key={n} value={n}>top {n}</option>)}
@@ -1069,7 +1070,10 @@ function MemorySearch({ slug, onHistory }) {
       </div>
       <div className="mx-list">
         {res && res.hits.length === 0 && <div className="mx-empty">no matches</div>}
-        {res && res.hits.map((h, i) => (
+        {res && res.collection === "chat" && res.hits.map((h, i) => (
+          <ChatHit key={String(h.id)} slug={slug} hit={h} n={i + 1} />
+        ))}
+        {res && res.collection !== "chat" && res.hits.map((h, i) => (
           <div key={h.rel + i} className="mx-entry" data-search-hit={h.collection}>
             <div className="mx-entry-h">
               <span className="muted">{i + 1}.</span>
@@ -1098,6 +1102,53 @@ function MemorySearch({ slug, onHistory }) {
           </div>
         ))}
       </div>
+    </div>
+  );
+}
+
+// One hit of the chat collection (chat_search): thread, sender, time and
+// the snippet; "around" reads the messages before and after it.
+function ChatHit({ slug, hit, n }) {
+  const [around, setAround] = React.useState(null);
+  const [err, setErr] = React.useState(null);
+  const toggle = async () => {
+    if (around) { setAround(null); return; }
+    setErr(null);
+    const { r, d } = await safeSend("GET", `/api/memory/${slug}/chat/around?id=${encodeURIComponent(String(hit.id))}`);
+    if (!r.ok) setErr(d.error || `HTTP ${r.status}`);
+    else setAround(d);
+  };
+  return (
+    <div className="mx-entry" data-search-hit="chat">
+      <div className="mx-entry-h">
+        <span className="muted">{hit.rank || n}.</span>
+        <span className="pill gray">{hit.thread}</span>
+        <span className="mx-topic">{hit.sender || "-"}</span>
+        {hit.archived && <span className="pill gray">archived</span>}
+        <span style={{ flex: 1 }} />
+      </div>
+      <div className="mx-content">{hit.snippet}</div>
+      <div className="mx-meta">
+        <span className="muted">#{String(hit.id)}</span>
+        {hit.time && <span className="muted">{fmtStamp(hit.time)}</span>}
+        <span style={{ flex: 1 }} />
+        <button className="btn ghost" onClick={toggle}>{around ? "close" : "around"}</button>
+      </div>
+      {err && <div className="mx-toast bad">{err}</div>}
+      {around && (
+        <div className="mx-list" data-chat-around>
+          {around.messages.map(m => (
+            <div key={String(m.id)} className="mx-entry" style={String(m.id) === String(around.anchor) ? { borderLeft: "3px solid currentColor" } : null}>
+              <div className="mx-meta">
+                <b>{m.sender || "-"}</b>
+                <span className="muted">#{String(m.id)}</span>
+                {m.time && <span className="muted">{fmtStamp(m.time)}</span>}
+              </div>
+              <div className="mx-content" style={{ whiteSpace: "pre-wrap" }}>{m.text}</div>
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }

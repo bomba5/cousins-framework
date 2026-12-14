@@ -477,7 +477,7 @@ cousin-migrate tidy --all --yes
 
 | subcommand | does |
 |---|---|
-| `search QUERY [--top N] [--collection memory\|notes\|harness] [--json]` | keyword search, plus semantic when embeddings are configured |
+| `search QUERY [--top N] [--collection memory\|notes\|raw\|harness\|chat] [--json]` | keyword search, plus semantic when embeddings are configured. `--collection chat` searches the cousin's own chat history instead, only the [threads](glossary.md#thread) the live turn may see. `--around ID` reads the messages around a chat hit, `--context N` on each side. `--thread T` (repeatable) narrows the search to what a turn on T may see. With `--collection chat`, a `--home` other than your own `COUSIN_HOME` is refused ([memory](memory.md#chat-history)) |
 | `remember TOPIC FACT [--level L] [--cite SRC] [--derived-from ID]... [--scope TEXT] [--valid-until WHEN]` | one fact into raw memory with its truth level; `--derived-from` (repeatable) names the entry ids or raw refs (`raw:<file>#<line>`) it was built from, and a ref named in `--cite` joins them; `--scope` what it holds for, `--valid-until` when it stops holding ([memory](memory.md#what-a-fact-holds-for-and-until-when)) |
 | `decide TOPIC DECISION REASONING [--level L] [--cite SRC] [--derived-from ID]... [--stdin]` | log a decision (and a raw copy of it); `--derived-from` as for `remember`, and a ref named in the reasoning or `--cite` joins them |
 | `why ID [--json] [--depth N]` | one raw entry by its id, what it was built from and what was built from it, and the mark that retired it, if any: the whole chain each way up to 12 hops, or N hops (held to 1-12). Exit 1 for an id no raw entry has |

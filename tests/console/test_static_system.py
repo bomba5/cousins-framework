@@ -98,10 +98,14 @@ class SystemView(unittest.TestCase):
             self.assertIn("did not answer", _component(self.src, name), name)
 
     def test_secrets_go_through_the_write_only_field(self):
-        for name in ("SysMediaEditor", "SysPeersEditor"):
+        # the media panel's keys (a kind's and each named provider's) go
+        # through SysMediaKey
+        self.assertIn("<SysMediaKey", _component(self.src, "SysMediaEditor"))
+        for name in ("SysMediaKey", "SysPeersEditor"):
             comp = _component(self.src, name)
             self.assertIn("<SecretField", comp, name)
             self.assertNotIn('type="password"', comp, name)
+        self.assertNotIn('type="password"', _component(self.src, "SysMediaEditor"))
         users = _component(self.src, "SysUsersPanel")
         # the add form's two password boxes are cleared before the request goes out
         add = users[users.index("const add"):users.index("const reset")]

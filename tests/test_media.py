@@ -237,5 +237,147 @@ class TestJobTracking(MediaCase):
         self.assertEqual(self._jobs(), [])
 
 
+class _JsonProvider(http.server.BaseHTTPRequestHandler):
+    """An OpenAI-style provider: answers JSON with the picture inside, or a
+    url to fetch it from; records the auth it saw on each request."""
+    mode = "b64"
+    seen = []
+
+    def _auth(self):
+        _JsonProvider.seen.append((self.command, self.path, self.headers.get("Authorization")))
+
+    def do_POST(self):
+        self._auth()
+        length = int(self.headers.get("Content-Length") or 0)
+        _JsonProvider.last_request = json.loads(self.rfile.read(length))
+        if self.mode == "denied":
+            body, status = json.dumps({"error": {"message": "invalid key"}}).encode(), 401
+        elif self.mode == "b64":
+            import base64
+            body, status = json.dumps({"data": [{"b64_json": base64.b64encode(
+                _FakeProvider._PNG).decode()}]}).encode(), 200
+        elif self.mode == "url":
+            body, status = json.dumps({"data": [{"url": "/files/pic.png"}]}).encode(), 200
+        else:
+            body, status = json.dumps({"something": "else"}).encode(), 200
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        self._auth()
+        self.send_response(200)
+        self.send_header("Content-Type", "image/png")
+        self.send_header("Content-Length", str(len(_FakeProvider._PNG)))
+        self.end_headers()
+        self.wfile.write(_FakeProvider._PNG)
+
+    def log_message(self, *args):
+        pass
+
+
+class JsonCase(MediaCase):
+    def _serve_json(self, mode):
+        _JsonProvider.mode = mode
+        _JsonProvider.seen = []
+        server = http.server.HTTPServer(("127.0.0.1", 0), _JsonProvider)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return "http://127.0.0.1:%d/v1/images/generations" % server.server_address[1]
+
+    def _write(self, text):
+        (self.root / "config").mkdir(exist_ok=True)
+        (self.root / "config" / "media.toml").write_text(text)
+
+
+class TestOpenAIAnswers(JsonCase):
+    def test_b64_json_answer_is_decoded_into_the_picture(self):
+        self._configure(self._serve_json("b64"))
+        path = generate("image", "a cat")
+        self.assertEqual(path.read_bytes(), _FakeProvider._PNG)
+
+    def test_url_answer_is_fetched_with_the_same_key_on_its_own_origin(self):
+        (self.root / "config").mkdir(exist_ok=True)
+        (self.root / "config" / "k.key").write_text("s3cret\n")
+        self._configure(self._serve_json("url"), key_file="config/k.key")
+        path = generate("image", "a cat")
+        self.assertEqual(path.read_bytes(), _FakeProvider._PNG)
+        self.assertEqual(_JsonProvider.seen[-1], ("GET", "/files/pic.png", "Bearer s3cret"))
+
+    def test_json_without_data_is_an_error_not_a_png_of_json(self):
+        self._configure(self._serve_json("other"))
+        with self.assertRaises(MediaError) as ctx:
+            generate("image", "a cat")
+        self.assertIn("data[0]", str(ctx.exception))
+        self.assertFalse(list((self.home / "chat").rglob("*.png")))
+
+    def test_a_refusal_says_the_providers_reason(self):
+        self._configure(self._serve_json("denied"))
+        with self.assertRaises(MediaError) as ctx:
+            generate("image", "a cat")
+        self.assertIn("401", str(ctx.exception))
+        self.assertIn("invalid key", str(ctx.exception))
+
+
+class TestNamedProviders(JsonCase):
+    def test_default_and_named_provider_go_to_their_own_urls(self):
+        default, named = self._serve(), self._serve_json("b64")
+        self._write('[image]\nurl = "%s"\nmodel = "m1"\n'
+                    '[image.providers.alt]\nurl = "%s"\nmodel = "m2"\n' % (default, named))
+        generate("image", "one")
+        self.assertEqual(_FakeProvider.last_request["model"], "m1")
+        generate("image", "two", provider_name="alt")
+        self.assertEqual(_JsonProvider.last_request["model"], "m2")
+        self.assertEqual(_JsonProvider.last_request["prompt"], "two")
+
+    def test_an_unknown_name_is_refused_never_the_default(self):
+        self._write('[image]\nurl = "%s"\n' % self._serve())
+        _FakeProvider.last_request = None
+        with self.assertRaises(NoProviderConfigured) as ctx:
+            generate("image", "x", provider_name="nope")
+        self.assertIn("nope", str(ctx.exception))
+        self.assertIsNone(_FakeProvider.last_request)
+
+    def test_a_named_provider_works_without_a_default(self):
+        self._write('[image.providers.alt]\nurl = "%s"\n' % self._serve_json("b64"))
+        self.assertIsNone(load_provider("image"))
+        self.assertTrue(generate("image", "x", provider_name="alt").is_file())
+
+    def test_cli_takes_provider(self):
+        default, named = self._serve(), self._serve_json("b64")
+        self._write('[image]\nurl = "%s"\n[image.providers.alt]\nurl = "%s"\nmodel = "m2"\n'
+                    % (default, named))
+        rc, _out, _err = TestCli._main(self, ["gen", "--provider", "alt", "a dog"])
+        self.assertEqual(rc, 0)
+        self.assertEqual(_JsonProvider.last_request["prompt"], "a dog")
+        rc, _out, err = TestCli._main(self, ["gen", "--provider", "nope", "a dog"])
+        self.assertEqual(rc, 2)
+        self.assertIn("nope", err)
+
+
+class TestPerCousinKey(JsonCase):
+    def test_cousin_placeholder_sends_the_calling_cousins_own_key(self):
+        keys = self.root / ".secrets" / "media-keys"
+        keys.mkdir(parents=True)
+        (keys / "wren.key").write_text("wren-key\n")
+        (keys / "other.key").write_text("other-key\n")
+        self._write('[image]\nurl = "%s"\nkey_file = ".secrets/media-keys/{cousin}.key"\n'
+                    % self._serve_json("b64"))
+        generate("image", "x")
+        self.assertEqual(_JsonProvider.seen[-1][2], "Bearer wren-key")
+
+    def test_a_missing_per_cousin_key_sends_no_other_cousins_key(self):
+        keys = self.root / ".secrets" / "media-keys"
+        keys.mkdir(parents=True)
+        (keys / "other.key").write_text("other-key\n")
+        self._write('[image]\nurl = "%s"\nkey_file = ".secrets/media-keys/{cousin}.key"\n'
+                    % self._serve_json("b64"))
+        generate("image", "x")
+        self.assertIsNone(_JsonProvider.seen[-1][2])
+
+
 if __name__ == "__main__":
     unittest.main()

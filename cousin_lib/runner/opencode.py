@@ -416,9 +416,14 @@ def render_config(account, *, model, small_model, mcp_url, mcp_token, plugin=PLU
         limit = endpoint_limit(account)
         if limit:
             model["limit"] = limit
+        options = {"baseURL": account.endpoint}
+        if account.secret_file is not None:
+            # opencode reads the key from the file itself ({file:...} in its
+            # config), so the key is never written into the rendered config
+            options["apiKey"] = "{file:%s}" % Path(account.secret_file).resolve()
         config["provider"] = {ENDPOINT_PROVIDER: {
             "npm": "@ai-sdk/openai-compatible", "name": "local endpoint (%s)" % account.name,
-            "options": {"baseURL": account.endpoint},
+            "options": options,
             "models": {account.endpoint_model: model}}}
     return config
 

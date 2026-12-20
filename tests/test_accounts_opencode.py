@@ -68,6 +68,27 @@ class TestLoad(OpencodeCase):
         self.assertEqual(acc.providers, ())
         self.assertEqual(acc.data_dir, self.root / "data" / "opencode" / "local")
 
+    def test_an_endpoint_account_may_name_a_key_file(self):
+        self.write(TOML + '\n[accounts.hub]\nkind = "opencode"\nendpoint = "http://192.0.2.7:8480/v1"'
+                   '\nendpoint_model = "m"\nsecret_file = ".secrets/accounts/hub.key"\n')
+        acc = accounts.load(self.root)["hub"]
+        self.assertEqual(acc.secret_file, self.root / ".secrets" / "accounts" / "hub.key")
+        self.assertIsNone(accounts.load(self.root)["local"].secret_file)
+        # without its key it is not ready, and nothing is run to find that out
+        status = accounts.status(acc, self.root, run=_never_run)
+        self.assertEqual((status["loggedIn"], status.get("missing")), (False, ["key"]))
+        self.assertIn("hub.key", accounts.login_action(acc))
+        acc.secret_file.parent.mkdir(parents=True, exist_ok=True)
+        acc.secret_file.write_text("hub-key\n")
+        self.assertTrue(accounts.status(acc, self.root, run=_never_run)["loggedIn"])
+
+    def test_a_key_file_goes_with_endpoint_not_providers(self):
+        self.write('[accounts.bad]\nkind = "opencode"\nproviders = ["openai"]\n'
+                   'secret_file = ".secrets/accounts/bad.key"\n')
+        with self.assertRaises(accounts.AccountsError) as err:
+            accounts.load(self.root)
+        self.assertIn("secret_file goes with endpoint", str(err.exception))
+
     def test_opencode_is_a_kind_not_a_reserved_name(self):
         self.assertIn("opencode", accounts.KINDS)
         self.assertNotIn("opencode", accounts.RESERVED_KINDS)

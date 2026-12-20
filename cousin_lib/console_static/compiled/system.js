@@ -457,42 +457,75 @@ function SysTomlForm({ name, fields, values, onSaved, extraChanges }) {
 function SysFileHead({ file }) {
   return /* @__PURE__ */ React.createElement("div", { className: "mono", style: { fontSize: 11, color: "var(--fg-3)" } }, file.path, " · ", file.exists ? "present" : "absent (saving creates it)", file.error && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 4 } }, /* @__PURE__ */ React.createElement(Pill, { tone: "red" }, "error"), " ", file.error));
 }
+function SysMediaKey({ k, target, kind, secret, clear }) {
+  if (k.key && k.key.per_cousin) {
+    const missing = k.key.missing || [];
+    return /* @__PURE__ */ React.createElement("div", { className: "field" }, /* @__PURE__ */ React.createElement("label", null, "key (sent as Bearer): one file per cousin"), /* @__PURE__ */ React.createElement("span", { className: "hint mono" }, "key_file = ", k.key_file), /* @__PURE__ */ React.createElement("span", { className: "hint" }, /* @__PURE__ */ React.createElement(Pill, { tone: missing.length ? "amber" : "green" }, k.key.present, " of ", k.key.total), " ", "cousins have their key", missing.length ? `; missing: ${missing.join(", ")}` : "", ". Each key is written by whoever issues it, not here."));
+  }
+  return /* @__PURE__ */ React.createElement("div", { className: "field" }, /* @__PURE__ */ React.createElement("label", null, "key (sent as Bearer)"), /* @__PURE__ */ React.createElement(
+    SecretField,
+    {
+      status: k.key || { set: false },
+      placeholder: `paste the ${kind} provider key`,
+      onSubmit: (v) => secret(target, v),
+      hint: k.key_file ? `key_file = ${k.key_file}` : "stored under config/media-keys/"
+    }
+  ), k.key && k.key.error && /* @__PURE__ */ React.createElement("span", { className: "hint" }, k.key.error), k.key_file && /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement(SysConfirmButton, { label: "clear key", onConfirm: () => clear(target) })));
+}
 function SysMediaEditor({ file, reload }) {
   const [msg, setMsg] = React.useState(null);
-  const fieldsFor = (kind) => [
-    { table: kind, key: "url", label: "url", kind: "url", placeholder: "http(s)://... (unset: kind off)" },
-    { table: kind, key: "model", label: "model", kind: "str" },
-    { table: kind, key: "timeout_s", label: "timeout_s", kind: "num", placeholder: kind === "transcribe" ? "300" : "120" }
-  ].concat(kind === "transcribe" ? [
-    { table: kind, key: "language", label: "language", kind: "str", placeholder: "auto (or da, en, it...)" },
-    { table: kind, key: "prompt", label: "prompt", kind: "str", hint: "words to expect: names, places" }
+  const [newName, setNewName] = React.useState({});
+  const fieldsFor = (kind, table) => [
+    { table, key: "url", label: "url", kind: "url", placeholder: "http(s)://... (unset: off)" },
+    { table, key: "model", label: "model", kind: "str" },
+    { table, key: "timeout_s", label: "timeout_s", kind: "num", placeholder: kind === "transcribe" ? "300" : "120" }
+  ].concat(kind === "transcribe" && table === kind ? [
+    { table, key: "language", label: "language", kind: "str", placeholder: "auto (or da, en, it...)" },
+    { table, key: "prompt", label: "prompt", kind: "str", hint: "words to expect: names, places" }
   ] : []);
-  const secret = async (kind, value) => {
-    const res = await sysSend("POST", `/api/system/config/media/${kind}/secret`, { value });
-    setMsg(res.ok ? { ok: true, text: `${kind} key saved` } : { ok: false, text: res.d.error || "refused" });
+  const secret = async (target, value) => {
+    const res = await sysSend("POST", `/api/system/config/media/${target}/secret`, { value });
+    setMsg(res.ok ? { ok: true, text: `${target} key saved` } : { ok: false, text: res.d.error || "refused" });
     reload();
   };
-  const clear = async (kind) => {
-    const res = await sysSend("POST", `/api/system/config/media/${kind}/secret/clear`);
-    setMsg(res.ok ? { ok: true, text: `${kind} key cleared` } : { ok: false, text: res.d.error || "refused" });
+  const clear = async (target) => {
+    const res = await sysSend("POST", `/api/system/config/media/${target}/secret/clear`);
+    setMsg(res.ok ? { ok: true, text: `${target} key cleared` } : { ok: false, text: res.d.error || "refused" });
     reload();
   };
-  const remove = async (kind) => {
-    const res = await sysSend("POST", "/api/system/config/media", { changes: [], remove_tables: [kind] });
-    setMsg(res.ok ? { ok: true, text: `[${kind}] removed` } : { ok: false, text: res.d.error || "refused" });
+  const remove = async (table) => {
+    const res = await sysSend("POST", "/api/system/config/media", { changes: [], remove_tables: [table] });
+    setMsg(res.ok ? { ok: true, text: `[${table}] removed` } : { ok: false, text: res.d.error || "refused" });
     reload();
   };
-  return /* @__PURE__ */ React.createElement(SysPanel, { title: "media", sub: "config/media.toml: image, voice, video providers, and transcribe (speech to text for Telegram voice notes)" }, /* @__PURE__ */ React.createElement(SysFileHead, { file }), /* @__PURE__ */ React.createElement(SysNote, { msg }), ["image", "voice", "video", "transcribe"].map((kind) => {
+  const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+  return /* @__PURE__ */ React.createElement(SysPanel, { title: "media", sub: "config/media.toml: image, voice, video providers (a default, and named ones a cousin picks with --provider), and transcribe (speech to text for Telegram voice notes)" }, /* @__PURE__ */ React.createElement(SysFileHead, { file }), /* @__PURE__ */ React.createElement(SysNote, { msg }), ["image", "voice", "video", "transcribe"].map((kind) => {
     const k = file.kinds[kind] || {};
-    return /* @__PURE__ */ React.createElement("div", { key: kind, style: { borderTop: "1px solid var(--line-soft)", paddingTop: 8 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, alignItems: "center" } }, /* @__PURE__ */ React.createElement("span", { className: "eyebrow" }, kind), /* @__PURE__ */ React.createElement(Pill, { tone: k.url ? "green" : "gray" }, k.url ? "on" : "off"), /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }), file.kinds[kind] && /* @__PURE__ */ React.createElement(SysConfirmButton, { label: `remove [${kind}]`, onConfirm: () => remove(kind) })), /* @__PURE__ */ React.createElement(SysTomlForm, { name: "media", fields: fieldsFor(kind), values: k, onSaved: reload }), /* @__PURE__ */ React.createElement("div", { className: "field" }, /* @__PURE__ */ React.createElement("label", null, "key (sent as Bearer)"), /* @__PURE__ */ React.createElement(
-      SecretField,
+    const named = k.providers || {};
+    const typed = (newName[kind] || "").trim();
+    return /* @__PURE__ */ React.createElement("div", { key: kind, style: { borderTop: "1px solid var(--line-soft)", paddingTop: 8 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, alignItems: "center" } }, /* @__PURE__ */ React.createElement("span", { className: "eyebrow" }, kind), /* @__PURE__ */ React.createElement(Pill, { tone: k.url ? "green" : "gray" }, k.url ? "default on" : "default off"), /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }), file.kinds[kind] && /* @__PURE__ */ React.createElement(SysConfirmButton, { label: `remove [${kind}]`, onConfirm: () => remove(kind) })), /* @__PURE__ */ React.createElement(SysTomlForm, { name: "media", fields: fieldsFor(kind, kind), values: k, onSaved: reload }), /* @__PURE__ */ React.createElement(SysMediaKey, { k, target: kind, kind, secret, clear }), kind !== "transcribe" && /* @__PURE__ */ React.createElement("div", { style: { marginLeft: 12, display: "flex", flexDirection: "column", gap: 8 } }, Object.keys(named).map((n) => {
+      const table = `${kind}.providers.${n}`;
+      return /* @__PURE__ */ React.createElement("div", { key: n, "data-media-provider": table, style: { borderLeft: "2px solid var(--line-soft)", paddingLeft: 8 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, alignItems: "center" } }, /* @__PURE__ */ React.createElement("span", { className: "mono", style: { fontSize: 11 } }, kind, " --provider ", n), /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }), /* @__PURE__ */ React.createElement(SysConfirmButton, { label: `remove [${table}]`, onConfirm: () => remove(table) })), /* @__PURE__ */ React.createElement(SysTomlForm, { name: "media", fields: fieldsFor(kind, table), values: named[n], onSaved: reload }), /* @__PURE__ */ React.createElement(SysMediaKey, { k: named[n], target: table, kind, secret, clear }));
+    }), /* @__PURE__ */ React.createElement("div", { className: "field" }, /* @__PURE__ */ React.createElement("label", null, "add a named ", kind, " provider"), /* @__PURE__ */ React.createElement(
+      "input",
       {
-        status: k.key || { set: false },
-        placeholder: `paste the ${kind} provider key`,
-        onSubmit: (v) => secret(kind, v),
-        hint: k.key_file ? `key_file = ${k.key_file}` : "stored under config/media-keys/"
+        className: "txt",
+        value: newName[kind] || "",
+        placeholder: "a name, e.g. grok",
+        onChange: (e) => setNewName({ ...newName, [kind]: e.target.value })
       }
-    ), k.key && k.key.error && /* @__PURE__ */ React.createElement("span", { className: "hint" }, k.key.error), k.key_file && /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement(SysConfirmButton, { label: "clear key", onConfirm: () => clear(kind) }))));
+    ), typed && !NAME_RE.test(typed) && /* @__PURE__ */ React.createElement("span", { className: "hint" }, "a name is lowercase letters, digits, - or _")), typed && NAME_RE.test(typed) && !named[typed] && /* @__PURE__ */ React.createElement(
+      SysTomlForm,
+      {
+        name: "media",
+        fields: fieldsFor(kind, `${kind}.providers.${typed}`),
+        values: {},
+        onSaved: () => {
+          setNewName({ ...newName, [kind]: "" });
+          reload();
+        }
+      }
+    )));
   }), /* @__PURE__ */ React.createElement(SysRestartOffer, { applies: file.applies, restart: file.restart }));
 }
 const SYS_EMBEDDING_FIELDS = [

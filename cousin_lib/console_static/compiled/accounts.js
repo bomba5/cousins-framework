@@ -4,7 +4,7 @@ const ACCOUNT_MONO = { fontFamily: "var(--mono)", fontSize: 11 };
 const ACCOUNT_HINT = { fontSize: 10, color: "var(--fg-3)" };
 const ACCOUNT_FIELD_HINTS = {
   config_dir: "the CLI's config dir, under the root (default data/accounts/<name>)",
-  secret_file: "the token or key file, under .secrets/ (default .secrets/accounts/<name>)",
+  secret_file: "the token or key file, under .secrets/ (default .secrets/accounts/<name>); on an opencode endpoint: optional, the endpoint's key (none: it takes no key)",
   data_dir: "opencode's HOME, under the root (default .secrets/accounts/<name>.opencode)",
   providers: "the provider ids the account runs on, comma separated (never anthropic); each needs its key, except opencode (its hosted free models need none)",
   endpoint: "a local OpenAI-compatible base URL, e.g. http://127.0.0.1:11434/v1 (no credentials in it)",
@@ -199,6 +199,8 @@ function AccountLogin({ account, onChanged }) {
     ));
   } else if (account.kind === "anthropic-key" || account.kind === "openrouter") {
     body = /* @__PURE__ */ React.createElement(SecretField, { status: secret, onSubmit: (v) => saveKey(v), placeholder: "paste the API key", submitLabel: "save key" });
+  } else if (account.kind === "opencode" && account.entry && account.entry.endpoint && account.entry.secret_file) {
+    body = /* @__PURE__ */ React.createElement(SecretField, { status: secret, onSubmit: (v) => saveKey(v), placeholder: "paste the endpoint's key (sent as Bearer)", submitLabel: "save key" });
   } else if (account.kind === "opencode" && account.entry && account.entry.endpoint) {
     body = /* @__PURE__ */ React.createElement("span", { style: ACCOUNT_HINT }, "a local endpoint: nothing to log in");
   } else if (account.kind === "opencode") {

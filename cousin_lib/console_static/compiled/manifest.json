@@ -2,8 +2,8 @@
  "esbuild": "esbuild@0.25.10",
  "files": {
   "accounts.jsx": {
-   "output": "e8e439c89610",
-   "source": "bbb2e2e3b398"
+   "output": "81cb58a2988b",
+   "source": "2f462811ce21"
   },
   "agent.jsx": {
    "output": "bc67576b1e21",
@@ -62,8 +62,8 @@
    "source": "0b95225f2aac"
   },
   "system.jsx": {
-   "output": "060948b2d68d",
-   "source": "fb76d995f39e"
+   "output": "5401c1d9d8df",
+   "source": "d6acd89d9de3"
   },
   "ui.jsx": {
    "output": "507090b86234",

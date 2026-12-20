@@ -526,6 +526,55 @@ class TomlConfig(ConsoleCase):
         self.assertEqual(status, 200, body)
         self.assertNotIn("image", tomllib.loads(self.cfg("media.toml").read_text()))
 
+    def test_a_named_provider_is_written_read_back_and_removed(self):
+        self.serve()
+        status, body = self.change("media", [("image", "url", "http://192.0.2.1/img"),
+                                             ("image.providers.grok", "url", "http://192.0.2.2/g"),
+                                             ("image.providers.grok", "model", "g1")])
+        self.assertEqual(status, 200, body)
+        data = tomllib.loads(self.cfg("media.toml").read_text())
+        self.assertEqual(data["image"]["providers"]["grok"], {"url": "http://192.0.2.2/g",
+                                                              "model": "g1"})
+        _, body = self.get("/api/system/config")
+        image = body["files"]["media"]["kinds"]["image"]
+        self.assertEqual(image["providers"]["grok"]["model"], "g1")
+        self.assertNotIn("providers", body["files"]["media"]["kinds"]["image"]["providers"]["grok"])
+        # transcribe takes no named providers, and a name is one word
+        for table in ("transcribe.providers.x", "image.providers.Bad Name"):
+            status, body = self.change("media", [(table, "url", "http://192.0.2.3/")])
+            self.assertEqual(status, 400, (table, body))
+        status, body = self.change("media", [], removes=["image.providers.grok"])
+        self.assertEqual(status, 200, body)
+        data = tomllib.loads(self.cfg("media.toml").read_text())
+        self.assertEqual(data["image"].get("providers", {}), {})
+
+    def test_a_per_cousin_key_shows_which_cousins_have_theirs(self):
+        self.serve()
+        for slug in ("ada", "bob"):
+            (self.root / "cousins" / slug).mkdir(parents=True, exist_ok=True)
+            (self.root / "cousins" / slug / "cousin.toml").write_text(
+                '[cousin]\nslug = "%s"\n[chat]\nport = 8100\n' % slug)
+        keys = self.root / ".secrets" / "media-keys"
+        keys.mkdir(parents=True)
+        (keys / "ada.key").write_text("ada-secret-key-12345\n")
+        self.cfg("media.toml").write_text(
+            '[image]\nurl = "http://192.0.2.1/img"\n'
+            'key_file = ".secrets/media-keys/{cousin}.key"\n')
+        _, body = self.get("/api/system/config")
+        key = body["files"]["media"]["kinds"]["image"]["key"]
+        self.assertTrue(key["per_cousin"])
+        self.assertEqual((key["present"], key["missing"]), (key["total"] - 1, ["bob"]))
+        self.assertNotIn("12345", json.dumps(body))
+        # one file per cousin: never written through the single-key route
+        status, body = self.post("/api/system/config/media/image/secret", {"value": "x" * 24})
+        self.assertEqual(status, 400, body)
+        self.assertIn("per cousin", body["error"])
+        # the placeholder is the only one a key_file may hold
+        self.cfg("media.toml").write_text('[image]\nurl = "http://192.0.2.1/img"\n'
+                                          'key_file = "k/{other}.key"\n')
+        _, body = self.get("/api/system/config")
+        self.assertIn("placeholder", body["files"]["media"]["error"])
+
     def test_the_transcribe_kind_takes_a_language(self):
         self.serve()
         status, body = self.change("media", [("transcribe", "url", "http://127.0.0.1:8178/inference"),

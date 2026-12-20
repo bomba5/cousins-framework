@@ -53,7 +53,10 @@ _INBOX_TYPES = {
     ".gif": "image/gif",
     ".webp": "image/webp",
 }
-_INBOX_NAME_RE = re.compile(r"^(\d+)\.(png|jpg|jpeg|gif|webp)$")
+# An inbound message's files (chat_api.INBOUND_NAME): its pictures,
+# <id>.<ext> and <id>.<n>.<ext>, and its voice message, <id>.voice.<ext>.
+_INBOX_NAME_RE = re.compile(r"^(\d+)(?:\.([2-9]|[1-9]\d+))?\.(png|jpg|jpeg|gif|webp)$")
+_VOICE_NAME_RE = re.compile(r"^(\d+)\.voice\.(webm|ogg|m4a|mp3|wav)$")
 # Generated media lands under <home>/chat/<folder>/ (docs/media.md,
 # "Storage"); the row's attachment_path names the file. Each folder
 # holds one display kind, and only these suffixes are served from it.
@@ -74,6 +77,9 @@ _MEDIA_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$")
 _RANGE_RE = re.compile(r"^bytes=(\d*)-(\d*)$")
 _READ_TIMEOUT = 5.0
 _SEND_TIMEOUT = 15.0   # an image can be megabytes
+# A voice message is transcribed inside the send: past the transcribe
+# provider's default timeout (300 s), with room.
+_SEND_AUDIO_TIMEOUT = 330.0
 
 
 class RouteError(Exception):
@@ -189,6 +195,8 @@ def _local(fn, *args, **kw):
     did not take (nothing kept)."""
     try:
         return 200, fn(*args, **kw)
+    except chat_api.TooLarge as err:
+        return 413, {"error": str(err)}
     except chat_api.BadRequest as err:
         return 400, {"error": str(err)}
     except chat_api.NotDelivered as err:
@@ -203,17 +211,26 @@ def _require(mapping, *keys):
 
 
 def _inbox_files(cousin):
-    """{message id: file name} for the cousin's inbox, one listing."""
+    """{message id: [(file name, display kind), ...]} for the cousin's
+    inbox, one listing: each message's pictures in order, then its voice
+    file."""
     inbox = cousin.home / "chat" / "inbound"
-    out = {}
+    found = {}
     try:
         for entry in inbox.iterdir():
-            m = _INBOX_NAME_RE.match(entry.name)
-            if m and entry.is_file():
-                out[int(m.group(1))] = entry.name
+            if _INBOX_NAME_RE.match(entry.name):
+                kind = "image"
+            elif _VOICE_NAME_RE.match(entry.name):
+                kind = "audio"
+            else:
+                continue
+            if entry.is_file():
+                mid, place = chat_api.inbound_order(entry.name)
+                found.setdefault(mid, []).append((place, entry.name, kind))
     except OSError:
         pass
-    return out
+    return {mid: [(name, kind) for _, name, kind in sorted(files)]
+            for mid, files in found.items()}
 
 
 def _media_file(cousin, stored):
@@ -238,18 +255,22 @@ def _media_file(cousin, stored):
 
 def _annotate(cousin, messages):
     """Project each row's attachment as `{"url", "kind"}`: the inbox
-    file named by the message id (an image), else the row's
-    attachment_path when it sits in a media folder. `kind` is the
-    display kind: image, video or audio (a stored 'voice' is audio)."""
+    files named by the message id (its pictures, then its voice
+    message), else the row's attachment_path when it sits in a media
+    folder. `kind` is the display kind: image, video or audio (a stored
+    'voice' is audio). A message with several inbox files gets them all
+    as `attachments`, in order, and the first as `attachment`."""
     if getattr(cousin, "home", None) is None:
         return messages  # a remote node: no files on this machine
     files = _inbox_files(cousin)
     for msg in messages:
-        name = files.get(msg.get("id"))
-        if name:
-            msg["attachment"] = {
-                "url": "/api/chat/inbound/%s/%s" % (cousin.slug, name),
-                "kind": "image"}
+        names = files.get(msg.get("id"))
+        if names:
+            found = [{"url": "/api/chat/inbound/%s/%s" % (cousin.slug, name), "kind": kind}
+                     for name, kind in names]
+            msg["attachment"] = found[0]
+            if len(found) > 1:
+                msg["attachments"] = found
             continue
         found = _media_file(cousin, msg.get("attachment_path"))
         if found:
@@ -408,7 +429,7 @@ def register():
         _require(b, "cousin", "user")
         cousin = find_cousin(req, b.get("cousin"))
         forward = {"user": b.get("user"), "message": b.get("message")}
-        for key in ("image", "reply_to"):
+        for key in ("image", "images", "audio", "reply_to"):
             if b.get(key) is not None:
                 forward[key] = b[key]
         if serves_locally(cousin):
@@ -417,8 +438,9 @@ def register():
                           deliver=chat_api.make_deliver(cousin))
         import uuid
         forward["msg_id"] = "console-" + uuid.uuid4().hex
+        timeout = _SEND_AUDIO_TIMEOUT if "audio" in forward else _SEND_TIMEOUT
         return retried_send(
-            lambda: _upstream(cousin, "/api/send", body=forward, timeout=_SEND_TIMEOUT),
+            lambda: _upstream(cousin, "/api/send", body=forward, timeout=timeout),
             unreachable=lambda err: isinstance(err, RouteError) and err.status == 502)
 
     @router.route("POST", "/api/chat/archive")
@@ -450,12 +472,17 @@ def register():
     def inbound(req, slug, name):
         cousin = find_cousin(req, slug)
         name = urllib.parse.unquote(name)
-        if cousin.home is None or not _INBOX_NAME_RE.match(name):
+        voice = _VOICE_NAME_RE.match(name)
+        if cousin.home is None or not (voice or _INBOX_NAME_RE.match(name)):
             raise RouteError(404, {"error": "not found"})
         inbox = (cousin.home / "chat" / "inbound").resolve()
         candidate = (inbox / name).resolve()
         if candidate.parent != inbox or not candidate.is_file():
             raise RouteError(404, {"error": "not found"})
+        if voice:
+            # a voice message plays with seeking: ranged, as generated audio
+            return _file_response(req, candidate,
+                                  _MEDIA_TYPES["audio"][candidate.suffix.lower()], ranged=True)
         return _file_response(req, candidate, _INBOX_TYPES[candidate.suffix.lower()],
                               ranged=False)
 

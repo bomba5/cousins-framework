@@ -593,7 +593,7 @@ function SysMediaEditor({ file, reload }) {
     reload();
   };
   const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-  return <SysPanel title="media" sub="config/media.toml: image, voice, video providers (a default, and named ones a cousin picks with --provider), and transcribe (speech to text for Telegram voice notes)">
+  return <SysPanel title="media" sub="config/media.toml: image, voice, video providers (a default, and named ones a cousin picks with --provider), and transcribe (speech to text for Telegram voice notes and chat voice messages)">
     <SysFileHead file={file} />
     <SysNote msg={msg} />
     {["image", "voice", "video", "transcribe"].map(kind => {

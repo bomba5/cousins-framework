@@ -26,11 +26,12 @@ _MINE = ("chat.jsx", "media.jsx", "styles.css", "manifest.webmanifest", "favicon
 
 # Names of surfaces the contract dropped. None may appear, in any case,
 # in the files this module owns. The media viewer and inline players are
-# back (docs/reference/console-api.md, "The chat media viewer"); the
-# engagement pings, the recorder and the media-kind filter stay out.
+# back (docs/reference/console-api.md, "The chat media viewer"), and so
+# is the recorder, as the composer's voice message; the engagement pings
+# and the media-kind filter stay out.
 _DROPPED_NAMES = (
     "engagement", "presence",
-    "favorite", "favourite", "MediaRecorder", "getUserMedia",
+    "favorite", "favourite",
     "/api/chat/audio", "/api/chat/image", "/api/chat/video",
     # the source injected a vendor slash command ("/effort <level>")
     # into the pane; the effort ROUTE (/api/cousins/<slug>/effort) is
@@ -582,9 +583,45 @@ process.stdout.write(JSON.stringify(cases));
         self.assertRegex(inline, r"<audio[^>]*controls")
         self.assertRegex(inline, r'<audio[^>]*preload="none"')
         bubble = _function_body(self.chat, "ChatBubble")
-        self.assertIn("attachmentMedia(msg)", bubble)
+        self.assertIn("attachmentsMedia(msg)", bubble)
         self.assertIn("<InlineMedia", bubble)
         self.assertIn("mediaShown", bubble)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_message_with_several_files_shows_them_all(self):
+        # the console projects several files as `attachments`; each
+        # picture is one stop in the viewer's gallery, the voice is not
+        src = self.media[self.media.index("const _MEDIA_EXT"):
+                         self.media.index("// Inline video preview")]
+        probe = src + """
+const many = {id: 7, attachment: {url: "/i/7.png", kind: "image"}, attachments: [
+  {url: "/i/7.png", kind: "image"}, {url: "/i/7.2.gif", kind: "image"},
+  {url: "/i/7.voice.webm", kind: "audio"}]};
+const one = {id: 8, attachment: {url: "/i/8.png", kind: "image"}};
+process.stdout.write(JSON.stringify([
+  attachmentsMedia(many), attachmentsMedia(one), attachmentsMedia({id: 9}),
+  threadMedia([many, one]),
+]));
+"""
+        out = subprocess.run(["node", "-e", probe], capture_output=True,
+                             text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), [
+            [{"src": "/i/7.png", "kind": "image"}, {"src": "/i/7.2.gif", "kind": "image"},
+             {"src": "/i/7.voice.webm", "kind": "audio"}],
+            [{"src": "/i/8.png", "kind": "image"}],
+            [],
+            [{"id": 7, "at": 0, "src": "/i/7.png", "kind": "image"},
+             {"id": 7, "at": 1, "src": "/i/7.2.gif", "kind": "image"},
+             {"id": 8, "at": 0, "src": "/i/8.png", "kind": "image"}],
+        ])
+        bubble = _function_body(self.chat, "ChatBubble")
+        self.assertIn("media.map((one, at) =>", bubble)
+        self.assertIn("onOpenMedia(msg, at)", bubble)
+        self.assertIn('" chat-media-many"', bubble)
+        body = _function_body(self.chat, "ChatBody")
+        self.assertIn("x.id === msg.id && x.at === (place || 0)", body)
+        self.assertIn(".chat-media-many {", self.css)
 
     def test_viewer_handles_keys_counter_and_links(self):
         viewer = _function_body(self.media, "MediaViewer")
@@ -760,3 +797,60 @@ process.stdout.write(JSON.stringify([
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ComposerPicturesAndVoice(unittest.TestCase):
+    """The composer takes several pictures (pick, paste, drop) and a
+    recorded voice message, and sends one picture as `image` as before."""
+
+    def setUp(self):
+        self.chat = (_STATIC / "chat.jsx").read_text()
+        self.body = _function_body(self.chat, "ChatBody")
+
+    def test_the_picker_paste_and_drop_take_several_pictures(self):
+        self.assertRegex(self.body, r'<input ref=\{fileInputRef\} type="file" accept="image/\*" multiple')
+        self.assertIn("acceptImageFiles(e.target.files)", self.body)
+        self.assertIn('acceptImageFiles(files, "pasted-image")', self.body)
+        self.assertIn('acceptImageFiles(e.dataTransfer && e.dataTransfer.files, "dropped-image")',
+                      self.body)
+        self.assertIn("const MAX_CHAT_IMAGES = 10;", self.chat)
+        self.assertIn("attachments.map((a, i) =>", self.body)
+        self.assertIn("removeAttachment(i)", self.body)
+
+    def test_one_picture_is_sent_as_image_and_several_as_images(self):
+        self.assertIn("if (attachments.length === 1) body.image = attachments[0].dataUrl;",
+                      self.body)
+        self.assertIn("else if (attachments.length > 1) body.images = attachments.map(a => a.dataUrl);",
+                      self.body)
+        self.assertIn("if (voice) body.audio = voice.dataUrl;", self.body)
+        self.assertIn("(!draft.trim() && !attachments.length && !voice)", self.body)
+
+    def test_the_mic_records_with_a_preview_and_a_time_limit(self):
+        self.assertIn("navigator.mediaDevices.getUserMedia({ audio: true })", self.body)
+        self.assertIn("new window.MediaRecorder(stream, mime ? { mimeType: mime } : undefined)",
+                      self.body)
+        self.assertIn("onClick={toggleRecording}", self.body)
+        self.assertIn("setTimeout(stopRecording, MAX_VOICE_SECONDS * 1000)", self.body)
+        self.assertIn("const MAX_VOICE_SECONDS = 5 * 60;", self.chat)
+        self.assertRegex(self.body, r"<audio src=\{voice\.url\} controls")
+        self.assertIn("onClick={discardVoice}", self.body)
+        # leaving the chat closes the microphone
+        self.assertIn("rec.stream.getTracks().forEach(t => t.stop())", self.body)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_the_recording_format_prefers_opus_in_webm(self):
+        probe = (_function_body(self.chat, "voiceMimeType") + _function_body(self.chat, "fmtVoiceSeconds")
+                 + """
+const only = (ok) => ({isTypeSupported: (t) => ok.includes(t)});
+process.stdout.write(JSON.stringify([
+  voiceMimeType(only(["audio/webm", "audio/webm;codecs=opus", "audio/mp4"])),
+  voiceMimeType(only(["audio/mp4"])),
+  voiceMimeType(only([])),
+  voiceMimeType({}),
+  fmtVoiceSeconds(0), fmtVoiceSeconds(65), fmtVoiceSeconds(300),
+]));
+""")
+        out = subprocess.run(["node", "-e", probe], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), ["audio/webm;codecs=opus", "audio/mp4", None, None,
+                                                  "0:00", "1:05", "5:00"])

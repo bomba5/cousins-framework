@@ -64,15 +64,35 @@ function attachmentMedia(msg) {
   return kind ? { src, kind } : null;
 }
 
-// The viewer's gallery: every image and video in the thread, in order.
+// Every {src, kind} of a message, in order: the console projects a
+// message with several files (pictures, then a voice message) as
+// `attachments: [{url, kind}, ...]`, and one with a single file as
+// `attachment` only. An entry whose kind cannot be told is left out.
+function attachmentsMedia(msg) {
+  if (!msg) return [];
+  if (Array.isArray(msg.attachments) && msg.attachments.length) {
+    const out = [];
+    for (const a of msg.attachments) {
+      const media = attachmentMedia({ attachment: a });
+      if (media) out.push(media);
+    }
+    return out;
+  }
+  const one = attachmentMedia(msg);
+  return one ? [one] : [];
+}
+
+// The viewer's gallery: every image and video in the thread, in order,
+// each one tagged with its message id and its place in that message.
 // Audio plays inline and is not part of it.
 function threadMedia(messages) {
   const out = [];
   for (const m of messages || []) {
-    const media = attachmentMedia(m);
-    if (media && (media.kind === "image" || media.kind === "video")) {
-      out.push({ id: m.id, src: media.src, kind: media.kind });
-    }
+    attachmentsMedia(m).forEach((media, at) => {
+      if (media.kind === "image" || media.kind === "video") {
+        out.push({ id: m.id, at, src: media.src, kind: media.kind });
+      }
+    });
   }
   return out;
 }
@@ -250,6 +270,6 @@ function MediaViewer({ items, start, onClose }) {
 
 Object.assign(window, {
   MEDIA_PREF_KEY, readMediaShown, writeMediaShown,
-  mediaKindFromUrl, normalizeMediaKind, attachmentMedia, threadMedia,
+  mediaKindFromUrl, normalizeMediaKind, attachmentMedia, attachmentsMedia, threadMedia,
   LoopingPreview, InlineMedia, MediaViewer,
 });

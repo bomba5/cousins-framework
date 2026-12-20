@@ -45,13 +45,27 @@ function attachmentMedia(msg) {
   const kind = normalizeMediaKind(msg.attachment && msg.attachment.kind) || normalizeMediaKind(msg.attachment_kind) || mediaKindFromUrl(src);
   return kind ? { src, kind } : null;
 }
+function attachmentsMedia(msg) {
+  if (!msg) return [];
+  if (Array.isArray(msg.attachments) && msg.attachments.length) {
+    const out = [];
+    for (const a of msg.attachments) {
+      const media = attachmentMedia({ attachment: a });
+      if (media) out.push(media);
+    }
+    return out;
+  }
+  const one = attachmentMedia(msg);
+  return one ? [one] : [];
+}
 function threadMedia(messages) {
   const out = [];
   for (const m of messages || []) {
-    const media = attachmentMedia(m);
-    if (media && (media.kind === "image" || media.kind === "video")) {
-      out.push({ id: m.id, src: media.src, kind: media.kind });
-    }
+    attachmentsMedia(m).forEach((media, at) => {
+      if (media.kind === "image" || media.kind === "video") {
+        out.push({ id: m.id, at, src: media.src, kind: media.kind });
+      }
+    });
   }
   return out;
 }
@@ -280,6 +294,7 @@ Object.assign(window, {
   mediaKindFromUrl,
   normalizeMediaKind,
   attachmentMedia,
+  attachmentsMedia,
   threadMedia,
   LoopingPreview,
   InlineMedia,

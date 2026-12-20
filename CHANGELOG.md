@@ -3,6 +3,38 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.19.0 - 2026-12-20
+
+### Added
+
+- **Several pictures in one chat message.** The console's composer takes
+  up to 10 pictures at once (pick several, paste several, drop several),
+  shown as a strip of thumbnails, each removable. The send carries them
+  as `images: [...]`; one picture still goes as `image`, as before, and
+  both together is `400`. They are saved as `chat/inbound/<id>.<ext>`
+  and `<id>.<n>.<ext>`, delivered as one image each in order (and
+  redelivered and removed the same way), and the history shows them side
+  by side, each opening the viewer. History rows with several files carry
+  `attachments: [{url, kind}, ...]` beside `attachment`, the first.
+- **Voice messages from the console.** A microphone button in the chat
+  composer records one (the browser's MediaRecorder, Opus in WebM where
+  it can, up to 5 minutes), with a preview to play or discard before it
+  goes, alone or with text and pictures. The send carries it as
+  `audio: "data:audio/...;base64,..."` (webm, ogg, mp4, mpeg or wav, at
+  most 15 MB, `413` over). It is transcribed through `[transcribe]`
+  before it is stored: the cousin gets, and the history shows under the
+  player, `[voice message] <transcript>` after any typed text, or
+  `[voice message, not transcribed: <reason>]` without a provider or when
+  it fails. The audio is saved as `chat/inbound/<id>.voice.<ext>` and
+  attached either way. See [chat.md](docs/chat.md#in-the-console).
+
+### Changed
+
+- `transcribe()` takes the cousin it transcribes for (`slug`), so a
+  per-cousin `{cousin}` key file works from the console as well.
+- `cousin-chat-import` moves a renumbered message's later pictures and
+  voice file with it.
+
 ## 4.18.0 - 2026-12-20
 
 ### Added

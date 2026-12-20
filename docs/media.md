@@ -5,8 +5,8 @@
 [Cousins](glossary.md#cousin) can generate images, voice clips and short videos through a
 service you point them at. It's off until you configure it, and the
 framework doesn't ship or pick a provider. This page covers the config,
-the three commands, speech to text for Telegram voice notes, and
-exactly what goes over the network.
+the three commands, speech to text for Telegram voice notes and chat
+voice messages, and exactly what goes over the network.
 
 ## Off by default
 
@@ -131,9 +131,13 @@ it answers with the file.
 
 ## Transcription
 
-The `[transcribe]` kind is the other direction: speech to text. Today
-its one user is the Telegram bridge, which relays a voice note to the
-cousin as a line of text ([telegram](telegram.md#voice-notes)).
+The `[transcribe]` kind is the other direction: speech to text. Two
+things use it: the Telegram bridge, which relays a voice note to the
+cousin as a line of text ([telegram](telegram.md#voice-notes)), and the
+console's chat, whose voice messages reach the cousin as
+`[voice message] <text>` with the recording attached
+([chat](chat.md#in-the-console)). A per-cousin `key_file` (`{cousin}`)
+sends the key of the cousin the voice message is for.
 
 ```toml
 [transcribe]
@@ -225,8 +229,9 @@ With media configured:
   the Telegram bridge, which uploads a reply's image, video or voice
   file to Telegram ([telegram](telegram.md#interface)).
 
-With `[transcribe]` configured, a Telegram voice note's audio goes to
-that kind's `url` too, with your key if you set one.
+With `[transcribe]` configured, a Telegram voice note's audio, and a
+voice message recorded in the console's chat, go to that kind's `url`
+too, with your key if you set one.
 
 To turn a kind off again, remove its section (or its `url`) from
 `config/media.toml`. The next command refuses.

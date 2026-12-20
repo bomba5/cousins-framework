@@ -34,7 +34,7 @@ Then add these when you want what they do:
 | `net-allowlist.json` | console and chat access from outside the private ranges |
 | `external-peers.toml` | messaging cousins on another install |
 | `hive.toml` | the console as queen for cousins on other machines |
-| `media.toml` | image, voice and video generation, and speech to text for Telegram voice notes |
+| `media.toml` | image, voice and video generation, and speech to text for Telegram voice notes and chat voice messages |
 | `shared-reviewers.json` | promoting memory into the [shared tier](glossary.md#shared-tier) |
 | `outbound-filter.json` | blocking words from leaving in chat and media captions |
 | `law.md` | a block of rules every cousin boots with |

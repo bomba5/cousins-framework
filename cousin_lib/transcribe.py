@@ -49,10 +49,12 @@ def _text_of(body):
     raise MediaError("the transcription answer has no text field")
 
 
-def transcribe(payload, filename):
+def transcribe(payload, filename, *, slug=None):
     """The text spoken in `payload` (audio bytes; `filename` carries the
-    format, e.g. voice/file_7.oga). Raises NoProviderConfigured when
-    [transcribe] is off and MediaError when the provider fails."""
+    format, e.g. voice/file_7.oga). `slug` is the cousin it is for, which
+    fills a per-cousin key_file; without it the calling cousin is read
+    from the environment. Raises NoProviderConfigured when [transcribe]
+    is off and MediaError when the provider fails."""
     provider = load_provider(KIND)
     if provider is None:
         raise NoProviderConfigured(
@@ -68,7 +70,7 @@ def transcribe(payload, filename):
     body, content_type = _multipart(fields, filename.rsplit("/", 1)[-1] or "audio", payload)
     request = urllib.request.Request(provider["url"], data=body,
                                      headers={"Content-Type": content_type})
-    key = _read_key(provider)
+    key = _read_key(provider, slug)
     if key:
         request.add_header("Authorization", "Bearer %s" % key)
     timeout = provider.get("timeout_s") or _DEFAULT_TIMEOUT_S

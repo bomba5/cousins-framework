@@ -4,14 +4,17 @@ and reactions itself over the cousin's `chat.db`, through
 server/chat_api.py. Parity: each route returns what it returns when the
 console forwards to an upstream chat server (a hive node's, here a test
 double over the same API), for a chat.db the console did not create."""
+import base64
 import pathlib
 import socket
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest import mock
 
 from cousin_lib.config import CousinConfig
 from cousin_lib.console import proxy, router
+from cousin_lib.server import chat_api
 from cousin_lib.runner.inbox import Inbox
 from tests._fakes import FakeChatUpstream as ChatServer
 
@@ -49,6 +52,11 @@ class RunnerProxyCase(unittest.TestCase):
 
     def _post(self, path, **body):
         return router.dispatch("POST", path, req=self._req(body=body))
+
+    def _get_file(self, path, headers=None):
+        req = self._req()
+        req.headers = headers or {}
+        return router.dispatch("GET", path, req=req)
 
     def _through_a_chat_server(self, calls):
         """Run `calls` through the proxy's upstream path (a chat server
@@ -125,6 +133,72 @@ class TestRunnerSend(RunnerProxyCase):
     def test_a_bad_request_is_the_chat_servers_400(self):
         self.assertEqual(self._post("/api/chat/send", cousin="testa", user="Priya", message=""),
                          (400, {"error": "user and a non-empty message or an image are required"}))
+
+
+def _gif(n):
+    return "data:image/gif;base64," + base64.b64encode(b"GIF89a" + bytes([n])).decode()
+
+
+_VOICE = b"OggS-voice-bytes"
+_AUDIO = "data:audio/webm;codecs=opus;base64," + base64.b64encode(_VOICE).decode()
+
+
+class TestRunnerPicturesAndVoice(RunnerProxyCase):
+    """Several pictures and a voice message on one send: stored,
+    delivered, projected as `attachments` with their kinds, and served."""
+
+    def setUp(self):
+        super().setUp()
+        self._toml(_closed_port(), runner="fake")
+
+    def test_the_history_shows_every_file_of_a_message_with_its_kind(self):
+        with mock.patch.object(chat_api.speech, "transcribe",
+                               lambda data, name, slug=None: "and a word"):
+            status, sent = self._post("/api/chat/send", cousin="testa", user="Priya",
+                                      message="three", images=[_gif(1), _gif(2)], audio=_AUDIO)
+        self.assertEqual(status, 200, sent)
+        _, plain = self._post("/api/chat/send", cousin="testa", user="Priya",
+                              message="one", image=_gif(3))
+        mid, base = sent["id"], "/api/chat/inbound/testa/"
+        _, hist = self._get("/api/messages", cousin="testa", user="Priya")
+        many, one = hist["messages"]
+        self.assertEqual(many["message"], "three\n[voice message] and a word")
+        self.assertEqual(many["attachments"], [
+            {"url": base + "%d.gif" % mid, "kind": "image"},
+            {"url": base + "%d.2.gif" % mid, "kind": "image"},
+            {"url": base + "%d.voice.webm" % mid, "kind": "audio"}])
+        self.assertEqual(many["attachment"], many["attachments"][0])
+        # one picture is projected as it always was: no list
+        self.assertEqual(one["attachment"], {"url": base + "%d.gif" % plain["id"], "kind": "image"})
+        self.assertNotIn("attachments", one)
+        [row, _] = Inbox(self.home).open_rows("chat")
+        self.assertEqual([pathlib.Path(a).name for a in row["attachments"]],
+                         ["%d.gif" % mid, "%d.2.gif" % mid, "%d.voice.webm" % mid])
+
+    def test_the_inbound_route_serves_a_later_picture_and_the_voice_ranged(self):
+        _, sent = self._post("/api/chat/send", cousin="testa", user="Priya",
+                             images=[_gif(1), _gif(2)], audio=_AUDIO)
+        mid = sent["id"]
+        status, pic = self._get_file("/api/chat/inbound/testa/%d.2.gif" % mid)
+        self.assertEqual((status, pic.content_type, b"".join(pic)),
+                         (200, "image/gif", b"GIF89a\x02"))
+        status, voice = self._get_file("/api/chat/inbound/testa/%d.voice.webm" % mid,
+                                       headers={"Range": "bytes=0-3"})
+        self.assertEqual((status, voice.content_type, b"".join(voice)),
+                         (206, "audio/webm", _VOICE[:4]))
+        for name in ("%d.1.gif" % mid, "%d.voice.gif" % mid, "%d.voice.exe" % mid,
+                     "%d.x.webm" % mid):
+            self.assertEqual(self._get_file("/api/chat/inbound/testa/" + name)[0], 404, name)
+
+    def test_a_voice_message_over_the_cap_is_a_413_and_both_picture_fields_a_400(self):
+        with mock.patch.object(chat_api, "MAX_AUDIO_BYTES", 8):
+            status, body = self._post("/api/chat/send", cousin="testa", user="Priya",
+                                      audio=_AUDIO)
+        self.assertEqual((status, body), (413, {"error": "audio is over 0 MB"}))
+        self.assertEqual(self._post("/api/chat/send", cousin="testa", user="Priya",
+                                    image=_gif(1), images=[_gif(2)]),
+                         (400, {"error": "send image or images, not both"}))
+        self.assertEqual(Inbox(self.home).open_rows("chat"), [])
 
 
 class TestTmuxCousinStillProxied(RunnerProxyCase):

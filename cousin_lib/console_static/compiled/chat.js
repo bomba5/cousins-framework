@@ -20,6 +20,42 @@ async function postChatMessage(body) {
   if (!r.ok || d.ok === false) return { ok: false, error: d.error || `HTTP ${r.status}` };
   return { ok: true, data: d };
 }
+const MAX_CHAT_IMAGES = 10;
+const MAX_VOICE_SECONDS = 5 * 60;
+function voiceMimeType(Recorder) {
+  const can = Recorder && typeof Recorder.isTypeSupported === "function" ? (t) => Recorder.isTypeSupported(t) : () => false;
+  const wanted = [
+    "audio/webm;codecs=opus",
+    "audio/webm",
+    "audio/ogg;codecs=opus",
+    "audio/mp4",
+    "audio/mpeg"
+  ];
+  return wanted.find(can) || null;
+}
+function fmtVoiceSeconds(s) {
+  const n = Math.max(0, Math.round(s || 0));
+  return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`;
+}
+function MicIcon() {
+  return /* @__PURE__ */ React.createElement(
+    "svg",
+    {
+      width: "14",
+      height: "14",
+      viewBox: "0 0 24 24",
+      fill: "none",
+      stroke: "currentColor",
+      strokeWidth: "2",
+      strokeLinecap: "round",
+      strokeLinejoin: "round",
+      "aria-hidden": "true"
+    },
+    /* @__PURE__ */ React.createElement("rect", { x: "9", y: "2", width: "6", height: "12", rx: "3" }),
+    /* @__PURE__ */ React.createElement("path", { d: "M5 11a7 7 0 0 0 14 0" }),
+    /* @__PURE__ */ React.createElement("path", { d: "M12 18v4" })
+  );
+}
 function ChatView({ activeCousin, cousins, embedUser, embed, sessionUser }) {
   const c = (cousins || []).find((x) => x.slug === activeCousin);
   const [me, setMe] = React.useState(sessionUser || "");
@@ -697,9 +733,9 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
     setAtBottom(true);
   };
   const [viewer, setViewer] = React.useState(null);
-  const openMedia = React.useCallback((msg) => {
+  const openMedia = React.useCallback((msg, place) => {
     const items = threadMedia(messages);
-    const at = items.findIndex((x) => x.id === msg.id);
+    const at = items.findIndex((x) => x.id === msg.id && x.at === (place || 0));
     if (at < 0) return;
     setViewer({ items, start: at });
   }, [messages]);
@@ -707,7 +743,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
   React.useEffect(() => {
     if (!mediaShown) setViewer(null);
   }, [mediaShown]);
-  const [attachment, setAttachment] = React.useState(null);
+  const [attachments, setAttachments] = React.useState([]);
   const [replyingTo, setReplyingTo] = React.useState(null);
   const fileInputRef = React.useRef(null);
   const pickImage = () => fileInputRef.current && fileInputRef.current.click();
@@ -722,24 +758,32 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
       return;
     }
     const reader = new FileReader();
-    reader.onload = () => setAttachment({ dataUrl: reader.result, name: f.name || label || "image" });
+    reader.onload = () => setAttachments((list) => list.length >= MAX_CHAT_IMAGES ? list : [...list, { dataUrl: reader.result, name: f.name || label || "image" }]);
     reader.readAsDataURL(f);
   };
+  const acceptImageFiles = (files, label) => {
+    const list = Array.from(files || []);
+    const room = MAX_CHAT_IMAGES - attachments.length;
+    if (list.length > room) setError(`at most ${MAX_CHAT_IMAGES} pictures in one message`);
+    list.slice(0, Math.max(0, room)).forEach((f) => acceptImageFile(f, label));
+  };
+  const removeAttachment = (at) => setAttachments((list) => list.filter((_, i) => i !== at));
   const onFile = (e) => {
-    acceptImageFile(e.target.files && e.target.files[0]);
+    acceptImageFiles(e.target.files);
     e.target.value = "";
   };
   const onPaste = (e) => {
     const items = e.clipboardData && e.clipboardData.items || [];
+    const files = [];
     for (const item of items) {
       if (item && item.type && item.type.startsWith("image/")) {
         const f = item.getAsFile();
-        if (f) {
-          e.preventDefault();
-          acceptImageFile(f, "pasted-image");
-          return;
-        }
+        if (f) files.push(f);
       }
+    }
+    if (files.length) {
+      e.preventDefault();
+      acceptImageFiles(files, "pasted-image");
     }
   };
   const [dragOver, setDragOver] = React.useState(false);
@@ -753,17 +797,99 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
   const onDrop = (e) => {
     e.preventDefault();
     setDragOver(false);
-    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-    acceptImageFile(f, "dropped-image");
+    acceptImageFiles(e.dataTransfer && e.dataTransfer.files, "dropped-image");
   };
+  const [recording, setRecording] = React.useState(null);
+  const [voice, setVoice] = React.useState(null);
+  const recorderRef = React.useRef(null);
+  const startingRef = React.useRef(false);
+  const mountedRef = React.useRef(true);
+  const voiceSupported = typeof window.MediaRecorder !== "undefined" && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+  const stopRecording = () => {
+    const rec = recorderRef.current;
+    if (rec && rec.recorder.state !== "inactive") rec.recorder.stop();
+  };
+  const releaseRecorder = (rec) => {
+    if (!rec) return;
+    rec.timers.forEach((t) => clearTimeout(t));
+    clearInterval(rec.tick);
+    rec.stream.getTracks().forEach((t) => t.stop());
+  };
+  const discardVoice = () => setVoice((v) => {
+    if (v && v.url) URL.revokeObjectURL(v.url);
+    return null;
+  });
+  const startRecording = async () => {
+    if (!voiceSupported) {
+      setError("voice recording needs a browser with MediaRecorder, on https or localhost");
+      return;
+    }
+    if (recorderRef.current || startingRef.current) return;
+    startingRef.current = true;
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (e) {
+      setError("no microphone: " + String(e.message || e));
+      return;
+    } finally {
+      startingRef.current = false;
+    }
+    if (!mountedRef.current) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    const mime = voiceMimeType(window.MediaRecorder);
+    const recorder = new window.MediaRecorder(stream, mime ? { mimeType: mime } : void 0);
+    const rec = { recorder, stream, chunks: [], started: Date.now(), timers: [], tick: null };
+    recorderRef.current = rec;
+    recorder.ondataavailable = (e) => {
+      if (e.data && e.data.size) rec.chunks.push(e.data);
+    };
+    recorder.onstop = () => {
+      releaseRecorder(rec);
+      if (recorderRef.current === rec) recorderRef.current = null;
+      setRecording(null);
+      const seconds = Math.min(MAX_VOICE_SECONDS, Math.round((Date.now() - rec.started) / 1e3));
+      const blob = new Blob(rec.chunks, { type: recorder.mimeType || mime || "audio/webm" });
+      if (!blob.size) {
+        setError("nothing was recorded");
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        discardVoice();
+        setVoice({ dataUrl: reader.result, url: URL.createObjectURL(blob), seconds });
+      };
+      reader.readAsDataURL(blob);
+    };
+    recorder.start();
+    setError(null);
+    setRecording({ seconds: 0 });
+    rec.tick = setInterval(() => setRecording({ seconds: Math.round((Date.now() - rec.started) / 1e3) }), 500);
+    rec.timers.push(setTimeout(stopRecording, MAX_VOICE_SECONDS * 1e3));
+  };
+  const toggleRecording = () => recording ? stopRecording() : startRecording();
+  React.useEffect(() => () => {
+    mountedRef.current = false;
+    const rec = recorderRef.current;
+    recorderRef.current = null;
+    if (rec) {
+      rec.recorder.onstop = null;
+      if (rec.recorder.state !== "inactive") rec.recorder.stop();
+      releaseRecorder(rec);
+    }
+  }, []);
   const textareaRef = React.useRef(null);
   const send = async (typed) => {
     const text = (typeof typed === "string" ? typed : draft).trim();
-    if (!text && !attachment || sending || !c || !chatUser) return;
+    if (!text && !attachments.length && !voice || recording || sending || !c || !chatUser) return;
     setSending(true);
     try {
       const body = { cousin: c.slug, user: chatUser, message: text };
-      if (attachment) body.image = attachment.dataUrl;
+      if (attachments.length === 1) body.image = attachments[0].dataUrl;
+      else if (attachments.length > 1) body.images = attachments.map((a) => a.dataUrl);
+      if (voice) body.audio = voice.dataUrl;
       if (replyingTo) body.reply_to = replyingTo;
       const res = await postChatMessage(body);
       if (!res.ok) {
@@ -772,7 +898,8 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
       }
       setError(null);
       setDraft("");
-      setAttachment(null);
+      setAttachments([]);
+      discardVoice();
       setReplyingTo(null);
       atBottomRef.current = true;
       if (textareaRef.current) textareaRef.current.style.height = "36px";
@@ -940,28 +1067,30 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
       },
       "x"
     )),
-    attachment && /* @__PURE__ */ React.createElement("div", { style: {
-      display: "flex",
-      alignItems: "center",
-      gap: 8,
-      padding: 6,
-      background: "var(--bg-1)",
-      border: "1px solid var(--hair)",
-      borderRadius: 8
-    } }, /* @__PURE__ */ React.createElement("img", { src: attachment.dataUrl, alt: "", style: { height: 40, borderRadius: 2 } }), /* @__PURE__ */ React.createElement("span", { style: { fontSize: 11, fontFamily: "var(--mono)", color: "var(--fg-2)", flex: 1 } }, attachment.name || "image"), /* @__PURE__ */ React.createElement(
+    attachments.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "chat-attach-strip" }, attachments.map((a, i) => /* @__PURE__ */ React.createElement("div", { key: i, className: "chat-attach-thumb", title: a.name || "image" }, /* @__PURE__ */ React.createElement("img", { src: a.dataUrl, alt: "" }), /* @__PURE__ */ React.createElement(
+      "button",
+      {
+        className: "btn danger",
+        title: "remove this picture",
+        onClick: () => removeAttachment(i)
+      },
+      "x"
+    ))), attachments.length > 1 && /* @__PURE__ */ React.createElement("span", { className: "chat-attach-count" }, attachments.length, " pictures")),
+    (recording || voice) && /* @__PURE__ */ React.createElement("div", { className: "chat-voice-preview" }, recording ? /* @__PURE__ */ React.createElement("span", { className: "chat-voice-live" }, "recording ", fmtVoiceSeconds(recording.seconds), " / ", fmtVoiceSeconds(MAX_VOICE_SECONDS)) : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("audio", { src: voice.url, controls: true, preload: "metadata", className: "chat-media-audio" }), /* @__PURE__ */ React.createElement("span", { className: "chat-voice-length" }, fmtVoiceSeconds(voice.seconds)), /* @__PURE__ */ React.createElement(
       "button",
       {
         className: "btn danger",
         style: { fontSize: 10, padding: "2px 6px" },
-        onClick: () => setAttachment(null)
+        title: "discard the voice message",
+        onClick: discardVoice
       },
       "x"
-    )),
-    /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 10, alignItems: "flex-end" } }, /* @__PURE__ */ React.createElement("input", { ref: fileInputRef, type: "file", accept: "image/*", onChange: onFile, style: { display: "none" } }), /* @__PURE__ */ React.createElement(
+    ))),
+    /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 10, alignItems: "flex-end" } }, /* @__PURE__ */ React.createElement("input", { ref: fileInputRef, type: "file", accept: "image/*", multiple: true, onChange: onFile, style: { display: "none" } }), /* @__PURE__ */ React.createElement(
       "button",
       {
         className: "btn ghost",
-        title: "attach image",
+        title: "attach images",
         onClick: pickImage,
         disabled: sending || noUser,
         style: {
@@ -978,6 +1107,28 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
         }
       },
       "+"
+    ), /* @__PURE__ */ React.createElement(
+      "button",
+      {
+        className: `btn ghost chat-mic${recording ? " chat-mic-on" : ""}`,
+        title: !voiceSupported ? "voice recording needs MediaRecorder, on https or localhost" : recording ? "stop recording" : "record a voice message",
+        "aria-pressed": !!recording,
+        onClick: toggleRecording,
+        disabled: sending || noUser || !!voice && !recording,
+        style: {
+          height: 36,
+          width: 36,
+          padding: 0,
+          boxSizing: "border-box",
+          flexShrink: 0,
+          display: "inline-flex",
+          alignItems: "center",
+          justifyContent: "center",
+          lineHeight: 1,
+          fontSize: 14
+        }
+      },
+      recording ? /* @__PURE__ */ React.createElement("span", { "aria-hidden": "true" }, "■") : /* @__PURE__ */ React.createElement(MicIcon, null)
     ), /* @__PURE__ */ React.createElement(
       "textarea",
       {
@@ -1026,7 +1177,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
       {
         className: "btn primary",
         onClick: send,
-        disabled: sending || noUser || !draft.trim() && !attachment,
+        disabled: sending || noUser || !!recording || !draft.trim() && !attachments.length && !voice,
         style: { height: 36, padding: "0 14px", boxSizing: "border-box", flexShrink: 0 }
       },
       sending ? "sending" : "send"
@@ -2758,7 +2909,7 @@ function ChatBubble({ msg, cousin, search, isLast, onReply, chatUser, mediaShown
       }
     });
   }, [rendered, streaming]);
-  const media = attachmentMedia(msg);
+  const media = attachmentsMedia(msg);
   const chips = groupReactions(reactions);
   return /* @__PURE__ */ React.createElement("div", { "data-msg-id": msg.id, style: {
     marginBottom: 10,
@@ -2811,14 +2962,22 @@ function ChatBubble({ msg, cousin, search, isLast, onReply, chatUser, mediaShown
       /* @__PURE__ */ React.createElement("div", { style: { color: "var(--accent)", fontWeight: 500 } }, "↩ ", replyQuote.user || "msg"),
       /* @__PURE__ */ React.createElement("div", { style: { whiteSpace: "nowrap", textOverflow: "ellipsis", overflow: "hidden" } }, replyQuote.snippet || "")
     ),
-    media && /* @__PURE__ */ React.createElement("div", { className: "chat-media-slot", style: { marginBottom: visible ? 6 : 0 } }, /* @__PURE__ */ React.createElement(
-      InlineMedia,
+    media.length > 0 && /* @__PURE__ */ React.createElement(
+      "div",
       {
-        media,
-        shown: mediaShown !== false,
-        onOpen: onOpenMedia ? () => onOpenMedia(msg) : null
-      }
-    )),
+        className: `chat-media-slot${media.length > 1 ? " chat-media-many" : ""}`,
+        style: { marginBottom: visible ? 6 : 0 }
+      },
+      media.map((one, at) => /* @__PURE__ */ React.createElement(
+        InlineMedia,
+        {
+          key: one.src,
+          media: one,
+          shown: mediaShown !== false,
+          onOpen: onOpenMedia ? () => onOpenMedia(msg, at) : null
+        }
+      ))
+    ),
     /* @__PURE__ */ React.createElement("div", { ref: divRef, className: "chat-md", dangerouslySetInnerHTML: { __html: rendered } }),
     /* @__PURE__ */ React.createElement("div", { className: "chat-meta" }, copied && /* @__PURE__ */ React.createElement("span", { className: "chat-copied" }, copied), fmtShortTime(msg.timestamp))
   ), chips.length > 0 && /* @__PURE__ */ React.createElement("div", { style: {

@@ -55,6 +55,46 @@ timeout_s = 600
 
 There's no example file for this one yet; copy the block above.
 
+### Named providers
+
+A kind's own section is its default provider. Image, voice and video can
+also declare named alternatives, which a cousin picks per call with
+`--provider <name>`:
+
+```toml
+[image]
+url = "http://192.0.2.20:8480/v1/images/generations"
+model = "some-local-image-model"
+key_file = ".secrets/media-keys/local/{cousin}.key"
+timeout_s = 900
+
+[image.providers.hosted]
+url = "https://media.example.invalid/v1/images/generations"
+model = "some-hosted-model"
+key_file = "config/media-keys/hosted.key"
+```
+
+```
+cousin-image gen "a violet sunrise"                      # the [image] provider
+cousin-image gen --provider hosted "a violet sunrise"    # [image.providers.hosted]
+```
+
+A named provider takes the same keys as the section. A name is
+lowercase letters, digits, `-` and `_`. A name that isn't declared is
+refused (exit 2) and nothing is sent: it never falls back to the
+default. A kind can have named providers and no default; then every
+call has to name one. `transcribe` takes no named providers.
+
+### A key per cousin
+
+When the provider keeps one key per caller (so its own records show
+which cousin asked), `key_file` may hold `{cousin}`: each call reads
+the file with the calling cousin's slug in that place. A cousin whose
+file is missing sends no key at all, never another cousin's. The
+console shows how many cousins have their key and which don't; it
+doesn't write these files, since each key comes from whoever runs the
+provider.
+
 ### What the provider has to do
 
 The framework POSTs JSON to `url`:
@@ -63,18 +103,27 @@ The framework POSTs JSON to `url`:
 {"model": "some-image-model", "prompt": "a violet sunrise over a ridge"}
 ```
 
-and saves the response body as the file, as it comes. So the provider
-must answer with the image, audio or video bytes themselves. Files are
-saved as `.png` for images, `.mp3` for voice and `.mp4` for video,
-whatever the provider actually sent.
+and saves the answer as the file. The provider answers in one of two
+ways:
 
-That's deliberately small, but it means a service that answers with
-JSON (a URL to fetch, or base64 inside a JSON object, as the OpenAI
-images API does) won't work directly: you'd get a `.png` full of JSON.
-Put a small shim in front that makes the call and returns the bytes.
-The same goes for anything that needs more than a model and a prompt,
-like a voice id or a video length: the commands only send those two
-fields, so the shim has to fill in the rest.
+- **The bytes themselves** (any content type but JSON): saved as they
+  come.
+- **OpenAI-style JSON** (`Content-Type: application/json`), as the
+  OpenAI images API answers: `{"data": [{"b64_json": "..."}]}` is
+  decoded, and `{"data": [{"url": "..."}]}` is fetched (a relative url
+  against the provider's own address). The key goes along on that fetch
+  only when the url is on the provider's own origin. JSON without
+  `data[0].b64_json` or `data[0].url` is an error, never a file full of
+  JSON.
+
+Files are saved as `.png` for images, `.mp3` for voice and `.mp4` for
+video, whatever the provider actually sent. When the provider refuses
+(an HTTP error), the error names the status and the provider's own
+reason from its answer.
+
+Anything that needs more than a model and a prompt, like a voice id or a
+video length, still needs a small shim in front: the commands only send
+those two fields.
 
 A local media gateway, or anything else, can sit behind `url` the
 same way. The framework doesn't care what's there as long as
@@ -164,8 +213,10 @@ attachment; that choice is stored in your browser only
 
 With media configured:
 
-- The prompt, and the model name, go to the `url` of that kind, with
-  your key if you set one. Whatever that service does with your prompt
+- The prompt, and the model name, go to the `url` of that kind (or of
+  the named provider the call picked), with your key if you set one.
+  When the answer is a url on the same provider, the file is fetched
+  from there. Whatever that service does with your prompt
   is up to that service. The framework doesn't inspect or redact it, so
   only point it at something you trust with the content.
 - Nothing else. There are no calls to any other service, no telemetry,

@@ -544,51 +544,94 @@ function SysFileHead({ file }) {
   </div>;
 }
 
+function SysMediaKey({ k, target, kind, secret, clear }) {
+  if (k.key && k.key.per_cousin) {
+    const missing = k.key.missing || [];
+    return <div className="field">
+      <label>key (sent as Bearer): one file per cousin</label>
+      <span className="hint mono">key_file = {k.key_file}</span>
+      <span className="hint">
+        <Pill tone={missing.length ? "amber" : "green"}>{k.key.present} of {k.key.total}</Pill>
+        {" "}cousins have their key{missing.length ? `; missing: ${missing.join(", ")}` : ""}.
+        Each key is written by whoever issues it, not here.
+      </span>
+    </div>;
+  }
+  return <div className="field">
+    <label>key (sent as Bearer)</label>
+    <SecretField status={k.key || { set: false }} placeholder={`paste the ${kind} provider key`}
+                 onSubmit={v => secret(target, v)} hint={k.key_file ? `key_file = ${k.key_file}` : "stored under config/media-keys/"} />
+    {k.key && k.key.error && <span className="hint">{k.key.error}</span>}
+    {k.key_file && <div><SysConfirmButton label="clear key" onConfirm={() => clear(target)} /></div>}
+  </div>;
+}
+
 function SysMediaEditor({ file, reload }) {
   const [msg, setMsg] = React.useState(null);
-  const fieldsFor = (kind) => [
-    { table: kind, key: "url", label: "url", kind: "url", placeholder: "http(s)://... (unset: kind off)" },
-    { table: kind, key: "model", label: "model", kind: "str" },
-    { table: kind, key: "timeout_s", label: "timeout_s", kind: "num", placeholder: kind === "transcribe" ? "300" : "120" },
-  ].concat(kind === "transcribe" ? [
-    { table: kind, key: "language", label: "language", kind: "str", placeholder: "auto (or da, en, it...)" },
-    { table: kind, key: "prompt", label: "prompt", kind: "str", hint: "words to expect: names, places" },
+  const [newName, setNewName] = React.useState({});
+  const fieldsFor = (kind, table) => [
+    { table, key: "url", label: "url", kind: "url", placeholder: "http(s)://... (unset: off)" },
+    { table, key: "model", label: "model", kind: "str" },
+    { table, key: "timeout_s", label: "timeout_s", kind: "num", placeholder: kind === "transcribe" ? "300" : "120" },
+  ].concat(kind === "transcribe" && table === kind ? [
+    { table, key: "language", label: "language", kind: "str", placeholder: "auto (or da, en, it...)" },
+    { table, key: "prompt", label: "prompt", kind: "str", hint: "words to expect: names, places" },
   ] : []);
-  const secret = async (kind, value) => {
-    const res = await sysSend("POST", `/api/system/config/media/${kind}/secret`, { value });
-    setMsg(res.ok ? { ok: true, text: `${kind} key saved` } : { ok: false, text: res.d.error || "refused" });
+  const secret = async (target, value) => {
+    const res = await sysSend("POST", `/api/system/config/media/${target}/secret`, { value });
+    setMsg(res.ok ? { ok: true, text: `${target} key saved` } : { ok: false, text: res.d.error || "refused" });
     reload();
   };
-  const clear = async (kind) => {
-    const res = await sysSend("POST", `/api/system/config/media/${kind}/secret/clear`);
-    setMsg(res.ok ? { ok: true, text: `${kind} key cleared` } : { ok: false, text: res.d.error || "refused" });
+  const clear = async (target) => {
+    const res = await sysSend("POST", `/api/system/config/media/${target}/secret/clear`);
+    setMsg(res.ok ? { ok: true, text: `${target} key cleared` } : { ok: false, text: res.d.error || "refused" });
     reload();
   };
-  const remove = async (kind) => {
-    const res = await sysSend("POST", "/api/system/config/media", { changes: [], remove_tables: [kind] });
-    setMsg(res.ok ? { ok: true, text: `[${kind}] removed` } : { ok: false, text: res.d.error || "refused" });
+  const remove = async (table) => {
+    const res = await sysSend("POST", "/api/system/config/media", { changes: [], remove_tables: [table] });
+    setMsg(res.ok ? { ok: true, text: `[${table}] removed` } : { ok: false, text: res.d.error || "refused" });
     reload();
   };
-  return <SysPanel title="media" sub="config/media.toml: image, voice, video providers, and transcribe (speech to text for Telegram voice notes)">
+  const NAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
+  return <SysPanel title="media" sub="config/media.toml: image, voice, video providers (a default, and named ones a cousin picks with --provider), and transcribe (speech to text for Telegram voice notes)">
     <SysFileHead file={file} />
     <SysNote msg={msg} />
     {["image", "voice", "video", "transcribe"].map(kind => {
       const k = file.kinds[kind] || {};
+      const named = k.providers || {};
+      const typed = (newName[kind] || "").trim();
       return <div key={kind} style={{ borderTop: "1px solid var(--line-soft)", paddingTop: 8 }}>
         <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
           <span className="eyebrow">{kind}</span>
-          <Pill tone={k.url ? "green" : "gray"}>{k.url ? "on" : "off"}</Pill>
+          <Pill tone={k.url ? "green" : "gray"}>{k.url ? "default on" : "default off"}</Pill>
           <span style={{ flex: 1 }} />
           {file.kinds[kind] && <SysConfirmButton label={`remove [${kind}]`} onConfirm={() => remove(kind)} />}
         </div>
-        <SysTomlForm name="media" fields={fieldsFor(kind)} values={k} onSaved={reload} />
-        <div className="field">
-          <label>key (sent as Bearer)</label>
-          <SecretField status={k.key || { set: false }} placeholder={`paste the ${kind} provider key`}
-                       onSubmit={v => secret(kind, v)} hint={k.key_file ? `key_file = ${k.key_file}` : "stored under config/media-keys/"} />
-          {k.key && k.key.error && <span className="hint">{k.key.error}</span>}
-          {k.key_file && <div><SysConfirmButton label="clear key" onConfirm={() => clear(kind)} /></div>}
-        </div>
+        <SysTomlForm name="media" fields={fieldsFor(kind, kind)} values={k} onSaved={reload} />
+        <SysMediaKey k={k} target={kind} kind={kind} secret={secret} clear={clear} />
+        {kind !== "transcribe" && <div style={{ marginLeft: 12, display: "flex", flexDirection: "column", gap: 8 }}>
+          {Object.keys(named).map(n => {
+            const table = `${kind}.providers.${n}`;
+            return <div key={n} data-media-provider={table} style={{ borderLeft: "2px solid var(--line-soft)", paddingLeft: 8 }}>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <span className="mono" style={{ fontSize: 11 }}>{kind} --provider {n}</span>
+                <span style={{ flex: 1 }} />
+                <SysConfirmButton label={`remove [${table}]`} onConfirm={() => remove(table)} />
+              </div>
+              <SysTomlForm name="media" fields={fieldsFor(kind, table)} values={named[n]} onSaved={reload} />
+              <SysMediaKey k={named[n]} target={table} kind={kind} secret={secret} clear={clear} />
+            </div>;
+          })}
+          <div className="field">
+            <label>add a named {kind} provider</label>
+            <input className="txt" value={newName[kind] || ""} placeholder="a name, e.g. grok"
+                   onChange={e => setNewName({ ...newName, [kind]: e.target.value })} />
+            {typed && !NAME_RE.test(typed) && <span className="hint">a name is lowercase letters, digits, - or _</span>}
+          </div>
+          {typed && NAME_RE.test(typed) && !named[typed] &&
+            <SysTomlForm name="media" fields={fieldsFor(kind, `${kind}.providers.${typed}`)} values={{}}
+                         onSaved={() => { setNewName({ ...newName, [kind]: "" }); reload(); }} />}
+        </div>}
       </div>;
     })}
     <SysRestartOffer applies={file.applies} restart={file.restart} />

@@ -3,6 +3,33 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.18.0 - 2026-12-20
+
+### Added
+
+- **Named media providers.** Besides its default (`[image]`), a media
+  kind can declare named alternatives, `[image.providers.<name>]` (also
+  for voice and video). `cousin-image`, `cousin-voice` and
+  `cousin-video` take `--provider <name>` on `gen` and `chat`. An
+  undeclared name is refused and nothing is sent: never a fall back to
+  the default. The console's media panel lists, adds, edits and removes
+  named providers and their keys. See [media.md](docs/media.md).
+- **OpenAI-style media answers.** A provider may answer with
+  `application/json` as the OpenAI images API does: `data[0].b64_json`
+  is decoded, `data[0].url` is fetched (with the key only on the
+  provider's own origin). Raw bytes still work as before. A refusal now
+  names the provider's own reason.
+- **A media key per cousin.** A media `key_file` may hold `{cousin}`:
+  each call sends the calling cousin's own key, for a provider that
+  keeps one key per caller. A missing file sends no key, never another
+  cousin's. The console shows which cousins have theirs.
+- **A key for an opencode endpoint account.** `kind = "opencode"` with
+  `endpoint` takes an optional `secret_file`: the endpoint's key, which
+  opencode reads from the file itself (the rendered config holds only a
+  `{file:...}` reference). Without the file the account is not logged
+  in; the console's Accounts page saves it. See
+  [configuration.md](docs/configuration.md).
+
 ## 4.17.0 - 2026-12-13
 
 ### Added

@@ -65,7 +65,7 @@ _ALLOWED = {"claude-login": {"kind", "config_dir"},
             "claude-token": {"kind", "secret_file"},
             "anthropic-key": {"kind", "secret_file"},
             "opencode": {"kind", "data_dir", "providers", "endpoint", "endpoint_model",
-                         "endpoint_context", "endpoint_output"},
+                         "endpoint_context", "endpoint_output", "secret_file"},
             "openrouter": {"kind", "secret_file"}}
 # kind = "openrouter": one OpenRouter API key for both lanes. On the SDK
 # lane the CLI goes to OpenRouter's Anthropic-compatible endpoint with the
@@ -240,7 +240,7 @@ def _load_opencode(root, name, table, where):
                                 " %s" % (where, _PROVIDER.pattern))
         if len(set(provs)) != len(provs):
             raise AccountsError("%s providers names a provider twice" % where)
-        for key in ("endpoint_model", "endpoint_context", "endpoint_output"):
+        for key in ("endpoint_model", "endpoint_context", "endpoint_output", "secret_file"):
             if key in table:
                 raise AccountsError("%s %s goes with endpoint, not providers" % (where, key))
         return Account(name, "opencode", None, None, data_dir=data_dir, providers=tuple(provs))
@@ -259,7 +259,12 @@ def _load_opencode(root, name, table, where):
     if output is not None and output >= context:
         raise AccountsError("%s endpoint_output must be less than endpoint_context (opencode"
                             " compacts at the context minus the output)" % where)
-    return Account(name, "opencode", None, None, data_dir=data_dir, endpoint=endpoint,
+    # an endpoint that wants a key (a shared service with one key per
+    # caller): the key file, sent as the provider's bearer key. None:
+    # the endpoint takes no key.
+    secret = (_under(root, table["secret_file"], "secret_file", where)
+              if "secret_file" in table else None)
+    return Account(name, "opencode", None, secret, data_dir=data_dir, endpoint=endpoint,
                    endpoint_model=model, endpoint_context=context, endpoint_output=output)
 
 
@@ -768,12 +773,24 @@ def status(account, root, *, run=subprocess.run):
         return {"error": "%s: %s" % (type(err).__name__, err)}
 
 
+def _has_text(path):
+    """A key file that exists and holds something (its content is not
+    returned)."""
+    try:
+        return bool(Path(path).read_text().strip())
+    except (OSError, UnicodeDecodeError):
+        return False
+
+
 def _opencode_status(account):
     """An endpoint account is logged in by its configuration; a providers
     account when auth.json holds every provider it names that needs a key
     (a KEYLESS_PROVIDERS one never does). Nothing is run, nothing is
     created, no key is returned."""
     if account.endpoint:
+        if account.secret_file is not None and not _has_text(account.secret_file):
+            return {"loggedIn": False, "authMethod": "opencode", "endpoint": account.endpoint,
+                    "missing": ["key"]}
         return {"loggedIn": True, "authMethod": "opencode", "endpoint": account.endpoint}
     try:
         entries = _auth_entries(account)
@@ -836,6 +853,10 @@ def login_action(account, via=None, provider=None):
     and it stays across a restart."""
     tail = " --via %s" % via if via else ""
     if account.kind == "opencode":
+        if account.endpoint and account.secret_file is not None:
+            return ("put the endpoint's key in %s (mode 0600; the console's Accounts page"
+                    " saves it there), then check the endpoint %s"
+                    % (account.secret_file, account.endpoint))
         if account.endpoint:
             return ("check the endpoint %s (a local OpenAI-compatible model: nothing to log"
                     " in)" % account.endpoint)

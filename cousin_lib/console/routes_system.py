@@ -61,6 +61,10 @@ PROMPT_MAX_CHARS = 8000
 TEXT_MAX_CHARS = 256 * 1024
 BACKUPS_KEPT = 20
 MEDIA_KINDS = ("image", "voice", "video", "transcribe")
+# the kinds that take named alternatives, [<kind>.providers.<name>]
+MEDIA_NAMED_KINDS = ("image", "voice", "video")
+_MEDIA_TARGET = re.compile(r"^(image|voice|video|transcribe)"
+                           r"(\.providers\.[a-z0-9][a-z0-9_-]{0,31})?$")
 COMMAND_FILES = ("agent-cmd", "worker-cmd")
 CONSOLE_RESTART_ROUTE = "/api/admin/restart/framework"
 
@@ -457,7 +461,29 @@ def _with_config(text, filename, fn):
         return fn(Path(tmp))
 
 
+def _check_media_section(section, where):
+    if section.get("url") is not None:
+        _check_value("url", section["url"], "%s.url" % where)
+    if section.get("model") is not None:
+        _check_value("str", section["model"], "%s.model" % where)
+    if section.get("timeout_s") is not None:
+        _check_value("posnum", section["timeout_s"], "%s.timeout_s" % where)
+    for key in ("language", "prompt"):
+        if section.get(key) is not None:
+            _check_value("str", section[key], "%s.%s" % (where, key))
+    key_file = section.get("key_file")
+    if key_file is None:
+        return
+    from cousin_lib.media import COUSIN_PLACEHOLDER
+    plain = key_file.replace(COUSIN_PLACEHOLDER, "x") if isinstance(key_file, str) else None
+    if plain is None or os.path.isabs(plain) or ".." in Path(plain).parts \
+            or "{" in plain or "}" in plain:
+        raise ValueError("%s.key_file must be a path under the root (its one placeholder:"
+                         " %s, the calling cousin's slug)" % (where, COUSIN_PLACEHOLDER))
+
+
 def _check_media(text):
+    from cousin_lib.media import PROVIDER_NAME
     data = tomllib.loads(text)
     for kind in MEDIA_KINDS:
         section = data.get(kind)
@@ -465,19 +491,18 @@ def _check_media(text):
             continue
         if not isinstance(section, dict):
             raise ValueError("[%s] must be a table" % kind)
-        if section.get("url") is not None:
-            _check_value("url", section["url"], "%s.url" % kind)
-        if section.get("model") is not None:
-            _check_value("str", section["model"], "%s.model" % kind)
-        if section.get("timeout_s") is not None:
-            _check_value("posnum", section["timeout_s"], "%s.timeout_s" % kind)
-        for key in ("language", "prompt"):
-            if section.get(key) is not None:
-                _check_value("str", section[key], "%s.%s" % (kind, key))
-        key_file = section.get("key_file")
-        if key_file is not None and (not isinstance(key_file, str) or os.path.isabs(key_file)
-                                     or ".." in Path(key_file).parts):
-            raise ValueError("%s.key_file must be a path under the root" % kind)
+        _check_media_section(section, kind)
+        named = section.get("providers")
+        if named is None:
+            continue
+        if kind not in MEDIA_NAMED_KINDS or not isinstance(named, dict):
+            raise ValueError("[%s.providers.<name>] is for %s only"
+                             % (kind, ", ".join(MEDIA_NAMED_KINDS)))
+        for pname, table in named.items():
+            if not PROVIDER_NAME.match(pname) or not isinstance(table, dict):
+                raise ValueError("[%s.providers.%s]: a provider name matches %s"
+                                 % (kind, pname, PROVIDER_NAME.pattern))
+            _check_media_section(table, "%s.providers.%s" % (kind, pname))
 
 
 def _check_embedding(text):
@@ -516,9 +541,14 @@ TOML_FILES = {
         "fields": {(r"^(image|voice|video|transcribe)$", "url"): "url",
                    (r"^(image|voice|video|transcribe)$", "model"): "str",
                    (r"^(image|voice|video|transcribe)$", "timeout_s"): "posnum",
+                   (r"^(image|voice|video)\.providers\.[a-z0-9][a-z0-9_-]{0,31}$", "url"): "url",
+                   (r"^(image|voice|video)\.providers\.[a-z0-9][a-z0-9_-]{0,31}$", "model"): "str",
+                   (r"^(image|voice|video)\.providers\.[a-z0-9][a-z0-9_-]{0,31}$",
+                    "timeout_s"): "posnum",
                    (r"^transcribe$", "language"): "str",
                    (r"^transcribe$", "prompt"): "str"},
-        "removable": r"^(image|voice|video|transcribe)$",
+        "removable": r"^(image|voice|video|transcribe|"
+                     r"(image|voice|video)\.providers\.[a-z0-9][a-z0-9_-]{0,31})$",
         "check": _check_media,
         "applies": "read at every generation: no restart",
     },
@@ -675,6 +705,27 @@ def _secret_state_rel(server, rel, reader):
             "error": None}
 
 
+def _media_key_state(server, rel):
+    """A media key's state. A per-cousin key_file ({cousin} in it) is one
+    file per cousin, issued by whoever runs the provider: only which
+    cousins have theirs is shown (presence, never a byte of any)."""
+    from cousin_lib.media import COUSIN_PLACEHOLDER
+    if not isinstance(rel, str) or COUSIN_PLACEHOLDER not in rel:
+        return _secret_state_rel(server, rel, "media")
+    root = Path(str(server.root))
+    slugs = sorted(p.name for p in (root / "cousins").glob("*") if (p / "cousin.toml").is_file())
+    missing = []
+    for slug in slugs:
+        try:
+            if not (root / rel.replace(COUSIN_PLACEHOLDER, slug)).read_text().strip():
+                missing.append(slug)
+        except (OSError, UnicodeDecodeError):
+            missing.append(slug)
+    return {"per_cousin": True, "set": not missing and bool(slugs),
+            "present": len(slugs) - len(missing), "total": len(slugs), "missing": missing,
+            "last4": None, "error": None}
+
+
 def _file_state(server, name):
     spec = TOML_FILES[name]
     path = _config_path(server, spec["file"])
@@ -687,18 +738,24 @@ def _file_state(server, name):
         except (ValueError, tomllib.TOMLDecodeError) as err:
             out["error"] = str(err)
     if name == "media":
+        def view(section):
+            return {"url": section.get("url"), "model": section.get("model"),
+                    "timeout_s": section.get("timeout_s"),
+                    "language": section.get("language"),
+                    "prompt": section.get("prompt"),
+                    "key_file": section.get("key_file"),
+                    "key": _media_key_state(server, section.get("key_file"))}
         kinds = {}
         for kind in MEDIA_KINDS:
             section = data.get(kind) if isinstance(data.get(kind), dict) else None
             if section is None:
                 kinds[kind] = None
                 continue
-            kinds[kind] = {"url": section.get("url"), "model": section.get("model"),
-                           "timeout_s": section.get("timeout_s"),
-                           "language": section.get("language"),
-                           "prompt": section.get("prompt"),
-                           "key_file": section.get("key_file"),
-                           "key": _secret_state_rel(server, section.get("key_file"), "media")}
+            kinds[kind] = view(section)
+            named = section.get("providers")
+            if kind in MEDIA_NAMED_KINDS and isinstance(named, dict):
+                kinds[kind]["providers"] = {n: view(t) for n, t in sorted(named.items())
+                                            if isinstance(t, dict)}
         out["kinds"] = kinds
     elif name in ("embedding", "hive"):
         values = {}
@@ -772,6 +829,13 @@ def set_secret(server, name, target, value, which=None):
     exists, data, _error = _parse_toml_file(path)
     if name == "peers" and not isinstance((data.get("peers") or {}).get(target), dict):
         raise LookupError("no peer %s in external-peers.toml: add it first" % target)
+    if name == "media":
+        from cousin_lib.console import toml_edit
+        from cousin_lib.media import COUSIN_PLACEHOLDER
+        found, current = toml_edit._lookup(data, table, key)
+        if found and isinstance(current, str) and COUSIN_PLACEHOLDER in current:
+            raise ValueError("%s's key_file is one file per cousin (%s): each cousin's key is"
+                             " written by whoever issues it, not here" % (target, current))
     full = os.path.join(str(server.root), rel)
     previous = _read_bytes(full)
     state = secrets.write_secret_file(full, value, within=os.path.join(str(server.root), "config"))
@@ -1181,8 +1245,8 @@ def register():
 
     def _secret_target(name, target, which):
         if name == "media":
-            if target not in MEDIA_KINDS:
-                raise _err(404, "no media kind %s" % target)
+            if not _MEDIA_TARGET.match(target or ""):
+                raise _err(404, "no media kind or named provider %s" % target)
             return None
         if name != "peers" or not _PEER_RE.match(target or ""):
             raise _err(404, "no secret here")

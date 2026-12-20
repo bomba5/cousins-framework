@@ -226,7 +226,7 @@ def _secret(root, account):
     """{set, last4, error} of a secret-file kind; None for the others. The
     tail is shown only for a file under .secrets/: a secret_file set by
     hand elsewhere under the root never has any of its bytes served."""
-    if account.kind not in ("claude-token", "anthropic-key", "openrouter") \
+    if account.kind not in ("claude-token", "anthropic-key", "openrouter", "opencode") \
             or account.secret_file is None:
         return None
     from cousin_lib.console import secrets
@@ -740,7 +740,10 @@ def register():
         if not isinstance(value, str):
             raise HttpError(400, "key must be a string")
         root = _root(req)
-        if account.kind == "opencode":
+        if account.kind == "opencode" and account.endpoint and account.secret_file is None:
+            raise HttpError(400, "account %s is a local endpoint without secret_file: it holds"
+                                 " no key (add secret_file to its entry first)" % name)
+        if account.kind == "opencode" and not account.endpoint:
             provider = req.body.get("provider")
             try:
                 accounts.store_api_key(account, provider, value)

@@ -136,6 +136,7 @@ endpoint = "http://127.0.0.1:11434/v1"
 endpoint_model = "qwen3-coder"
 # endpoint_context = 65536       # the model's context window, in tokens (optional)
 # endpoint_output = 8192         # its output bound (default: a quarter of the context)
+# secret_file = ".secrets/accounts/local.key"   # only if the endpoint wants a key (optional)
 
 [accounts.work]
 kind = "openrouter"              # one OpenRouter API key, for both lanes: metered
@@ -147,7 +148,7 @@ kind = "openrouter"              # one OpenRouter API key, for both lanes: meter
 | `claude-login` | its own `.credentials.json` in `config_dir` (default `data/accounts/<name>`), refreshed by the CLI | `config_dir` |
 | `claude-token` | one line in `secret_file` (default `.secrets/accounts/<name>`) | `secret_file` |
 | `anthropic-key` | one line in `secret_file` (default `.secrets/accounts/<name>`) | `secret_file` |
-| `opencode` | opencode's own `auth.json` in `data_dir` (default `.secrets/accounts/<name>.opencode`), or none for a local endpoint | `data_dir`, and `providers` or `endpoint` plus `endpoint_model` (and optionally `endpoint_context`, `endpoint_output`) |
+| `opencode` | opencode's own `auth.json` in `data_dir` (default `.secrets/accounts/<name>.opencode`); for an endpoint, none, or the key in `secret_file` | `data_dir`, and `providers` or `endpoint` plus `endpoint_model` (and optionally `endpoint_context`, `endpoint_output`, `secret_file`) |
 | `openrouter` | one line in `secret_file` (default `.secrets/accounts/<name>`); on the opencode lane also copied into `.secrets/accounts/<name>.opencode`'s `auth.json` | `secret_file` |
 
 The rules, all checked when the file is read, and a broken entry is an error
@@ -158,8 +159,9 @@ that names the key, never a secret:
 - `claude-login` takes `config_dir` and nothing else; the three secret kinds
   (`claude-token`, `anthropic-key`, `openrouter`) take `secret_file` and
   nothing else; `opencode` takes `data_dir`,
-  `providers`, `endpoint`, `endpoint_model`, `endpoint_context` and
-  `endpoint_output` and nothing else. An unknown key is refused.
+  `providers`, `endpoint`, `endpoint_model`, `endpoint_context`,
+  `endpoint_output` and `secret_file` and nothing else. An unknown key is
+  refused.
 - Every path is relative to the framework root. An absolute path, or one
   that leaves the root, is refused.
 - An `opencode` account takes exactly one of `providers` or `endpoint`.
@@ -186,6 +188,13 @@ that names the key, never a secret:
   [rollover](glossary.md#rollover) nor opencode's own compaction happens (only the daily cadence
   applies). opencode compacts at the context minus the output, so an output
   near the context would compact every [turn](glossary.md#turn).
+- `secret_file` (optional, with `endpoint` only; no default) is the
+  endpoint's key, for a shared OpenAI-compatible service that gives each
+  caller its own key. opencode sends it as the provider's bearer key, and
+  reads it from the file itself: the rendered config holds only a
+  `{file:...}` reference, never the key. Without its key file the account
+  is not logged in (the console's Accounts page saves the key there).
+  Without `secret_file` the endpoint gets no key.
 - An `endpoint` that names the Claude-subscription bridge (its package or
   proxy names, or port 3456, the bridge proxy's port) is refused: move a
   legitimate local proxy on 3456 to another port.

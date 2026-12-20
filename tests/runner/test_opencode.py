@@ -194,7 +194,8 @@ class OpencodeCase(HermeticCase):
     def account(self, **kw):
         fields = dict(endpoint=ENDPOINT, endpoint_model="m1")
         fields.update(kw)
-        return accounts.Account("lab", "opencode", None, None,
+        secret_file = fields.pop("secret_file", None)
+        return accounts.Account("lab", "opencode", None, secret_file,
                                 data_dir=self.root / ".secrets" / "accounts" / "lab.opencode",
                                 **fields)
 
@@ -276,6 +277,22 @@ class TestConfig(OpencodeCase):
                                                  "disabled_providers", "autoupdate", "share",
                                                  "permission", "plugin", "mcp", "provider"]))
         self.assertEqual(self.factory.fake.mcp, {"cousin": {"status": "connected"}})
+
+    def test_an_endpoint_key_is_referenced_by_file_never_inlined(self):
+        self.home()
+        key = self.root / ".secrets" / "accounts" / "hub.key"
+        key.parent.mkdir(parents=True, exist_ok=True)
+        key.write_text("hub-secret-key\n")
+        config = opencode.render_config(
+            self.account(secret_file=key), model="local/qwen3-coder",
+            small_model="local/qwen3-coder", mcp_url="http://127.0.0.1:9/mcp", mcp_token="t")
+        options = config["provider"]["local"]["options"]
+        self.assertEqual(options["apiKey"], "{file:%s}" % key.resolve())
+        self.assertNotIn("hub-secret-key", json.dumps(config))
+        plain = opencode.render_config(
+            self.account(), model="local/qwen3-coder", small_model="local/qwen3-coder",
+            mcp_url="http://127.0.0.1:9/mcp", mcp_token="t")
+        self.assertNotIn("apiKey", plain["provider"]["local"]["options"])
 
     def test_a_providers_account_is_enabled_by_name_with_no_provider_block(self):
         self.home()

@@ -1275,6 +1275,42 @@ body.chat-fullscreen .chat-fullscreen-toggle { display: inline-flex; }
   opacity: 0.7;
 }
 .chat-media-toggle[aria-pressed="true"] { border-color: var(--accent); }
+/* Several files on one message: the pictures in a row that wraps, as
+   smaller tiles, and a voice message on a line of its own. */
+.chat-media-many { display: flex; flex-wrap: wrap; gap: 4px; }
+.chat-media-many .chat-media-image,
+.chat-media-many .chat-media-video {
+  width: 140px;
+  height: 140px;
+  max-width: 100%;
+  object-fit: cover;
+}
+.chat-media-many .chat-media-audio,
+.chat-media-many .chat-media-hidden { flex-basis: 100%; }
+
+/* The composer's pictures waiting to go (each removable), and the voice
+   message being recorded or waiting to go. */
+.chat-attach-strip {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px;
+  background: var(--bg-1); border: 1px solid var(--hair); border-radius: 8px;
+}
+.chat-attach-thumb { position: relative; }
+.chat-attach-thumb img {
+  display: block; height: 48px; width: 48px; object-fit: cover; border-radius: 3px;
+}
+.chat-attach-thumb .btn {
+  position: absolute; top: -6px; right: -6px;
+  font-size: 9px; padding: 1px 4px; min-height: 0; line-height: 1.2;
+}
+.chat-attach-count { font-size: 11px; font-family: var(--mono); color: var(--fg-2); }
+.chat-voice-preview {
+  display: flex; align-items: center; gap: 8px; padding: 6px;
+  background: var(--bg-1); border: 1px solid var(--hair); border-radius: 8px;
+  font-size: 11px; font-family: var(--mono); color: var(--fg-2);
+}
+.chat-voice-live { color: var(--red, var(--accent)); }
+.chat-voice-length { flex: 1; }
+.chat-mic-on { border-color: var(--red, var(--accent)); color: var(--red, var(--accent)); }
 
 /* The media viewer: full-size image or video over the page, prev/next,
    a counter and the original's links. */

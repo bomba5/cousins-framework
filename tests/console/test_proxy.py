@@ -137,6 +137,24 @@ class TestRoundTrip(ProxyCase):
                          {"url": "/api/chat/inbound/testa/%d.png" % mid,
                           "kind": "image"})
 
+    def test_pictures_and_a_voice_message_are_forwarded_upstream(self):
+        voice = base64.b64encode(b"OggS-voice").decode()
+        status, body = self._post(
+            "/api/chat/send", cousin="testa", user="Sam", message="both",
+            images=["data:image/png;base64," + _PNG] * 2,
+            audio="data:audio/ogg;base64," + voice)
+        self.assertEqual(status, 200, body)
+        mid = body["id"]
+        inbound = self.home / "chat" / "inbound"
+        self.assertEqual(sorted(p.name for p in inbound.iterdir()),
+                         ["%d.2.png" % mid, "%d.png" % mid, "%d.voice.ogg" % mid])
+        _, hist = self._get("/api/messages", cousin="testa", user="Sam")
+        msg = hist["messages"][0]
+        # no [transcribe] on the upstream's side: delivered with the note
+        self.assertEqual(msg["message"], "both\n[voice message, not transcribed:"
+                                         " no transcribe provider configured]")
+        self.assertEqual([a["kind"] for a in msg["attachments"]], ["image", "image", "audio"])
+
     def test_search_returns_messages_key_newest_first(self):
         self._post("/api/chat/send", cousin="testa", user="Sam",
                    message="alpha one")

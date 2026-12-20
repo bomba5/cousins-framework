@@ -544,6 +544,10 @@ video in the thread (arrow keys, the side buttons, or a swipe), a counter,
 and links to open or download the original. Escape or a click outside
 closes it.
 
+A message with several pictures shows them side by side as tiles, each
+its own stop in the viewer; a voice message shows as a player with its
+transcript as the message text ([chat](chat.md#in-the-console)).
+
 "media on" / "media off" hides every attachment behind a one-line
 placeholder like `[image hidden]`. The choice is stored in your browser.
 Generating media is a separate, optional thing: see [media](media.md).

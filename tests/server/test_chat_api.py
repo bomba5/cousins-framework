@@ -2,13 +2,18 @@
 the Telegram bridge and cousin-chat call in-process (no cousin runs a
 chat server of its own). Hermetic: a temp home, no server, no tmux."""
 import base64
+import http.server
 import json
+import os
 import pathlib
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
+from cousin_lib import delivery
 from cousin_lib.config import CousinConfig
+from cousin_lib.media import MediaError
 from cousin_lib.runner.inbox import Inbox
 from cousin_lib.server import chat_api
 from cousin_lib.server.storage import ChatStore
@@ -172,6 +177,232 @@ class TestRunnerCousin(ApiCase):
                                           " tap_count=1 op=added")
         [row] = Inbox(self.home).open_rows("reaction")
         self.assertEqual(row["thread_id"], "system")
+
+
+def _gif(n):
+    """A distinct small payload per picture, so their order can be told."""
+    return "data:image/gif;base64," + base64.b64encode(b"GIF89a" + bytes([n])).decode()
+
+
+_VOICE = b"OggS-voice-bytes"
+_AUDIO = "data:audio/webm;codecs=opus;base64," + base64.b64encode(_VOICE).decode()
+
+
+class TestSeveralPictures(ApiCase):
+    """`images`: 1 to 10 pictures on one message, saved as <id>.<ext> and
+    <id>.<n>.<ext>, delivered (and redelivered) in order."""
+    runner = "fake"
+
+    def _inbound(self, name):
+        return str(self.home / "chat" / "inbound" / name)
+
+    def test_every_picture_is_saved_and_delivered_in_order(self):
+        seen = {}
+        pics = [_gif(i) for i in range(1, 11)]       # ten, the most there may be
+        out = chat_api.send(self.config, {"user": "Priya", "message": "look", "images": pics},
+                            deliver=lambda **k: seen.update(k))
+        mid = out["id"]
+        want = [self._inbound("%d.gif" % mid)] + [self._inbound("%d.%d.gif" % (mid, n))
+                                                  for n in range(2, 11)]
+        self.assertEqual(seen["attachments"], want)
+        self.assertEqual([pathlib.Path(p).read_bytes()[-1] for p in want], list(range(1, 11)))
+        # the glob the redelivery sweep uses finds them all, in that order
+        self.assertEqual(chat_api.inbound_files(self.home, mid), want)
+
+    def test_a_caption_less_message_of_pictures_is_sent(self):
+        out = chat_api.send(self.config, {"user": "Priya", "images": [_gif(1), _gif(2)]},
+                            deliver=chat_api.make_deliver(self.config))
+        [row] = Inbox(self.home).open_rows("chat")
+        self.assertEqual((row["body"], row["attachments"]),
+                         ("", [self._inbound("%d.gif" % out["id"]),
+                               self._inbound("%d.2.gif" % out["id"])]))
+
+    def test_image_and_images_together_are_refused(self):
+        with self.assertRaisesRegex(chat_api.BadRequest, "^send image or images, not both$"):
+            chat_api.send(self.config, {"user": "Priya", "message": "x", "image": _gif(1),
+                                        "images": [_gif(2)]},
+                          deliver=lambda **k: self.fail("delivered"))
+        self.assertEqual(chat_api.history(self.home, {"user": "Priya"})["messages"], [])
+
+    def test_more_than_ten_none_or_not_strings_are_refused(self):
+        for images in ([_gif(i) for i in range(11)], [], "not a list", [_gif(1), 7]):
+            with self.assertRaisesRegex(chat_api.BadRequest,
+                                        "^images must be a list of 1 to 10 data:image"):
+                chat_api.send(self.config, {"user": "Priya", "message": "x", "images": images},
+                              deliver=lambda **k: self.fail("delivered"))
+        self.assertEqual(chat_api.history(self.home, {"user": "Priya"})["messages"], [])
+
+    def test_without_a_caption_every_picture_has_to_decode(self):
+        with self.assertRaisesRegex(chat_api.BadRequest, "^image is not a decodable"):
+            chat_api.send(self.config, {"user": "Priya", "images": [_gif(1), "nope"]},
+                          deliver=lambda **k: self.fail("delivered"))
+
+    def test_an_undelivered_message_takes_all_its_files_with_it(self):
+        with self.assertRaises(chat_api.NotDelivered):
+            chat_api.send(self.config, {"user": "Priya", "images": [_gif(1), _gif(2)],
+                                        "audio": _AUDIO},
+                          deliver=lambda **k: delivery.FAILED)
+        self.assertEqual(list((self.home / "chat" / "inbound").iterdir()), [])
+        self.assertEqual(chat_api.history(self.home, {"user": "Priya"})["messages"], [])
+
+    def test_a_pending_row_is_redelivered_with_every_file_in_order(self):
+        # the process died after the files were saved, before the put
+        def crash(**k):
+            raise SystemExit("killed")
+        with mock.patch.object(chat_api.speech, "transcribe",
+                               lambda data, name, slug=None: "hello"):
+            with self.assertRaises(SystemExit):
+                chat_api.send(self.config, {"user": "Priya", "message": "three",
+                                            "images": [_gif(i) for i in range(1, 11)],
+                                            "audio": _AUDIO}, deliver=crash)
+        [stored] = chat_api.history(self.home, {"user": "Priya"})["messages"]
+        mid = stored["id"]
+        self.assertEqual(chat_api.redeliver_pending(self.config, older_than_s=0), [mid])
+        [row] = Inbox(self.home).open_rows("chat")
+        self.assertEqual(row["body"], "three\n[voice message] hello")
+        self.assertEqual(row["attachments"],
+                         [self._inbound("%d.gif" % mid)]
+                         + [self._inbound("%d.%d.gif" % (mid, n)) for n in range(2, 11)]
+                         + [self._inbound("%d.voice.webm" % mid)])
+
+
+class _FakeSpeech(http.server.BaseHTTPRequestHandler):
+    """A [transcribe] provider on loopback: answers {"text"} and keeps
+    what it was sent."""
+    answer = (200, b'{"text": " turn the heating down "}')
+    last = None
+
+    def do_POST(self):
+        raw = self.rfile.read(int(self.headers.get("Content-Length") or 0))
+        type(self).last = {"body": raw, "auth": self.headers.get("Authorization")}
+        status, body = type(self).answer
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class TestVoiceMessage(ApiCase):
+    """`audio`: a recorded voice message, saved as <id>.voice.<ext>,
+    transcribed before it is stored, and delivered with its file whether
+    or not there is a transcript."""
+    runner = "fake"
+
+    def setUp(self):
+        super().setUp()
+        env = mock.patch.dict(os.environ, {"FRAMEWORK_ROOT": str(self.root)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def _provider(self, extra=""):
+        _FakeSpeech.answer = (200, b'{"text": " turn the heating down "}')
+        _FakeSpeech.last = None
+        server = http.server.HTTPServer(("127.0.0.1", 0), _FakeSpeech)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        (self.root / "config" / "media.toml").write_text(
+            '[transcribe]\nurl = "http://127.0.0.1:%d/inference"\n%s'
+            % (server.server_port, extra))
+
+    def _send(self, body):
+        out = chat_api.send(self.config, dict({"user": "Priya"}, **body),
+                            deliver=chat_api.make_deliver(self.config))
+        [row] = Inbox(self.home).open_rows("chat")
+        [stored] = chat_api.history(self.home, {"user": "Priya"})["messages"]
+        return out["id"], row, stored
+
+    def test_the_transcript_is_the_message_and_the_audio_its_file(self):
+        self._provider('key_file = "config/keys/{cousin}.key"\n')
+        (self.root / "config" / "keys").mkdir()
+        (self.root / "config" / "keys" / "wren.key").write_text("k-wren\n")
+        mid, row, stored = self._send({"audio": _AUDIO})
+        voice = self.home / "chat" / "inbound" / ("%d.voice.webm" % mid)
+        self.assertEqual(voice.read_bytes(), _VOICE)
+        self.assertEqual((row["body"], row["attachments"]),
+                         ("[voice message] turn the heating down", [str(voice)]))
+        # the operator reads the same text under the player
+        self.assertEqual(stored["message"], "[voice message] turn the heating down")
+        self.assertIn(_VOICE, _FakeSpeech.last["body"])
+        self.assertIn(b'filename="voice.webm"', _FakeSpeech.last["body"])
+        # the key named for this cousin, though the caller is not it
+        self.assertEqual(_FakeSpeech.last["auth"], "Bearer k-wren")
+
+    def test_typed_text_and_pictures_ride_with_the_voice(self):
+        with mock.patch.object(chat_api.speech, "transcribe",
+                               lambda data, name, slug=None: "and this one"):
+            mid, row, stored = self._send({"message": "see these", "audio": _AUDIO,
+                                           "images": [_gif(1), _gif(2)]})
+        inbound = self.home / "chat" / "inbound"
+        self.assertEqual(row["body"], "see these\n[voice message] and this one")
+        self.assertEqual(stored["message"], row["body"])
+        self.assertEqual(row["attachments"], [str(inbound / ("%d.gif" % mid)),
+                                              str(inbound / ("%d.2.gif" % mid)),
+                                              str(inbound / ("%d.voice.webm" % mid))])
+
+    def test_no_provider_still_delivers_with_a_note(self):
+        mid, row, stored = self._send({"message": "for later", "audio": _AUDIO})
+        self.assertEqual(row["body"], "for later\n[voice message, not transcribed:"
+                                      " no transcribe provider configured]")
+        self.assertEqual(stored["message"], row["body"])
+        self.assertEqual(row["attachments"],
+                         [str(self.home / "chat" / "inbound" / ("%d.voice.webm" % mid))])
+
+    def test_a_failing_provider_still_delivers_with_its_reason(self):
+        self._provider()
+        _FakeSpeech.answer = (500, b"model not loaded")
+        mid, row, _ = self._send({"audio": _AUDIO})
+        self.assertRegex(row["body"], r"^\[voice message, not transcribed: transcribe provider"
+                                      r" http://127\.0\.0\.1:\d+/inference failed: HTTP 500"
+                                      r" model not loaded\]$")
+        self.assertEqual(len(row["attachments"]), 1)
+
+    def test_silence_is_said_so(self):
+        with mock.patch.object(chat_api.speech, "transcribe",
+                               lambda data, name, slug=None: "  "):
+            _, row, _ = self._send({"audio": _AUDIO})
+        self.assertEqual(row["body"], "[voice message, not transcribed: nothing was heard]")
+
+    def test_each_recorder_type_keeps_its_extension(self):
+        with mock.patch.object(chat_api.speech, "transcribe",
+                               mock.Mock(side_effect=MediaError("down"))):
+            for mime, ext in (("audio/ogg;codecs=opus", "ogg"), ("audio/mp4", "m4a"),
+                              ("audio/mpeg", "mp3"), ("audio/wav", "wav")):
+                out = chat_api.send(self.config, {"user": "Priya", "audio": "data:%s;base64,%s"
+                                                  % (mime, base64.b64encode(_VOICE).decode())},
+                                    deliver=lambda **k: None)
+                self.assertTrue((self.home / "chat" / "inbound"
+                                 / ("%d.voice.%s" % (out["id"], ext))).is_file(), mime)
+
+    def test_what_is_not_a_voice_message_is_refused_before_anything_is_stored(self):
+        cases = (("data:image/png;base64," + _PNG, "^audio must be a data:audio/"),
+                 ("data:audio/flac;base64,AAAA", "^audio must be a data:audio/"),
+                 (True, "^audio must be a data:audio/"),
+                 ("data:audio/webm;base64,***", "^audio is not a decodable"),
+                 ("data:audio/webm;base64,", "^audio is not a decodable"))
+        for audio, error in cases:
+            with self.assertRaisesRegex(chat_api.BadRequest, error):
+                chat_api.send(self.config, {"user": "Priya", "message": "x", "audio": audio},
+                              deliver=lambda **k: self.fail("delivered"))
+        self.assertEqual(chat_api.history(self.home, {"user": "Priya"})["messages"], [])
+
+    def test_a_voice_message_over_the_cap_is_too_large(self):
+        with mock.patch.object(chat_api, "MAX_AUDIO_BYTES", 8):
+            with self.assertRaisesRegex(chat_api.TooLarge, "^audio is over"):
+                chat_api.send(self.config, {"user": "Priya", "audio": _AUDIO},
+                              deliver=lambda **k: self.fail("delivered"))
+        self.assertTrue(issubclass(chat_api.TooLarge, chat_api.BadRequest))
+        self.assertEqual(chat_api.history(self.home, {"user": "Priya"})["messages"], [])
+
+    def test_a_voice_message_is_never_taken_for_a_login_code(self):
+        with mock.patch.object(chat_api, "divert_login_code",
+                               lambda *a: self.fail("checked as a login code")):
+            _, row, _ = self._send({"message": "123456", "audio": _AUDIO})
+        self.assertTrue(row["body"].startswith("123456\n[voice message"))
 
 
 class TestAttachment(ApiCase):

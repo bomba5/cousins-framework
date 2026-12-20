@@ -56,7 +56,9 @@ What a cousin keeps, all under its home:
   per person, keyed by the name lowercased with spaces turned into
   underscores, so "Ana" and "ana" are the same thread.
 - `chat/inbound/<message id>.<ext>`: images people sent from the console
-  (and, before 0.11, images the cousin attached with `cousin-reply --image`).
+  (and, before 0.11, images the cousin attached with `cousin-reply --image`);
+  a message's later pictures as `<message id>.<n>.<ext>` (from 2), and its
+  voice message as `<message id>.voice.<ext>`.
 - `chat/images/`, `chat/audio/`, `chat/video/`: generated media
   ([media](media.md)), files the cousin attached to a reply with
   `cousin-reply --image` or `--video`, and photos relayed from Telegram.
@@ -103,7 +105,16 @@ Extras that can ride on the item:
   is saved as `chat/inbound/<id>.<ext>` and handed to the runner as that
   file's path; the runner shows it to the model. If it can't be decoded,
   the message still goes through, with `[image attached, decode failed]`
-  in place of the path.
+  in place of the path. Up to 10 go as `"images": [...]`, saved as
+  `<id>.<ext>`, `<id>.2.<ext>` and so on, and handed on in that order.
+- A voice message (`"audio": "data:audio/webm;base64,..."`, up to 15 MB)
+  is transcribed through the `[transcribe]` provider
+  ([media](media.md#transcription)) before the message is stored: the
+  cousin gets, and the history keeps, `[voice message] <what was said>`
+  after any typed text. Without a provider, or when it fails, the line is
+  `[voice message, not transcribed: <why>]` and the message goes through
+  anyway. The audio is saved as `chat/inbound/<id>.voice.<ext>` and handed
+  on as a file either way.
 - For a chat message, the runner's prompt hook may add an `[fw-recall]`
   line naming memory files that look relevant
   ([memory](memory.md#proactive-recall-in-chat)), and on the `sdk` kind an
@@ -322,8 +333,17 @@ it forwards to the node's own chat endpoint ([console](console.md)).
   A fenced code block tagged `mermaid` is drawn as a diagram. Both
   libraries (marked and mermaid) load from cdn.jsdelivr.net, so a browser
   with no internet gets plain text.
-- Paste an image into the composer, or drop one on it, to send it with
-  the message.
+- Paste images into the composer, drop them on it, or pick them with the
+  **+** button, to send them with the message: up to 10, shown as a strip
+  of thumbnails above the box, each with an x to take it out. Pictures
+  alone, with no text, are a message too. One message shows all its
+  pictures side by side.
+- The microphone button records a voice message: click to start, click
+  again to stop (it stops by itself at 5 minutes). It waits above the box
+  as a player with its length and an x to discard it, and goes with the
+  next send, with any text and pictures. The history shows the player and,
+  under it, the transcript (or why there is none). The browser asks for the
+  microphone once, and allows it only on https or on localhost.
 - Images and generated media show inline. Click one to open the viewer:
   full size, left and right arrows walk through every image and video in
   the thread, Escape closes it.

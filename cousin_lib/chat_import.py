@@ -9,7 +9,8 @@ lock).
 - Every old row keeps its id, so reply quotes between old messages still
   point at the right one.
 - Rows the new store already holds move to ids after the highest old id;
-  their reply quotes, reactions and inbound pictures move with them.
+  their reply quotes, reactions and inbound pictures and voice messages
+  move with them.
 - An old picture (a `/api/chat/<dir>/<name>` link into the old home, a
   `data:` image, or an absolute path) is copied to
   <home>/chat/inbound/<id>.<ext>, the name the console shows a message's
@@ -35,7 +36,9 @@ IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp")
 MARKER = ".chat-imported.json"
 _DATA_URI = re.compile(r"^data:image/([a-zA-Z0-9.+-]+);base64,(.*)$", re.S)
 _API_LINK = re.compile(r"^/api/chat/([A-Za-z0-9_-]+)/([^/]+)$")
-_INBOUND_NAME = re.compile(r"^(\d+)(\.[A-Za-z0-9]+)$")
+# <id>.<ext>, and a message's later pictures and voice file, <id>.<n>.<ext>
+# and <id>.voice.<ext>: all move with the id
+_INBOUND_NAME = re.compile(r"^(\d+)((?:\.[A-Za-z0-9]+)+)$")
 
 
 class ImportRefused(Exception):

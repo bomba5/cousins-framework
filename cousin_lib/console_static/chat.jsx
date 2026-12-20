@@ -43,6 +43,37 @@ async function postChatMessage(body) {
   return { ok: true, data: d };
 }
 
+// The composer's limits: pictures in one message (the server takes
+// 1 to 10) and the length of a voice message, which stops by itself.
+const MAX_CHAT_IMAGES = 10;
+const MAX_VOICE_SECONDS = 5 * 60;
+
+// The recording format: Opus in WebM where the browser has it, else the
+// first one it can record, else its own default (null).
+function voiceMimeType(Recorder) {
+  const can = Recorder && typeof Recorder.isTypeSupported === "function"
+    ? (t) => Recorder.isTypeSupported(t) : () => false;
+  const wanted = ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus",
+                  "audio/mp4", "audio/mpeg"];
+  return wanted.find(can) || null;
+}
+
+function fmtVoiceSeconds(s) {
+  const n = Math.max(0, Math.round(s || 0));
+  return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}`;
+}
+
+function MicIcon() {
+  return (
+    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor"
+         strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="9" y="2" width="6" height="12" rx="3" />
+      <path d="M5 11a7 7 0 0 0 14 0" />
+      <path d="M12 18v4" />
+    </svg>
+  );
+}
+
 function ChatView({ activeCousin, cousins, embedUser, embed, sessionUser }) {
   const c = (cousins || []).find(x => x.slug === activeCousin);
   // The session user is a prop when the shell knows it; otherwise ask once.
@@ -802,16 +833,16 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
   // The media viewer: a snapshot of the thread's images and videos taken
   // at the click, so a poll landing while it is open does not move it.
   const [viewer, setViewer] = React.useState(null);  // {items, start}
-  const openMedia = React.useCallback((msg) => {
+  const openMedia = React.useCallback((msg, place) => {
     const items = threadMedia(messages);
-    const at = items.findIndex(x => x.id === msg.id);
+    const at = items.findIndex(x => x.id === msg.id && x.at === (place || 0));
     if (at < 0) return;
     setViewer({ items, start: at });
   }, [messages]);
   const closeViewer = React.useCallback(() => setViewer(null), []);
   React.useEffect(() => { if (!mediaShown) setViewer(null); }, [mediaShown]);
 
-  const [attachment, setAttachment] = React.useState(null); // {dataUrl, name}
+  const [attachments, setAttachments] = React.useState([]); // [{dataUrl, name}], in send order
   const [replyingTo, setReplyingTo] = React.useState(null);  // {id, user, snippet}
   const fileInputRef = React.useRef(null);
 
@@ -825,30 +856,40 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
       setError("image too large (>8 MB)"); return;
     }
     const reader = new FileReader();
-    reader.onload = () => setAttachment({ dataUrl: reader.result, name: f.name || label || "image" });
+    reader.onload = () => setAttachments(list => list.length >= MAX_CHAT_IMAGES ? list
+      : [...list, { dataUrl: reader.result, name: f.name || label || "image" }]);
     reader.readAsDataURL(f);
   };
+  // Several at once (a pick, a paste, a drop): as many as still fit.
+  const acceptImageFiles = (files, label) => {
+    const list = Array.from(files || []);
+    const room = MAX_CHAT_IMAGES - attachments.length;
+    if (list.length > room) setError(`at most ${MAX_CHAT_IMAGES} pictures in one message`);
+    list.slice(0, Math.max(0, room)).forEach(f => acceptImageFile(f, label));
+  };
+  const removeAttachment = (at) => setAttachments(list => list.filter((_, i) => i !== at));
   const onFile = (e) => {
-    acceptImageFile(e.target.files && e.target.files[0]);
+    acceptImageFiles(e.target.files);
     e.target.value = "";
   };
   // paste-from-clipboard: when the user pastes inside the composer, walk
-  // clipboardData.items for the first image/* and capture it.
+  // clipboardData.items for every image/* and capture them all.
   const onPaste = (e) => {
     const items = (e.clipboardData && e.clipboardData.items) || [];
+    const files = [];
     for (const item of items) {
       if (item && item.type && item.type.startsWith("image/")) {
         const f = item.getAsFile();
-        if (f) {
-          e.preventDefault();
-          acceptImageFile(f, "pasted-image");
-          return;
-        }
+        if (f) files.push(f);
       }
     }
+    if (files.length) {
+      e.preventDefault();
+      acceptImageFiles(files, "pasted-image");
+    }
   };
-  // drag-drop: drop an image anywhere on the composer and it lands in
-  // the attachment slot.
+  // drag-drop: drop images anywhere on the composer and they land in
+  // the attachment strip.
   const [dragOver, setDragOver] = React.useState(false);
   const onDragOver = (e) => {
     if (e.dataTransfer && Array.from(e.dataTransfer.items || []).some(i => (i.type || "").startsWith("image/"))) {
@@ -859,9 +900,88 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
   const onDrop = (e) => {
     e.preventDefault();
     setDragOver(false);
-    const f = e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files[0];
-    acceptImageFile(f, "dropped-image");
+    acceptImageFiles(e.dataTransfer && e.dataTransfer.files, "dropped-image");
   };
+
+  // A voice message: the browser's MediaRecorder, started and stopped by
+  // the mic button, stopped by itself at MAX_VOICE_SECONDS. Once stopped
+  // it waits in the composer as a player with its length, to be sent or
+  // discarded; the server transcribes it.
+  const [recording, setRecording] = React.useState(null);  // {seconds} while the mic is open
+  const [voice, setVoice] = React.useState(null);          // {dataUrl, url, seconds}
+  const recorderRef = React.useRef(null);                  // {recorder, stream, chunks, started, timers}
+  const startingRef = React.useRef(false);                 // the browser is asking for the microphone
+  const mountedRef = React.useRef(true);
+  const voiceSupported = typeof window.MediaRecorder !== "undefined"
+    && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
+  const stopRecording = () => {
+    const rec = recorderRef.current;
+    if (rec && rec.recorder.state !== "inactive") rec.recorder.stop();
+  };
+  const releaseRecorder = (rec) => {
+    if (!rec) return;
+    rec.timers.forEach(t => clearTimeout(t));
+    clearInterval(rec.tick);
+    rec.stream.getTracks().forEach(t => t.stop());
+  };
+  const discardVoice = () => setVoice(v => {
+    if (v && v.url) URL.revokeObjectURL(v.url);
+    return null;
+  });
+  const startRecording = async () => {
+    if (!voiceSupported) {
+      setError("voice recording needs a browser with MediaRecorder, on https or localhost");
+      return;
+    }
+    if (recorderRef.current || startingRef.current) return;   // a second click while asking
+    startingRef.current = true;
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    } catch (e) {
+      setError("no microphone: " + String(e.message || e));
+      return;
+    } finally {
+      startingRef.current = false;
+    }
+    if (!mountedRef.current) { stream.getTracks().forEach(t => t.stop()); return; }
+    const mime = voiceMimeType(window.MediaRecorder);
+    const recorder = new window.MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    const rec = { recorder, stream, chunks: [], started: Date.now(), timers: [], tick: null };
+    recorderRef.current = rec;
+    recorder.ondataavailable = (e) => { if (e.data && e.data.size) rec.chunks.push(e.data); };
+    recorder.onstop = () => {
+      releaseRecorder(rec);
+      if (recorderRef.current === rec) recorderRef.current = null;
+      setRecording(null);
+      const seconds = Math.min(MAX_VOICE_SECONDS, Math.round((Date.now() - rec.started) / 1000));
+      const blob = new Blob(rec.chunks, { type: recorder.mimeType || mime || "audio/webm" });
+      if (!blob.size) { setError("nothing was recorded"); return; }
+      const reader = new FileReader();
+      reader.onload = () => {
+        discardVoice();
+        setVoice({ dataUrl: reader.result, url: URL.createObjectURL(blob), seconds });
+      };
+      reader.readAsDataURL(blob);
+    };
+    recorder.start();
+    setError(null);
+    setRecording({ seconds: 0 });
+    rec.tick = setInterval(() => setRecording({ seconds: Math.round((Date.now() - rec.started) / 1000) }), 500);
+    rec.timers.push(setTimeout(stopRecording, MAX_VOICE_SECONDS * 1000));
+  };
+  const toggleRecording = () => (recording ? stopRecording() : startRecording());
+  // Leaving the chat closes the microphone; a recording in progress is dropped.
+  React.useEffect(() => () => {
+    mountedRef.current = false;
+    const rec = recorderRef.current;
+    recorderRef.current = null;
+    if (rec) {
+      rec.recorder.onstop = null;
+      if (rec.recorder.state !== "inactive") rec.recorder.stop();
+      releaseRecorder(rec);
+    }
+  }, []);
 
   const textareaRef = React.useRef(null);
 
@@ -869,11 +989,14 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
   // send key can arrive before its last word reaches the draft state)
   const send = async (typed) => {
     const text = (typeof typed === "string" ? typed : draft).trim();
-    if ((!text && !attachment) || sending || !c || !chatUser) return;
+    if ((!text && !attachments.length && !voice) || recording || sending || !c || !chatUser) return;
     setSending(true);
     try {
       const body = { cousin: c.slug, user: chatUser, message: text };
-      if (attachment) body.image = attachment.dataUrl;
+      // one picture goes as `image`, as it always has; several as `images`
+      if (attachments.length === 1) body.image = attachments[0].dataUrl;
+      else if (attachments.length > 1) body.images = attachments.map(a => a.dataUrl);
+      if (voice) body.audio = voice.dataUrl;
       if (replyingTo) body.reply_to = replyingTo;
       const res = await postChatMessage(body);
       if (!res.ok) {
@@ -882,7 +1005,8 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
       }
       setError(null);
       setDraft("");
-      setAttachment(null);
+      setAttachments([]);
+      discardVoice();
       setReplyingTo(null);
       atBottomRef.current = true;
       // Collapse the textarea back to single-line height after send.
@@ -1035,25 +1159,55 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
                     onClick={() => setReplyingTo(null)}>x</button>
           </div>
         )}
-        {attachment && (
-          <div style={{ display: "flex", alignItems: "center", gap: 8, padding: 6,
-                        background: "var(--bg-1)", border: "1px solid var(--hair)", borderRadius: 8 }}>
-            <img src={attachment.dataUrl} alt="" style={{ height: 40, borderRadius: 2 }} />
-            <span style={{ fontSize: 11, fontFamily: "var(--mono)", color: "var(--fg-2)", flex: 1 }}>
-              {attachment.name || "image"}
-            </span>
-            <button className="btn danger" style={{ fontSize: 10, padding: "2px 6px" }}
-                    onClick={() => setAttachment(null)}>x</button>
+        {attachments.length > 0 && (
+          <div className="chat-attach-strip">
+            {attachments.map((a, i) => (
+              <div key={i} className="chat-attach-thumb" title={a.name || "image"}>
+                <img src={a.dataUrl} alt="" />
+                <button className="btn danger" title="remove this picture"
+                        onClick={() => removeAttachment(i)}>x</button>
+              </div>
+            ))}
+            {attachments.length > 1 && (
+              <span className="chat-attach-count">{attachments.length} pictures</span>
+            )}
+          </div>
+        )}
+        {(recording || voice) && (
+          <div className="chat-voice-preview">
+            {recording ? (
+              <span className="chat-voice-live">
+                recording {fmtVoiceSeconds(recording.seconds)} / {fmtVoiceSeconds(MAX_VOICE_SECONDS)}
+              </span>
+            ) : (
+              <React.Fragment>
+                <audio src={voice.url} controls preload="metadata" className="chat-media-audio" />
+                <span className="chat-voice-length">{fmtVoiceSeconds(voice.seconds)}</span>
+                <button className="btn danger" style={{ fontSize: 10, padding: "2px 6px" }}
+                        title="discard the voice message" onClick={discardVoice}>x</button>
+              </React.Fragment>
+            )}
           </div>
         )}
         <div style={{ display: "flex", gap: 10, alignItems: "flex-end" }}>
-        <input ref={fileInputRef} type="file" accept="image/*" onChange={onFile} style={{ display: "none" }} />
-        <button className="btn ghost" title="attach image" onClick={pickImage}
+        <input ref={fileInputRef} type="file" accept="image/*" multiple onChange={onFile} style={{ display: "none" }} />
+        <button className="btn ghost" title="attach images" onClick={pickImage}
                 disabled={sending || noUser}
                 style={{ height: 36, width: 36, padding: 0, boxSizing: "border-box", flexShrink: 0,
                          display: "inline-flex", alignItems: "center", justifyContent: "center",
                          lineHeight: 1, fontSize: 16 }}>
           +
+        </button>
+        <button className={`btn ghost chat-mic${recording ? " chat-mic-on" : ""}`}
+                title={!voiceSupported ? "voice recording needs MediaRecorder, on https or localhost"
+                       : recording ? "stop recording" : "record a voice message"}
+                aria-pressed={!!recording}
+                onClick={toggleRecording}
+                disabled={sending || noUser || (!!voice && !recording)}
+                style={{ height: 36, width: 36, padding: 0, boxSizing: "border-box", flexShrink: 0,
+                         display: "inline-flex", alignItems: "center", justifyContent: "center",
+                         lineHeight: 1, fontSize: 14 }}>
+          {recording ? <span aria-hidden="true">&#9632;</span> : <MicIcon />}
         </button>
         <textarea
           ref={textareaRef}
@@ -1098,7 +1252,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
         <button
           className="btn primary"
           onClick={send}
-          disabled={sending || noUser || (!draft.trim() && !attachment)}
+          disabled={sending || noUser || !!recording || (!draft.trim() && !attachments.length && !voice)}
           style={{ height: 36, padding: "0 14px", boxSizing: "border-box", flexShrink: 0 }}
         >{sending ? "sending" : "send"}</button>
         </div>
@@ -2882,8 +3036,10 @@ function placeTouchMenu(anchor, h, viewH, touchY) {
 
 // An attachment is a file the cousin's chat server wrote (the inbox) or a
 // generated asset; the console projects it as `attachment: {url, kind}`
-// on the message. attachmentMedia (media.jsx) resolves it, a `data:`
-// image echo included, and InlineMedia renders it by kind.
+// on the message, and a message with several files (pictures, a voice
+// message) as `attachments` too. attachmentsMedia (media.jsx) resolves
+// them, a `data:` image echo included, and InlineMedia renders each by
+// kind: several pictures sit in a row that wraps.
 function ChatBubble({ msg, cousin, search, isLast, onReply, chatUser, mediaShown, onOpenMedia }) {
   const isUser = msg.type === "user";
   // Parse incoming reply_to. The server stores it as a JSON string when the
@@ -3136,7 +3292,7 @@ function ChatBubble({ msg, cousin, search, isLast, onReply, chatUser, mediaShown
     });
   }, [rendered, streaming]);
 
-  const media = attachmentMedia(msg);
+  const media = attachmentsMedia(msg);
   const chips = groupReactions(reactions);
 
   return (
@@ -3179,10 +3335,13 @@ function ChatBubble({ msg, cousin, search, isLast, onReply, chatUser, mediaShown
             </div>
           </div>
         )}
-        {media && (
-          <div className="chat-media-slot" style={{ marginBottom: visible ? 6 : 0 }}>
-            <InlineMedia media={media} shown={mediaShown !== false}
-                         onOpen={onOpenMedia ? () => onOpenMedia(msg) : null} />
+        {media.length > 0 && (
+          <div className={`chat-media-slot${media.length > 1 ? " chat-media-many" : ""}`}
+               style={{ marginBottom: visible ? 6 : 0 }}>
+            {media.map((one, at) => (
+              <InlineMedia key={one.src} media={one} shown={mediaShown !== false}
+                           onOpen={onOpenMedia ? () => onOpenMedia(msg, at) : null} />
+            ))}
           </div>
         )}
         <div ref={divRef} className="chat-md" dangerouslySetInnerHTML={{ __html: rendered }} />

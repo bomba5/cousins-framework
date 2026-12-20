@@ -13,15 +13,20 @@ console proxies to.
 Each call takes the request's parameters as a plain mapping (query
 parameters: the first value of each, as strings) and returns the JSON
 body of a 200, or raises BadRequest, whose message is the 400 body's
-`error` (and a send whose delivery failed raises NotDelivered, a 503). The seams a send and a reaction need (delivery, the reaction
+`error` (TooLarge, a BadRequest, is a 413; a send whose delivery failed
+raises NotDelivered, a 503). The seams a send and a reaction need (delivery, the reaction
 notice) are passed in: `make_deliver` and `make_notify` build them.
 """
+import base64
+import binascii
 import json
+import re
 import sqlite3
 import uuid
 from pathlib import Path
 
 from cousin_lib import chat_hooks, delivery
+from cousin_lib import transcribe as speech
 from cousin_lib.crashpoint import crashpoint
 from cousin_lib.server.inbound import divert_login_code
 from cousin_lib.server.storage import ChatStore, decode_data_uri, normalize_chat_user, save_data_uri
@@ -29,6 +34,10 @@ from cousin_lib.server.storage import ChatStore, decode_data_uri, normalize_chat
 
 class BadRequest(ValueError):
     """A client error: its message is the 400 body's `error`."""
+
+
+class TooLarge(BadRequest):
+    """A client error of size: its message is the 413 body's `error`."""
 
 
 class NotDelivered(Exception):
@@ -139,12 +148,120 @@ def react(home, body, *, notify=None):
     return out
 
 
-def _attachment(home, message_id, image):
+# One message carries at most this many pictures, and one voice message
+# of at most this many bytes (decoded).
+MAX_IMAGES = 10
+MAX_AUDIO_BYTES = 15 * 1024 * 1024
+
+# What a message saved under <home>/chat/inbound/ is named: <id>.<ext>
+# for its first picture, <id>.<n>.<ext> for picture n (from 2), and
+# <id>.voice.<ext> for its voice message. Every one matches the glob
+# "<id>.*", and inbound_files() lists them in that order.
+INBOUND_NAME = re.compile(r"^(\d+)(?:\.([2-9]|[1-9]\d+)|\.(voice))?\.([A-Za-z0-9]+)$")
+
+
+def inbound_order(name):
+    """(message id, place) for a file name in chat/inbound/, else None:
+    the first picture is place 1, picture n is n, the voice file last."""
+    m = INBOUND_NAME.match(name)
+    if not m:
+        return None
+    return int(m.group(1)), (MAX_IMAGES + 1 if m.group(3) else int(m.group(2) or 1))
+
+
+def inbound_files(home, message_id):
+    """The paths saved for one inbound message, pictures in their order
+    and then the voice file."""
+    found = []
+    for path in (Path(home) / "chat" / "inbound").glob("%d.*" % message_id):
+        order = inbound_order(path.name)
+        if order and order[0] == message_id and path.is_file():
+            found.append((order[1], str(path)))
+    return [path for _, path in sorted(found)]
+
+
+def _attachment(home, message_id, image, place=1):
     """The delivered attachment for an inbound data: image, saved as
-    <home>/chat/inbound/<id>.<ext>: the file's path (the runner's envelope
-    reads it as an image block)."""
-    path = save_data_uri(home, image, folder="inbound", name=str(message_id))
+    <home>/chat/inbound/<id>.<ext> (the first picture) or <id>.<n>.<ext>
+    (picture n): the file's path (the runner's envelope reads it as an
+    image block)."""
+    name = str(message_id) if place == 1 else "%d.%d" % (message_id, place)
+    path = save_data_uri(home, image, folder="inbound", name=name)
     return str(path) if path is not None else "[image attached, decode failed]"
+
+
+# A voice message: data:audio/<type>[;params];base64,<payload>, a type a
+# browser's recorder makes, saved under the extension it names.
+_AUDIO_URI = re.compile(r"data:audio/([A-Za-z0-9.+-]+)((?:;(?!base64,)[^;,]*)*);base64,(.*)$",
+                        re.S)
+_AUDIO_EXT = {"webm": "webm", "ogg": "ogg", "opus": "ogg", "mp4": "m4a", "m4a": "m4a",
+              "x-m4a": "m4a", "mpeg": "mp3", "mp3": "mp3", "wav": "wav", "x-wav": "wav",
+              "wave": "wav", "vnd.wave": "wav"}
+
+
+def decode_audio(audio):
+    """(bytes, ext) for a voice message's data:audio URI. A URI that does
+    not parse, names another type or does not decode is BadRequest; one
+    over MAX_AUDIO_BYTES is TooLarge, checked before it is decoded."""
+    m = _AUDIO_URI.match(audio) if isinstance(audio, str) else None
+    ext = m and _AUDIO_EXT.get(m.group(1).lower())
+    if not ext:
+        raise BadRequest("audio must be a data:audio/<webm|ogg|mp4|mpeg|wav>;base64 URI")
+    payload = m.group(3)
+    if len(payload) // 4 * 3 > MAX_AUDIO_BYTES + 3:
+        raise TooLarge("audio is over %d MB" % (MAX_AUDIO_BYTES // (1024 * 1024)))
+    try:
+        data = base64.b64decode(payload, validate=True)
+    except (ValueError, binascii.Error):
+        data = b""
+    if not data:
+        raise BadRequest("audio is not a decodable data:audio/...;base64 URI")
+    if len(data) > MAX_AUDIO_BYTES:
+        raise TooLarge("audio is over %d MB" % (MAX_AUDIO_BYTES // (1024 * 1024)))
+    return data, ext
+
+
+def _voice_line(config, data, ext):
+    """The line a voice message is delivered and stored as: its
+    transcript, or why there is none. Never nothing: the message goes
+    through either way, its audio file attached."""
+    try:
+        text = speech.transcribe(data, "voice.%s" % ext, slug=config.slug).strip()
+        if not text:
+            raise speech.MediaError("nothing was heard")
+    except speech.NoProviderConfigured:
+        reason = "no transcribe provider configured"
+    except Exception as err:  # noqa: BLE001 - told in the message, never fatal
+        reason = (str(err).strip().splitlines() or [type(err).__name__])[0][:200]
+    else:
+        return "[voice message] %s" % text
+    return "[voice message, not transcribed: %s]" % reason
+
+
+def _voice_file(home, message_id, data, ext):
+    """Save a voice message as <home>/chat/inbound/<id>.voice.<ext>."""
+    folder = Path(home) / "chat" / "inbound"
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / ("%d.voice.%s" % (message_id, ext))
+    path.write_bytes(data)
+    return str(path)
+
+
+def _pictures(body):
+    """The message's pictures: `images` (a list of 1 to MAX_IMAGES), or
+    the one `image`, or none. Both at once is refused."""
+    image, images = body.get("image"), body.get("images")
+    if image is not None and images is not None:
+        raise BadRequest("send image or images, not both")
+    if images is None:
+        if image is not None and not isinstance(image, str):
+            raise BadRequest("image must be a data:image/...;base64 URI")
+        return [image] if image else []
+    if (not isinstance(images, list) or not 1 <= len(images) <= MAX_IMAGES
+            or not all(isinstance(i, str) for i in images)):
+        raise BadRequest("images must be a list of 1 to %d data:image/...;base64 URIs"
+                         % MAX_IMAGES)
+    return images
 
 
 def deliver_stored(config, row_id, deliver, *, user, message, key, attachments=()):
@@ -199,8 +316,7 @@ def redeliver_pending(config, *, older_than_s=REDELIVER_AFTER_S, now=None, faile
     done = []
     for row in rows:
         attachments = ([row["attachment_path"]] if row.get("attachment_path") else
-                       [str(p) for p in sorted((Path(config.home) / "chat" / "inbound")
-                                               .glob("%d.*" % row["id"]))])
+                       inbound_files(config.home, row["id"]))
         outcome = deliver_stored(config, row["id"], deliver, user=row["user"],
                                  message=row["message"], attachments=attachments,
                                  key=row.get("delivery_key") or "chat:%d" % row["id"])
@@ -221,22 +337,27 @@ def send(config, body, *, deliver=None, key=None):
     item carries no recall line. The row is stored `pending` and the put
     runs under `key` (else new_key()): deliver_stored. A `key` a stored
     row already carries (a peer's retry after a crash) delivers that row,
-    never a second one."""
+    never a second one.
+
+    Pictures come as `image` (one) or `images` (a list), a voice message
+    as `audio`. The voice is transcribed before the row is stored: the
+    row and the delivered message are the typed text, if any, then
+    `[voice message] <transcript>` (or why it was not transcribed)."""
     user = body.get("user")
     message = body.get("message") or ""
-    image = body.get("image")
-    # A picture with no caption is a message, as it is on reply.
-    if not user or not (message or image):
+    pictures = _pictures(body)
+    audio = body.get("audio")
+    # A picture or a voice message with no caption is a message, as it is on reply.
+    if not user or not (message or pictures or audio):
         raise BadRequest("user and a non-empty message or an image are required")
-    if image is not None and not isinstance(image, str):
-        raise BadRequest("image must be a data:image/...;base64 URI")
-    # without a caption the picture is the whole message: one that does
+    voice = decode_audio(audio) if audio is not None else None
+    # without a caption the pictures are the whole message: one that does
     # not decode would deliver nothing, so refuse it before storing
-    if not message and not decode_data_uri(image)[0]:
+    if not message and voice is None and not all(decode_data_uri(p)[0] for p in pictures):
         raise BadRequest("image is not a decodable data:image/...;base64 URI")
     home = config.home
-    # a login code is text: a caption-less picture is never one
-    diverted = divert_login_code(config, user, message) if message else None
+    # a login code is text: a caption-less picture or a voice message is never one
+    diverted = divert_login_code(config, user, message) if message and voice is None else None
     if diverted is not None:
         row = _with_store(home, lambda store: store.add_message(
             chat_user=normalize_chat_user(user), user=user, message=diverted,
@@ -245,14 +366,22 @@ def send(config, body, *, deliver=None, key=None):
     reply_to = body.get("reply_to")
     row = key and _with_store(home, lambda store: store.by_delivery_key(key))
     key = key or new_key()
+    if voice is not None:
+        # a retried key keeps the row's text: no second transcription
+        if row:
+            message = row["message"]
+        else:
+            line = _voice_line(config, *voice)
+            message = "%s\n%s" % (message, line) if message else line
     if not row:
         row = _with_store(home, lambda store: store.add_message(
             chat_user=normalize_chat_user(user), user=user, message=message, msg_type="user",
             reply_to=json.dumps(reply_to) if reply_to is not None else None,
             pending=deliver is not None, delivery_key=key))
-    attachments = []
-    if body.get("image"):
-        attachments.append(_attachment(home, row["id"], body["image"]))
+    attachments = [_attachment(home, row["id"], picture, place)
+                   for place, picture in enumerate(pictures, 1) if picture]
+    if voice is not None:
+        attachments.append(_voice_file(home, row["id"], *voice))
     if deliver is not None:
         outcome = deliver_stored(config, row["id"], deliver, user=user, message=message,
                                  attachments=attachments, key=key)

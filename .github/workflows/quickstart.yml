@@ -52,12 +52,12 @@ jobs:
       COMPOSE_ANSI: never
       BUILDKIT_PROGRESS: plain
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - name: Docker Hub pulls through a mirror (its anonymous limit, #303)
         run: |
           set -euo pipefail
           sh .github/scripts/docker-mirror.sh
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
       - name: Extract the README quick start

@@ -3,6 +3,26 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.21.0 - 2026-12-21
+
+### Added
+
+- **Claude Opus 5.6 and Sonnet 5.6.** `claude-opus-5-6` and
+  `claude-sonnet-5-6` join the model catalogue (`DEFAULT_MODELS` and the
+  harness lock's `[models] claude`), so the spawn dialog and the cousin
+  settings offer them. `claude-opus-5-6` is now the first entry, the
+  fallback default for a cousin whose `[agent]` names no model; a cousin
+  with a model set keeps it. Both ids answered a live turn on the new
+  bundled CLI.
+
+### Changed
+
+- **The Agent SDK moves to 0.2.201** (bundled Claude Code CLI 2.1.354,
+  from 0.2.180 and 2.1.321): `pyproject.toml`'s `sdk` extra,
+  `docker/requirements.txt` and `config/harness.lock.toml`. A runner
+  started on the old wheel reports the mismatch in its `harness` event
+  until the install is upgraded.
+
 ## 4.20.0 - 2026-12-20
 
 ### Added

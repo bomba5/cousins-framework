@@ -68,6 +68,17 @@ def echo(message):
 MARKERS = ("HANG", "WAIT_FOR_INTERRUPT", "END", "PAUSE")
 
 
+
+def _flag_value(argv, flag):
+    """An option's value on the CLI argv, in either form the Agent SDK has
+    used: "--flag value" (up to 0.2.180) or one "--flag=value" (0.2.201)."""
+    for i, element in enumerate(argv):
+        if element == flag:
+            return argv[i + 1]
+        if element.startswith(flag + "="):
+            return element[len(flag) + 1:]
+    raise AssertionError("%s not on the argv: %r" % (flag, argv))
+
 class _Marker:
     def __init__(self, kind, seconds=0.0):
         self.kind, self.seconds = kind, seconds
@@ -421,8 +432,8 @@ class TestSdkRunner(HermeticCase):
         transport = SubprocessCLITransport("hi", r.options())
         transport._cli_path = "/bin/true"
         argv = transport._build_command()
-        self.assertEqual(argv[argv.index("--thinking") + 1], "adaptive")
-        self.assertEqual(argv[argv.index("--thinking-display") + 1], "summarized")
+        self.assertEqual(_flag_value(argv, "--thinking"), "adaptive")
+        self.assertEqual(_flag_value(argv, "--thinking-display"), "summarized")
 
     # -- the system prompt never on the argv (#154) ----------------------------
     def test_the_real_argv_names_the_prompt_file_and_never_holds_its_text(self):

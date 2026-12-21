@@ -32,6 +32,7 @@ Then add these when you want what they do:
 |---|---|
 | `embedding.toml` | semantic memory search and proactive recall |
 | `net-allowlist.json` | console and chat access from outside the private ranges |
+| `console.toml` | the console's own https listener, with your certificate |
 | `external-peers.toml` | messaging cousins on another install |
 | `hive.toml` | the console as queen for cousins on other machines |
 | `media.toml` | image, voice and video generation, and speech to text for Telegram voice notes and chat voice messages |
@@ -498,6 +499,36 @@ file only adds to that list:
 ```
 
 Missing or unreadable: the defaults. A client outside the list gets 403.
+
+## console.toml
+
+The console's own https listener ([console](console.md#https)). Read by
+`cousin-console` when it starts. Missing, or no `[tls]` table: plain http
+only, as before. Present but wrong (a key it does not know, a path outside
+the root, a pair that does not load): the console does not start, and says
+why naming the file.
+
+```toml
+[tls]
+cert = ".secrets/console-tls/tls.crt"
+key  = ".secrets/console-tls/tls.key"
+port = 8443
+redirect_http = true
+```
+
+| key | default | meaning |
+|---|---|---|
+| `cert` | required | the PEM certificate chain (the certificate first, then its intermediates), a path relative to the root that stays under it. A symlink there is followed, as a renewal tool's are. |
+| `key` | required | its PEM private key, unencrypted, the same path rule. Keep it mode 600; `.secrets/` is git-ignored. |
+| `port` | 8443 | the https listener's port, on the same `--host` as http; never the http `--port` |
+| `redirect_http` | `false` | `true`: a plain http request from anything but loopback gets a `308` to the https URL. Loopback, `/hive/` and `/peer/` are always served plain. |
+
+`cousin-console --tls-cert`, `--tls-key` and `--tls-port` override these
+(the same path rule) and turn https on without the file. A change to the
+file applies on the console's restart; new cert and key files at the same
+paths are loaded within about 60 seconds (or at once on a `SIGHUP`)
+without one. A browser trusts only a certificate a public authority
+issued for the name it opens the console by.
 
 ## embedding.toml
 

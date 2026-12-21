@@ -310,7 +310,7 @@ def register():
         token = server.sessions.create(
             user, stamp=user_stamp(server.users, user))
         return 200, {"ok": True, "user": user}, {
-            "Set-Cookie": cookie_header(token, secure=server.secure_cookie)}
+            "Set-Cookie": cookie_header(token, secure=req.cookie_secure)}
 
 
     @router.route("POST", "/api/auth/logout")

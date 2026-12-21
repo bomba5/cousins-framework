@@ -25,6 +25,7 @@ cousin-console --host 0.0.0.0 --port 8600
 | `--port` | `8600` | |
 | `--tmux-bin`, `--tmux-socket` | `tmux`, default socket | how it reaches the cousins' tmux sessions |
 | `--secure-cookie` | off | mark the session cookie `Secure`; use it behind TLS |
+| `--tls-cert`, `--tls-key`, `--tls-port` | `config/console.toml` | the console's own https listener, over the file's `[tls]` (see [https](#https)) |
 
 For running it as a service, see [operations](operations.md) and
 `systemd/README.md`.
@@ -41,6 +42,79 @@ and Babel, from unpkg, only while the compiled copy is stale (a `.jsx`
 edited since the last build; see
 [the console build](development.md#the-console-build)). The backend
 itself talks to nothing outside the install.
+
+## https
+
+A browser lets a page record from the microphone (a voice message in the
+chat) only in a secure context: https, or the console opened on the same
+machine as `localhost`. On a phone or another computer that means https.
+The console can serve it itself, with a certificate you provide, in
+`config/console.toml` ([configuration](configuration.md#consoletoml)):
+
+```toml
+[tls]
+cert = ".secrets/console-tls/tls.crt"   # the PEM certificate chain
+key  = ".secrets/console-tls/tls.key"   # its PEM private key, unencrypted, mode 600
+port = 8443
+redirect_http = true
+```
+
+Both paths are relative to the framework root and stay under it. Without
+the file, or without a `[tls]` table, nothing changes: one plain http
+listener, as before. `--tls-cert`, `--tls-key` and `--tls-port` override
+the file's values (or stand in for it) on the command line.
+
+With `[tls]` the console runs two listeners on the same `--host`:
+
+- **http** on `--port`, as before. Local tools and checks call it on
+  loopback (`127.0.0.1`, `::1`), and loopback is always served plain.
+  With `redirect_http = true` any other client gets a `308` to
+  `https://<the host it asked for>:<port><the same path and query>`; with
+  `false` (the default) everyone is served plain, as before. The machine
+  doors are never redirected: `/hive/` (remote nodes) and `/peer/` (other
+  installs) answer on http as they always did. An address the network
+  guard refuses gets its `403`, not a redirect.
+- **https** on `port`: the same pages and routes, the page's live updates
+  included, over TLS 1.2 or 1.3 with the Python library's default
+  ciphers. Every answer carries `Strict-Transport-Security:
+  max-age=31536000`, so a browser that has been there once goes straight
+  to https for a year. The session cookie is `Secure` on this listener
+  without `--secure-cookie`.
+
+HSTS is kept per name, not per port: once a browser has opened
+`https://console.example.invalid:8443/`, it also rewrites
+`http://console.example.invalid:8600/` to https, which the http port
+does not speak. In a browser, use the https address. Tools on loopback are
+not affected, and a browser keeps no HSTS for an address opened by IP.
+
+The startup line names the address to open:
+
+```
+cousin-console: https on 0.0.0.0:8443, open https://console.example.invalid:8443/ (certificate for console.example.invalid, until Mar  1 12:00:00 2027 GMT)
+```
+
+**Renewal.** The console checks the two files' modification times about
+every 60 seconds, and at once on a `SIGHUP`. When they changed it loads
+the new pair; new connections get the new certificate, open ones keep the
+old. A new pair that does not load (a key that does not match, a file
+half written) is not used: the old certificate keeps serving, the error
+goes to the console's log and System shows it. Write the files and the
+next check picks them up; no restart.
+
+**Which certificate.** A browser trusts a certificate only when a
+publicly trusted authority issued it for the name in the address bar.
+Open the console by that name (`https://console.example.invalid:8443/`),
+not by its IP address, unless the certificate names the address too. A
+self-signed certificate is for testing only: each device warns until it
+is told to trust it.
+
+A pair that does not load at startup, or a `console.toml` that is wrong,
+stops the console with a message naming the file: https was asked for, so
+it never quietly serves http only. The file is read when the console
+starts, so a change to it applies on the console's restart (a renewed
+certificate at the same paths needs none). System's install config tab
+edits the file, offers that restart, and refuses a pair that does not
+load, so the restart does not fail on it.
 
 ## Logins and users
 
@@ -976,7 +1050,7 @@ phone the tabs wrap onto a second row. The routes are in [the API reference](ref
 - **users**: console users. Add one, reset another user's password (your own changes in the settings tab, with the current one), remove one by typing its name. The last user and the one you are logged in as cannot be removed. Passwords are never shown again.
 - **backup**: back up now. Pick an absolute destination (remembered in this browser) and the cousins; each one becomes a long operation and a job, and lands in `<dest>/<slug>/<date>/`. A destination inside the install, or one other users can write without the sticky bit, is refused, and the snapshot is owner-only (`0700` directories, `0600` files). A copy that lands anywhere but its own directory fails with the path it landed at, nothing is deleted, and the event is logged in `data/system/audit.jsonl`.
 - **agent defaults**: `config/harness.toml [agent]`: `default_model`, `default_effort`, `commit_attribution` and `thinking_display`, each shown with where its value comes from. A cousin reads them when it starts, so restart one from its inspector to apply.
-- **install config**: editors for `media.toml` (with each provider's key as a write-only field), `embedding.toml`, `hive.toml`, `external-peers.toml` (with each peer's outbound and inbound token as write-only fields, and below it the outbox: messages to external peers being sent again, delivered or given up), `outbound-filter.json`, `law.md` and `net-allowlist.json`. Each save is checked by the file's own loader first, a number that does not parse is refused, and an emptied field removes its key; the JSON and Markdown files are backed up to `data/config-backups/` and refused if they changed since you opened them. The allowlist refuses a list that would lock out the address you are on, and offers the console restart it needs. `worker-cmd` is shown read-only: edit it on the host. A leftover `agent-cmd` shows there too; no runner kind reads it.
+- **install config**: editors for `media.toml` (with each provider's key as a write-only field), `embedding.toml`, `hive.toml`, `console.toml` (the [https](#https) listener: its cert and key paths, port and redirect, and beside them what the running console serves: the certificate's names, its expiry, whether the key matches, when it was last loaded or checked and why a reload failed; never a byte of the key), `external-peers.toml` (with each peer's outbound and inbound token as write-only fields, and below it the outbox: messages to external peers being sent again, delivered or given up), `outbound-filter.json`, `law.md` and `net-allowlist.json`. Each save is checked by the file's own loader first, a number that does not parse is refused, and an emptied field removes its key; the JSON and Markdown files are backed up to `data/config-backups/` and refused if they changed since you opened them. The allowlist refuses a list that would lock out the address you are on, and offers the console restart it needs. `worker-cmd` is shown read-only: edit it on the host. A leftover `agent-cmd` shows there too; no runner kind reads it.
 
 ## Settings
 

@@ -3,6 +3,31 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.20.0 - 2026-12-20
+
+### Added
+
+- **The console serves https itself.** `config/console.toml [tls]`
+  names a certificate chain and key under the root and a port: the
+  console then runs a second listener there, the same pages and routes
+  (the live events stream too) over TLS 1.2 or later, with
+  `Strict-Transport-Security: max-age=31536000` and a `Secure` session
+  cookie. Browsers allow microphone recording only in a secure context,
+  so this is what voice messages from a phone need. Plain http stays
+  for local tools; with `redirect_http = true` a client that is not
+  loopback gets a `308` to the https URL (`/hive/` and `/peer/` are
+  never redirected). `--tls-cert`, `--tls-key` and `--tls-port`
+  override the file. No file, or no `[tls]`: nothing changes. A pair
+  that does not load stops the start with the reason. See
+  [console](docs/console.md#https).
+- **Certificate renewal without a restart.** The console re-reads the
+  cert and key when their files change (checked about every 60 s, or at
+  once on a `SIGHUP`); new connections get the new certificate. A new
+  pair that does not load keeps the old one serving and logs why.
+- **console.toml in System.** The install config tab edits
+  `console.toml` (a pair that does not load is refused) and shows what
+  the running console serves: the certificate's names, expiry, whether
+  the key matches, the last reload and its error. Never key material.
 ## 4.19.0 - 2026-12-20
 
 ### Added

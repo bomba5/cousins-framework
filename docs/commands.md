@@ -829,7 +829,9 @@ cousin-spawn-node kestrel --queen-url http://192.0.2.10:8600 \
 
 `cousin-console` serves the web console (default `127.0.0.1:8600`), or
 creates a login with `adduser NAME`. `--secure-cookie` marks the session
-cookie Secure, for a console behind TLS; `--tmux-bin` names the tmux binary
+cookie Secure, for a console behind a TLS proxy; `--tls-cert`, `--tls-key`
+and `--tls-port` give it its own https listener, over `config/console.toml`
+([https](console.md#https)); `--tmux-bin` names the tmux binary
 its pane view runs for a `tmux`-kind cousin (default `tmux`). See
 [console](console.md).
 

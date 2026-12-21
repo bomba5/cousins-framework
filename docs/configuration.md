@@ -1612,7 +1612,7 @@ What it is and is not:
   documented default). The runner sets both of its `PreToolUse` matchers to
   `ask_timeout_s` plus 60 seconds, so a call that waits for you is ended by
   the runner's own deadline (a deny with a reason), never cut by the CLI's.
-  Checked live against the pinned SDK and CLI (0.2.180, 2.1.321): a
+  Checked live against SDK 0.2.180 and CLI 2.1.321: a
   callback that took 120 seconds under a 300-second matcher timeout was
   waited for, and its command ran. An interrupt while a callback waits
   cancels the callback and ends the turn with the call refused; the runner

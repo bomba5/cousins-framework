@@ -27,9 +27,12 @@ What each part calls, never re-implements:
   checked first by the file's own loader against the edited text
   (hive.hive_config, chat.load_external_peers, memory_search's embedding
   reader, config.agent_config / commit_attribution / thinking_display /
-  harness_config); a
+  harness_config, tls.load_config with the pair it names loaded); a
   key file or a peer token only ever through secrets.write_secret_file,
   at a path this module picks, so a path field is never free text. The
+  one exception is console.toml's [tls] cert and key: paths the operator
+  provides, kept under the root by tls.load_config and checked by loading
+  the pair; only the certificate's public facts are ever shown. The
   JSON and Markdown files (outbound-filter.json, net-allowlist.json,
   law.md) are validated, backed up under data/config-backups/ and
   renamed into place, refused when they changed since they were read.
@@ -533,8 +536,36 @@ def _check_peers(text):
         raise ValueError(_scrub(err))
 
 
+def _check_console(text):
+    from cousin_lib.console import tls
+    try:
+        _with_config(text, tls.CONFIG_FILE, tls.load_config)
+    except tls.TLSConfigError as err:
+        raise ValueError(_scrub(err))
+
+
+def _check_console_pair(server, data):
+    """The pair [tls] names must load, from the real root: a file that
+    names one that does not would stop the console at its next start."""
+    from cousin_lib.console import tls
+    try:
+        config = tls.config_from_data(server.root, data)
+        if config is not None:
+            tls.build_context(config)
+    except tls.TLSConfigError as err:
+        raise ValueError("%s: the console would not start with it" % err)
+
+
+def _console_restart():
+    return {"services": ["console"], "route": CONSOLE_RESTART_ROUTE,
+            "note": "restart the console here; a renewed certificate at the same paths"
+                    " is picked up without one"}
+
+
 # name -> the file, the keys a route may set (a table pattern, a key, a
-# kind), the tables that may be removed, the loader check, what reads it.
+# kind), the tables that may be removed, the loader check, what reads it
+# (a "root_check" also gets the server and the parsed text: a check that
+# needs the real root, as the TLS pair's does).
 TOML_FILES = {
     "media": {
         "file": "media.toml",
@@ -583,6 +614,15 @@ TOML_FILES = {
         "check": _check_peers,
         "applies": "read at every send and every inbound peer message: no restart",
     },
+    "console": {
+        "file": "console.toml",
+        "fields": {(r"^tls$", "cert"): "str", (r"^tls$", "key"): "str",
+                   (r"^tls$", "port"): "posint", (r"^tls$", "redirect_http"): "bool"},
+        "removable": r"^tls$",
+        "check": _check_console,
+        "root_check": _check_console_pair,
+        "applies": "read when the console starts: applies on the console's restart",
+    },
 }
 
 
@@ -617,6 +657,8 @@ def edit_toml(server, name, changes, remove_tables=(), *, extra_check=None):
         except tomllib.TOMLDecodeError as err:
             raise ValueError("the edited file does not parse: %s" % err)
         spec["check"](text)
+        if spec.get("root_check") is not None:
+            spec["root_check"](server, expected)
         if extra_check is not None:
             extra_check(expected)
 
@@ -735,6 +777,8 @@ def _file_state(server, name):
     if error is None and exists:
         try:
             spec["check"](path.read_text())
+            if spec.get("root_check") is not None:
+                spec["root_check"](server, data)
         except (ValueError, tomllib.TOMLDecodeError) as err:
             out["error"] = str(err)
     if name == "media":
@@ -757,7 +801,7 @@ def _file_state(server, name):
                 kinds[kind]["providers"] = {n: view(t) for n, t in sorted(named.items())
                                             if isinstance(t, dict)}
         out["kinds"] = kinds
-    elif name in ("embedding", "hive"):
+    elif name in ("embedding", "hive", "console"):
         values = {}
         for (pattern, key) in spec["fields"]:
             table = pattern.strip("^$")
@@ -787,6 +831,13 @@ def _file_state(server, name):
                 if isinstance(entry.get("reach"), list) else [],
             }
         out["peers"] = peers
+    if name == "console":
+        out["restart"] = _console_restart()
+        # what this process serves now, from its certificate store: the
+        # file above may name something else until the next restart
+        store = getattr(server, "tls", None)
+        out["running"] = None if store is None else dict(
+            store.snapshot(), url=server.https_url())
     return out
 
 
@@ -1119,7 +1170,7 @@ def register():
             token = server.sessions.create(name, stamp=auth.user_stamp(server.users, name))
             out["logged_in"] = True
             return 201, out, {"Set-Cookie": auth.cookie_header(
-                token, secure=server.secure_cookie)}
+                token, secure=req.cookie_secure)}
         return 201, out
 
     @router.route("POST", "/api/system/users/{name}/password")

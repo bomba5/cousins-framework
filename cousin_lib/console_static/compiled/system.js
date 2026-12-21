@@ -548,6 +548,45 @@ const SYS_HIVE_FIELDS = [
 function SysPlainTomlEditor({ title, sub, name, file, fields, reload }) {
   return /* @__PURE__ */ React.createElement(SysPanel, { title, sub }, /* @__PURE__ */ React.createElement(SysFileHead, { file }), /* @__PURE__ */ React.createElement(SysTomlForm, { name, fields, values: file.values || {}, onSaved: reload }), /* @__PURE__ */ React.createElement(SysRestartOffer, { applies: file.applies, restart: file.restart }));
 }
+const SYS_CONSOLE_TLS_FIELDS = [
+  { table: "tls", key: "cert", label: "tls.cert", kind: "str", placeholder: ".secrets/console-tls/tls.crt", hint: "the PEM certificate chain, a path under the root" },
+  { table: "tls", key: "key", label: "tls.key", kind: "str", placeholder: ".secrets/console-tls/tls.key", hint: "the PEM private key, a path under the root; never shown" },
+  { table: "tls", key: "port", label: "tls.port", kind: "int", placeholder: "8443", hint: "the https listener's port" },
+  { table: "tls", key: "redirect_http", label: "tls.redirect_http", kind: "bool", hint: "send plain http from other hosts to https (loopback stays plain)" }
+];
+function sysWhen(epoch) {
+  return epoch ? new Date(epoch * 1e3).toLocaleString() : "never";
+}
+function SysTlsRunning({ running }) {
+  if (!running) {
+    return /* @__PURE__ */ React.createElement("span", { className: "hint" }, "this console serves no https now: it reads [tls] when it starts");
+  }
+  const days = running.not_after_epoch ? Math.floor((running.not_after_epoch * 1e3 - Date.now()) / 864e5) : null;
+  return /* @__PURE__ */ React.createElement("div", { className: "field", "data-tls-running": true }, /* @__PURE__ */ React.createElement("label", null, "serving now"), /* @__PURE__ */ React.createElement("span", { className: "mono", style: { fontSize: 11 } }, running.url, " · ", running.subject_cn || "(no common name)", (running.sans || []).length ? ` · names: ${running.sans.join(", ")}` : ""), /* @__PURE__ */ React.createElement("span", { className: "hint" }, /* @__PURE__ */ React.createElement(Pill, { tone: running.expired ? "red" : days !== null && days < 14 ? "amber" : "green" }, running.expired ? "expired" : days !== null ? `${days} days left` : "expiry unknown"), " ", "until ", running.not_after || "?", running.self_signed ? " · self-signed: a browser warns unless it trusts it" : running.issuer_cn ? ` · issued by ${running.issuer_cn}` : ""), /* @__PURE__ */ React.createElement("span", { className: "hint" }, /* @__PURE__ */ React.createElement(Pill, { tone: running.key_matches === false ? "red" : "green" }, running.key_matches === false ? "key does not match" : "key matches"), " ", "loaded ", sysWhen(running.loaded_at), " · checked ", sysWhen(running.checked_at), " (every ", running.poll_seconds, " s, or on SIGHUP)"), running.error && /* @__PURE__ */ React.createElement("span", { className: "hint" }, /* @__PURE__ */ React.createElement(Pill, { tone: "red" }, "not reloaded"), " ", running.error, "; the certificate above keeps serving"));
+}
+function SysConsoleTlsEditor({ file, reload }) {
+  const [msg, setMsg] = React.useState(null);
+  const remove = async () => {
+    const res = await sysSend("POST", "/api/system/config/console", { changes: [], remove_tables: ["tls"] });
+    setMsg(res.ok ? { ok: true, text: "[tls] removed: plain http only after the restart" } : { ok: false, text: res.d.error || "refused" });
+    reload();
+  };
+  const has = Object.values(file.values || {}).some((v) => v !== null && v !== void 0);
+  return /* @__PURE__ */ React.createElement(
+    SysPanel,
+    {
+      title: "console https",
+      sub: "config/console.toml: the console's own https listener",
+      right: has && /* @__PURE__ */ React.createElement(SysConfirmButton, { label: "remove [tls]", onConfirm: remove })
+    },
+    /* @__PURE__ */ React.createElement(SysFileHead, { file }),
+    /* @__PURE__ */ React.createElement(SysTlsRunning, { running: file.running }),
+    /* @__PURE__ */ React.createElement(SysNote, { msg }),
+    /* @__PURE__ */ React.createElement(SysTomlForm, { name: "console", fields: SYS_CONSOLE_TLS_FIELDS, values: file.values || {}, onSaved: reload }),
+    /* @__PURE__ */ React.createElement("span", { className: "hint" }, "A browser trusts only a certificate a public authority issued for the name it opens. Put the files in place before saving: a pair that does not load is refused."),
+    /* @__PURE__ */ React.createElement(SysRestartOffer, { applies: file.applies, restart: file.restart })
+  );
+}
 const SYS_PEER_FIELDS = (slug) => [
   { table: `peers.${slug}`, key: "url", label: "url", kind: "url", hint: "the peer's chat server or console base URL" },
   { table: `peers.${slug}`, key: "send_path", label: "send_path", kind: "str", placeholder: "/api/send (/peer/send with a token)" },
@@ -667,7 +706,7 @@ function SysConfigEditors() {
       fields: SYS_HIVE_FIELDS,
       reload: load
     }
-  ), /* @__PURE__ */ React.createElement(SysPeersEditor, { file: cfg.peers, reload: load }), /* @__PURE__ */ React.createElement(SysOutboxPanel, null), /* @__PURE__ */ React.createElement(
+  ), cfg.console && /* @__PURE__ */ React.createElement(SysConsoleTlsEditor, { file: cfg.console, reload: load }), /* @__PURE__ */ React.createElement(SysPeersEditor, { file: cfg.peers, reload: load }), /* @__PURE__ */ React.createElement(SysOutboxPanel, null), /* @__PURE__ */ React.createElement(
     SysTextFileEditor,
     {
       title: "outbound filter",

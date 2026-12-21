@@ -657,7 +657,10 @@ its session.
 This is plain HTTP, so passwords and chat cross the network in the clear.
 Create the user first. The network guard only lets in loopback and the
 private ranges (10/8, 172.16/12, 192.168/16); `config/net-allowlist.json`
-adds more. For anything beyond a LAN you trust, put TLS in front. The
+adds more. For anything beyond a LAN you trust, use https: the console
+serves it itself with a certificate you provide in `config/console.toml`,
+which the supervisor's console reads too ([https](console.md#https)), or
+put a TLS proxy in front. The
 supervisor hands its console only the host and the port, so a console with
 `--secure-cookie` runs as its own unit, `cousin-console.service`, beside a
 supervisor started with `--no-console` (see

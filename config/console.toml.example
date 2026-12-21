@@ -1,0 +1,26 @@
+# config/console.toml - the console's own https listener. Copy to
+# config/console.toml and fill in. Absent, or no [tls] table: the console
+# serves plain http only, as before. Read when the console starts; a
+# renewed certificate at the same paths is picked up without a restart
+# (checked about every 60 seconds, or at once on a SIGHUP).
+# See docs/console.md ("https") and docs/configuration.md.
+#
+# A browser trusts only a certificate a public authority issued for the
+# name it opens the console by, e.g. https://console.example.invalid:8443/.
+# Browsers allow microphone recording (voice messages) only over https or
+# on localhost.
+
+[tls]
+# The PEM certificate chain (the certificate, then its intermediates) and
+# its unencrypted PEM private key, both relative to the framework root and
+# under it. Keep the key mode 600; .secrets/ is git-ignored.
+cert = ".secrets/console-tls/tls.crt"
+key  = ".secrets/console-tls/tls.key"
+
+# The https listener's port, on the same --host as the http one.
+port = 8443
+
+# true: a plain http request from anything but loopback gets a 308 to the
+# https URL. Loopback (local tools and checks), /hive/ and /peer/ are
+# always served plain. Default false.
+redirect_http = true

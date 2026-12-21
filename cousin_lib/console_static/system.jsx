@@ -665,6 +665,63 @@ function SysPlainTomlEditor({ title, sub, name, file, fields, reload }) {
   </SysPanel>;
 }
 
+const SYS_CONSOLE_TLS_FIELDS = [
+  { table: "tls", key: "cert", label: "tls.cert", kind: "str", placeholder: ".secrets/console-tls/tls.crt", hint: "the PEM certificate chain, a path under the root" },
+  { table: "tls", key: "key", label: "tls.key", kind: "str", placeholder: ".secrets/console-tls/tls.key", hint: "the PEM private key, a path under the root; never shown" },
+  { table: "tls", key: "port", label: "tls.port", kind: "int", placeholder: "8443", hint: "the https listener's port" },
+  { table: "tls", key: "redirect_http", label: "tls.redirect_http", kind: "bool", hint: "send plain http from other hosts to https (loopback stays plain)" },
+];
+
+function sysWhen(epoch) {
+  return epoch ? new Date(epoch * 1000).toLocaleString() : "never";
+}
+
+// What the running console serves, from its certificate store: public
+// facts of the certificate and the last reload, never key material.
+function SysTlsRunning({ running }) {
+  if (!running) {
+    return <span className="hint">this console serves no https now: it reads [tls] when it starts</span>;
+  }
+  const days = running.not_after_epoch ? Math.floor((running.not_after_epoch * 1000 - Date.now()) / 86400000) : null;
+  return <div className="field" data-tls-running>
+    <label>serving now</label>
+    <span className="mono" style={{ fontSize: 11 }}>
+      {running.url} · {running.subject_cn || "(no common name)"}
+      {(running.sans || []).length ? ` · names: ${running.sans.join(", ")}` : ""}
+    </span>
+    <span className="hint">
+      <Pill tone={running.expired ? "red" : days !== null && days < 14 ? "amber" : "green"}>
+        {running.expired ? "expired" : days !== null ? `${days} days left` : "expiry unknown"}</Pill>
+      {" "}until {running.not_after || "?"}
+      {running.self_signed ? " · self-signed: a browser warns unless it trusts it" : running.issuer_cn ? ` · issued by ${running.issuer_cn}` : ""}
+    </span>
+    <span className="hint">
+      <Pill tone={running.key_matches === false ? "red" : "green"}>{running.key_matches === false ? "key does not match" : "key matches"}</Pill>
+      {" "}loaded {sysWhen(running.loaded_at)} · checked {sysWhen(running.checked_at)} (every {running.poll_seconds} s, or on SIGHUP)
+    </span>
+    {running.error && <span className="hint"><Pill tone="red">not reloaded</Pill> {running.error}; the certificate above keeps serving</span>}
+  </div>;
+}
+
+function SysConsoleTlsEditor({ file, reload }) {
+  const [msg, setMsg] = React.useState(null);
+  const remove = async () => {
+    const res = await sysSend("POST", "/api/system/config/console", { changes: [], remove_tables: ["tls"] });
+    setMsg(res.ok ? { ok: true, text: "[tls] removed: plain http only after the restart" } : { ok: false, text: res.d.error || "refused" });
+    reload();
+  };
+  const has = Object.values(file.values || {}).some(v => v !== null && v !== undefined);
+  return <SysPanel title="console https" sub="config/console.toml: the console's own https listener"
+                   right={has && <SysConfirmButton label="remove [tls]" onConfirm={remove} />}>
+    <SysFileHead file={file} />
+    <SysTlsRunning running={file.running} />
+    <SysNote msg={msg} />
+    <SysTomlForm name="console" fields={SYS_CONSOLE_TLS_FIELDS} values={file.values || {}} onSaved={reload} />
+    <span className="hint">A browser trusts only a certificate a public authority issued for the name it opens. Put the files in place before saving: a pair that does not load is refused.</span>
+    <SysRestartOffer applies={file.applies} restart={file.restart} />
+  </SysPanel>;
+}
+
 const SYS_PEER_FIELDS = (slug) => [
   { table: `peers.${slug}`, key: "url", label: "url", kind: "url", hint: "the peer's chat server or console base URL" },
   { table: `peers.${slug}`, key: "send_path", label: "send_path", kind: "str", placeholder: "/api/send (/peer/send with a token)" },
@@ -813,6 +870,7 @@ function SysConfigEditors() {
                      name="embedding" file={cfg.embedding} fields={SYS_EMBEDDING_FIELDS} reload={load} />
     <SysPlainTomlEditor title="hive" sub="config/hive.toml: the console as the hive's queen"
                      name="hive" file={cfg.hive} fields={SYS_HIVE_FIELDS} reload={load} />
+    {cfg.console && <SysConsoleTlsEditor file={cfg.console} reload={load} />}
     <SysPeersEditor file={cfg.peers} reload={load} />
     <SysOutboxPanel />
     <SysTextFileEditor title="outbound filter" sub="config/outbound-filter.json" file={cfg.outbound_filter}

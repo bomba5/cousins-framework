@@ -34,13 +34,23 @@ Extension points:
 - `/plugins/<name>/...` is not a route: routes_plugins.serve_proxy
   answers it on the handler (GET, POST, HEAD), behind the same guard and
   login (`_Handler.auth_refusal`), streaming the plugin service's answer.
+- https (console/tls.py): with a `tls.TLSConfig` the server binds a
+  second listener on its port, the same handler and routes behind TLS.
+  `req.secure` says which listener a request came in on; every response
+  there carries HSTS, and `req.cookie_secure` marks the session cookie
+  Secure. With `redirect_http` the plain listener answers a client that
+  is not loopback with a 308 to the https URL (`/hive/` and `/peer/`,
+  machine doors, are never redirected).
 """
 from __future__ import annotations
 
 import argparse
 import importlib
+import ipaddress
 import json
 import os
+import re
+import signal
 import sys
 import threading
 import time
@@ -52,6 +62,7 @@ from cousin_lib.config import FrameworkConfig, MissingConfigError
 from cousin_lib.console import router
 from cousin_lib.console.sse import Stream
 from cousin_lib.console.static import STATIC_DIR, RawResponse, serve_static
+from cousin_lib.console import tls as console_tls
 
 ROUTE_MODULES = [
     "cousin_lib.console.auth",
@@ -130,6 +141,10 @@ class Request:
         self.query = {k: v[0] for k, v in query.items() if v}
         self.headers = handler.headers
         self.client = handler.client_address[0]
+        # which listener it came in on: the https one marks the session
+        # cookie Secure on its own, the plain one only with --secure-cookie
+        self.secure = bool(getattr(handler, "secure", False))
+        self.cookie_secure = bool(server.secure_cookie) or self.secure
         self.raw_body = raw_body
         self.body = {}
         self.user = None
@@ -194,7 +209,7 @@ def default_static(handler, path):
 class ConsoleServer:
     def __init__(self, root, *, guard=None, host="127.0.0.1", port=0,
                  tmux_bin="tmux", tmux_socket=None, users_path=None,
-                 secure_cookie=False):
+                 secure_cookie=False, tls=None, tls_poll_seconds=None):
         from cousin_lib.console import auth
 
         self.root = Path(root)
@@ -233,13 +248,58 @@ class ConsoleServer:
             pass
 
         Handler.console = console
+        # the https listener, when a tls.TLSConfig asks for one: its
+        # certificate store loads the pair first (TLSConfigError when it
+        # cannot), then the same handler behind TLS on its own port
+        self.tls = None
+        self.tls_config = tls
+        self.tls_httpd = None
+        self._tls_thread = None
+        if tls is not None:
+            self.tls = console_tls.CertStore(
+                tls, poll_seconds=tls_poll_seconds or console_tls.POLL_SECONDS)
+
+            class SecureHandler(Handler):
+                secure = True
+
+            if port and tls.port == port:
+                raise console_tls.TLSConfigError(
+                    "[tls] port %d is the console's http port too: give https its own"
+                    % port)
         self.httpd = ThreadingHTTPServer((host, port), Handler)
         self.httpd.daemon_threads = True
+        if tls is not None:
+            try:
+                self.tls_httpd = console_tls.TLSServer((host, tls.port), SecureHandler,
+                                                       self.tls)
+            except BaseException:
+                self.httpd.server_close()
+                raise
         self._thread = None
 
     @property
     def port(self):
         return self.httpd.server_address[1]
+
+    @property
+    def tls_port(self):
+        return self.tls_httpd.server_address[1] if self.tls_httpd is not None else None
+
+    def https_url(self, host=None):
+        """The https listener's URL with `host` (default: the first DNS name
+        the certificate carries when the bind address is a wildcard)."""
+        if self.tls_httpd is None:
+            return None
+        if host is None:
+            host = self.tls_httpd.server_address[0]
+            if host in ("0.0.0.0", "::", ""):
+                names = [n for n in (self.tls.info.get("sans") or ())
+                         if not _is_ip(n) and "*" not in n]
+                host = names[0] if names else host
+        if ":" in host and not host.startswith("["):
+            host = "[%s]" % host
+        port = self.tls_port
+        return "https://%s%s/" % (host, "" if port == 443 else ":%d" % port)
 
     def emit(self, kind, data):
         """Announce a command's effect: to every open events stream and
@@ -281,10 +341,21 @@ class ConsoleServer:
         wiring carries bare registry rows (no status), which the
         sidebar renders as every cousin stopped."""
         self._wire_events()
+        self._start_tls()
         self.httpd.serve_forever()
+
+    def _start_tls(self):
+        if self.tls_httpd is None:
+            return
+        self.tls.start()
+        self._tls_thread = threading.Thread(
+            target=self.tls_httpd.serve_forever, kwargs={"poll_interval": 0.05},
+            name="console-https", daemon=True)
+        self._tls_thread.start()
 
     def start(self):
         self._wire_events()
+        self._start_tls()
         self._thread = threading.Thread(
             target=self.httpd.serve_forever, kwargs={"poll_interval": 0.05},
             daemon=True)
@@ -295,6 +366,12 @@ class ConsoleServer:
         from cousin_lib.console import sse
         sse.stop_poller()
         console_hive.cleanup(self)
+        if self.tls_httpd is not None:
+            self.tls.stop()
+            if self._tls_thread is not None:
+                self.tls_httpd.shutdown()
+                self._tls_thread.join(timeout=5)
+            self.tls_httpd.server_close()
         self.httpd.shutdown()
         self.httpd.server_close()
         if self._thread:
@@ -308,11 +385,86 @@ class ConsoleServer:
                       file=sys.stderr)
 
 
+def _is_ip(text):
+    try:
+        ipaddress.ip_address(text)
+        return True
+    except ValueError:
+        return False
+
+
+def _is_loopback(address):
+    """127.0.0.0/8 and ::1, an IPv4-mapped loopback included."""
+    try:
+        ip = ipaddress.ip_address(str(address).split("%", 1)[0])
+    except ValueError:
+        return False
+    mapped = getattr(ip, "ipv4_mapped", None)
+    return (mapped or ip).is_loopback
+
+
+_HOST_NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252})$")
+_HOST_V6 = re.compile(r"^\[[0-9A-Fa-f:.]+\]$")
+
+
+def _host_only(header):
+    """The host part of a Host header, without its port; None when it is
+    not a plain name, IPv4 or bracketed IPv6 address."""
+    header = (header or "").strip()
+    if header.startswith("["):
+        end = header.find("]")
+        host = header[:end + 1] if end > 0 else ""
+        return host if _HOST_V6.match(host) else None
+    host = header.rsplit(":", 1)[0] if header.count(":") == 1 else header
+    return host if _HOST_NAME.match(host) else None
+
+
 class _Handler(BaseHTTPRequestHandler):
     console: ConsoleServer = None
+    secure = False      # True on the https listener's handler class
 
     def log_message(self, fmt, *args):
         pass
+
+    def end_headers(self):
+        # every https answer, an error page and a plugin's stream included
+        if self.secure:
+            self.send_header("Strict-Transport-Security", console_tls.HSTS)
+        super().end_headers()
+
+    def redirect_to_https(self, parsed):
+        """True when this plain-http request was answered with a 308 to the
+        https listener: redirect_http on, a client that is not loopback,
+        and not a machine door (/hive/, /peer/), whose callers do not
+        follow a redirect. An address the guard refuses gets its 403."""
+        server = self.console
+        if (self.secure or server.tls_httpd is None
+                or not server.tls_config.redirect_http
+                or _is_loopback(self.client_address[0])):
+            return False
+        from cousin_lib.console import hive as console_hive
+        from cousin_lib.console import peer_routes
+        if console_hive.is_hive_path(parsed.path) or peer_routes.is_peer_path(parsed.path):
+            return False
+        # the body is never read: the connection closes after the answer
+        self.close_connection = True
+        if server.guard is not None and not server.guard(self.client_address[0]):
+            self.send_json(403, {"error": "address not allowed"})
+            return True
+        host = _host_only(self.headers.get("Host"))
+        if host is None and not self.headers.get("Host"):
+            host = self.connection.getsockname()[0]
+            host = "[%s]" % host if ":" in host else host
+        if host is None:
+            self.send_json(400, {"error": "a Host header the redirect can use"})
+            return True
+        target = parsed.path or "/"
+        if parsed.query:
+            target += "?" + parsed.query
+        port = server.tls_port
+        location = "https://%s%s%s" % (host, "" if port == 443 else ":%d" % port, target)
+        self.send_bytes(308, b"", {"Location": location, "Cache-Control": "no-store"})
+        return True
 
     # -- writers ---------------------------------------------------------
 
@@ -384,6 +536,8 @@ class _Handler(BaseHTTPRequestHandler):
     def _handle(self, method):
         server = self.console
         parsed = urllib.parse.urlparse(self.path)
+        if self.redirect_to_https(parsed):
+            return
         try:
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
@@ -529,7 +683,45 @@ def _parser():
     parser.add_argument("--tmux-socket")
     parser.add_argument("--secure-cookie", action="store_true",
                         help="mark the session cookie Secure (behind TLS)")
+    parser.add_argument("--tls-cert",
+                        help="https: the PEM certificate chain, a path under the root"
+                             " (over config/console.toml [tls] cert)")
+    parser.add_argument("--tls-key",
+                        help="https: the PEM private key, a path under the root"
+                             " (over [tls] key)")
+    parser.add_argument("--tls-port", type=int,
+                        help="https: the listener's port (over [tls] port; default 8443)")
     return parser
+
+
+def _tls_config(root, args):
+    return console_tls.load_config(root, cert=args.tls_cert, key=args.tls_key,
+                                   port=args.tls_port)
+
+
+def install_sighup(server):
+    """SIGHUP re-reads the certificate and key now, without waiting for
+    the next check. Only in the main thread, which is where signals land."""
+    if server.tls is None or not hasattr(signal, "SIGHUP"):
+        return None
+
+    def _hup(_signum, _frame):
+        threading.Thread(target=server.tls.reload, kwargs={"force": True},
+                         name="console-tls-hup", daemon=True).start()
+    return signal.signal(signal.SIGHUP, _hup)
+
+
+def https_banner(server):
+    """The startup line for the https listener, or None without one."""
+    if server.tls_httpd is None:
+        return None
+    info = server.tls.info
+    names = ", ".join(info.get("sans") or ()) or info.get("subject_cn") or "?"
+    redirect = (" (plain http from other hosts is redirected here)"
+                if server.tls_config.redirect_http else "")
+    return ("cousin-console: https on %s:%d, open %s (certificate for %s, until %s)%s"
+            % (server.tls_httpd.server_address[0], server.tls_port, server.https_url(),
+               names, info.get("not_after") or "?", redirect))
 
 
 def _resolve_root(flag):
@@ -548,7 +740,8 @@ def build_console_from_cli(argv=None):
     guard = NetGuard.from_config(root)
     return ConsoleServer(root, guard=guard, host=args.host, port=args.port,
                          tmux_bin=args.tmux_bin, tmux_socket=args.tmux_socket,
-                         secure_cookie=args.secure_cookie)
+                         secure_cookie=args.secure_cookie,
+                         tls=_tls_config(root, args))
 
 
 def auth_banner(users):
@@ -600,7 +793,8 @@ def _adduser(root, name):
 
 def console_main(argv=None):
     """cousin-console [--root R] [--port N] [--host H] [--tmux-bin B]
-    [--tmux-socket S] | cousin-console adduser <name>."""
+    [--tmux-socket S] [--secure-cookie] [--tls-cert C --tls-key K
+    --tls-port P] | cousin-console adduser <name>."""
     args = _parser().parse_args(argv)
     try:
         root = _resolve_root(args.root)
@@ -611,11 +805,19 @@ def console_main(argv=None):
         return _adduser(root, args.name)
     from cousin_lib.server.netguard import NetGuard
 
-    server = ConsoleServer(root, guard=NetGuard.from_config(root),
-                           host=args.host, port=args.port,
-                           tmux_bin=args.tmux_bin,
-                           tmux_socket=args.tmux_socket,
-                           secure_cookie=args.secure_cookie)
+    try:
+        server = ConsoleServer(root, guard=NetGuard.from_config(root),
+                               host=args.host, port=args.port,
+                               tmux_bin=args.tmux_bin,
+                               tmux_socket=args.tmux_socket,
+                               secure_cookie=args.secure_cookie,
+                               tls=_tls_config(root, args))
+    except console_tls.TLSConfigError as err:
+        # https was asked for and cannot be served: say so and stop, never
+        # a console that quietly serves http only
+        print("cousin-console: https: %s; not started" % err, file=sys.stderr,
+              flush=True)
+        return 2
     # the console refreshes an account's stale model list on its own
     # (model_catalog); a server built anywhere else, as in a test, never does
     server.state["models.autorefresh"] = True
@@ -623,6 +825,10 @@ def console_main(argv=None):
           % (server.root, server.httpd.server_address[0], server.port,
              auth_banner(server.users)),
           flush=True)  # a unit's stdout is a pipe: flush or never seen
+    banner = https_banner(server)
+    if banner:
+        print(banner, flush=True)
+    install_sighup(server)
     state, error = server.users.state()
     if state == "broken":
         server.report_users_error(error)

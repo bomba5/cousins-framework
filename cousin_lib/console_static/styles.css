@@ -1304,6 +1304,12 @@ body.chat-fullscreen .chat-fullscreen-toggle { display: inline-flex; }
 .chat-attach-thumb img {
   display: block; height: 48px; width: 48px; object-fit: cover; border-radius: 3px;
 }
+.chat-attach-wait {
+  display: flex; align-items: center; justify-content: center; height: 48px; width: 48px;
+  font-size: 9px; font-family: var(--mono); color: var(--fg-3);
+  border: 1px dashed var(--line); border-radius: 3px; box-sizing: border-box;
+}
+.chat-attach-wait.failed { color: var(--red); border-color: var(--red); }
 .chat-attach-thumb .btn {
   position: absolute; top: -6px; right: -6px;
   font-size: 9px; padding: 1px 4px; min-height: 0; line-height: 1.2;

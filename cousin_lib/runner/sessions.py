@@ -440,6 +440,9 @@ class Sessions:
             return
         why = side.fatal or "its worker ended"
         side.stop(timeout=1.0)
+        # a turn it finished on a store still held left its rows claimed:
+        # those are closed, and only what never ran goes back
+        self.inbox.close_recorded(side.session_id)
         requeued = self.inbox.requeue_claimant(side.session_id)
         delay = min(RESTART_BASE_S * 2 ** self._attempts[kind], RESTART_CAP_S)
         self._attempts[kind] += 1

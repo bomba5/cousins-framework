@@ -258,35 +258,38 @@ class Inbox:
                 " WHERE state=? AND claimant=?", (QUEUED, CLAIMED, claimant))
             return cur.rowcount
 
-    def close_recorded(self):
+    def close_recorded(self, claimant=None):
         """Close every claimed row whose claimant's stream already holds the
         result that names it: a runner records a turn's result, then closes
-        its rows, and one killed in between left them claimed. Requeued,
+        its rows, and one that ended in between left them claimed. Requeued,
         they would run their turn again. Only for a runner whose claimant is
-        its stream's name, before `requeue_stale`, with no runner alive on
-        the home. Returns the ids closed."""
+        its stream's name, before its rows are requeued, and only once it is
+        gone: every runner on the home, or the one `claimant` names (a side
+        session that gave up). Returns the ids closed."""
         from cousin_lib.delivery import DELIVERED, FAILED
         from cousin_lib.runner import stream
         with self._db() as conn:
             claimed = conn.execute("SELECT id, claimant FROM inbox WHERE state=?",
                                    (CLAIMED,)).fetchall()
         by_claimant = {}
-        for inbox_id, claimant in claimed:
-            if claimant:
-                by_claimant.setdefault(claimant, []).append(inbox_id)
+        for inbox_id, name in claimed:
+            if name and claimant in (None, name):
+                by_claimant.setdefault(name, []).append(inbox_id)
         closed = []
-        for claimant, ids in sorted(by_claimant.items()):
-            if "/" in claimant or claimant.startswith("."):
+        for name, ids in sorted(by_claimant.items()):
+            if "/" in name or name.startswith("."):
                 continue
-            found = stream.results_naming(stream.path_for(self.home, claimant), ids)
+            found = stream.results_naming(stream.path_for(self.home, name), ids)
             for inbox_id in ids:
                 event = found.get(inbox_id)
                 if event is None:
                     continue
                 p = event.get("payload") or {}
                 outcome = FAILED if p.get("is_error") and not p.get("interrupted") else DELIVERED
-                self.done(inbox_id, outcome, "closed at restart: the turn's result was recorded"
-                          " (stream %s seq %s)" % (claimant, event.get("seq")))
+                # written now or raised, never kept (RunnerInbox.done): the
+                # caller requeues what is still claimed next
+                Inbox.done(self, inbox_id, outcome, "closed at restart: the turn's result was"
+                           " recorded (stream %s seq %s)" % (name, event.get("seq")))
                 closed.append(inbox_id)
         return closed
 
@@ -322,9 +325,10 @@ class RunnerInbox(Inbox):
     """The inbox in the hands of the runner that claims from it. The rows
     it closes or puts back are its own, so a store another writer holds
     never fails the turn over them: the write is kept and tried again
-    before the next claim, until it lands. Meanwhile the row stays
-    claimed, which nobody else takes. A process that dies first leaves
-    what every start repairs: close_recorded, then requeue_stale."""
+    before the next claim, until it lands, and through a wait that makes no
+    claim (try_settle). Meanwhile the row stays claimed, which nobody else
+    takes. A process that dies first leaves what every start repairs:
+    close_recorded, then requeue_stale."""
 
     def __init__(self, home, busy):
         super().__init__(home)
@@ -369,12 +373,22 @@ class RunnerInbox(Inbox):
                     raise
                 self._busy.claimed()
 
+    def owes(self):
+        """Whether a write is still to land."""
+        return bool(self._owed)
+
     def last_try(self):
         """At a stop: what is still owed lands now or is left to the next
         start's repair. Never raises."""
+        self.try_settle(wait_s=5.0)
+
+    def try_settle(self, *, wait_s=LOOK_WAIT_S):
+        """`settle` for a caller with nothing to do about a store still
+        held: a stop, or a wait that makes no claim (a login, a usage
+        limit), which can last for hours. Never raises."""
         try:
-            self.settle(wait_s=5.0)
-        except Exception as exc:  # noqa: BLE001 - a stop goes on
+            self.settle(wait_s=wait_s)
+        except Exception as exc:  # noqa: BLE001 - the stop, or the wait, goes on
             if not self._busy.failed(exc):
                 self._busy.stream.append("error", {"error": "inbox: %s: %s"
                                                    % (type(exc).__name__, exc)})

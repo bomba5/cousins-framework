@@ -61,6 +61,12 @@ def waited_note(row):
                 created, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")))
 
 
+def row_note(row):
+    """The runner's own lines on a claimed row, for `Item.note`: the daily
+    cost cap's (cost_cap.admit puts it on the row), then how long it waited."""
+    return "\n".join(n for n in (row.get("note"), waited_note(row)) if n)
+
+
 def _header(item, now):
     now = now or datetime.now(timezone.utc)
     return "[%s] %s from %s at %s" % (

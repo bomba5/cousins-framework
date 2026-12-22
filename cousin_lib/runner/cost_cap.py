@@ -10,8 +10,9 @@ At a turn boundary, with the claimed row in hand (`admit`):
 
 - under the cap the turn runs, and `cap:<slug>` is ok in the health record;
 - at or over it, a row on an operator or person thread runs all the same:
-  a `cap` stream event (`allowed: "person"`) and one runner note at the
-  head of the row's context block (the side digest's way into a turn);
+  a `cap` stream event (`allowed: "person"`) and one runner note on the
+  row, a line of its own under the message (envelope.row_note). Never in
+  the context block: that one is recall, and a row that has it gets no other;
 - any other row (loop, peer, schedule, meeting, system) is refused: closed
   `failed` with the reason, a `cap` event (`refused`), `cap:<slug>`
   failing, and once per UTC day data/cost-cap.json, which the Telegram
@@ -170,8 +171,7 @@ def admit(home, row, *, inbox, stream, root, now=None):
         if _person(row):
             _health(root, slug, False, reason + "; only chat from a person runs")
             stream.append("cap", dict(event, allowed="person"))
-            context = row.get("context") or ""
-            return dict(row, context=note(spent, limit) + ("\n\n" + context if context else ""))
+            return dict(row, note=note(spent, limit))
     except Exception as exc:  # noqa: BLE001 - the cap never fails a turn by itself
         try:
             stream.append("error", {"error": "daily cost cap: %s: %s"

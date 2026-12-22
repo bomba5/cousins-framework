@@ -3,6 +3,25 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.24.1 - 2026-12-22
+
+### Fixed
+
+- **A message is not answered twice when a side session ends.** A side
+  session that ended while another process held the inbox left the message
+  it had just answered marked as in progress, and the next one answered it
+  again. A message whose answer is on record is closed now.
+- **A message put back in the inbox shows as waiting.** While a cousin
+  waited for a login or for a usage limit to reset, a message it had put
+  back on a busy inbox still read as in progress, for as long as the wait
+  took.
+- **A message over the daily cost cap keeps its memory recall.** The note
+  about the cap took the place where recall goes, so the cousin answered
+  without it. The note has a line of its own now.
+- **A usage limit without a reset time is told again.** Its notice held for
+  as long as events kept coming, so a new stop days later could go untold.
+  It holds for 6 hours now.
+
 ## 4.24.0 - 2026-12-22
 
 ### Added

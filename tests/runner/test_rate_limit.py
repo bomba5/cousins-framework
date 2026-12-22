@@ -16,6 +16,7 @@ from cousin_lib.runner import envelope
 from cousin_lib.runner.sdk import SdkRunner
 from cousin_lib.server.storage import ChatStore
 from tests._hermetic import HermeticCase
+from tests.runner._held import hold
 from tests.runner._home import temp_home
 from tests.runner.test_sdk import ScriptedClient, assistant, init_msg, result
 
@@ -125,6 +126,17 @@ class TestRateLimited(HermeticCase):
         sent = json.dumps(self.client.queries, default=str)
         self.assertIn("[runner] this waited 2 h 0 min in the inbox", sent)
         self.assertNotIn(envelope.CONTEXT_MARK, sent)    # not recall: the hook still adds that
+
+    def test_a_put_back_a_busy_store_kept_lands_during_the_wait(self):
+        r = self.build([init_msg(), _limit("rejected", resets_in=60), result(is_error=True)])
+        free = hold(self, "requeue")
+        r.start()
+        rec = r.enqueue(Item("operator:priya", "chat", "hi", sender="Priya"))
+        self.assertTrue(_wait(lambda: r.state() == "rate_limited" and r.inbox.owes()))
+        self.assertEqual(r.inbox.get(rec.inbox_id)["state"], "claimed")
+        free()
+        self.assertTrue(_wait(lambda: r.inbox.get(rec.inbox_id)["state"] == "queued"))
+        self.assertEqual(r.state(), "rate_limited")
 
     def test_no_row_is_claimed_while_limited(self):
         r = self.build([init_msg(), _limit("rejected", resets_in=2.0), result(is_error=True)])

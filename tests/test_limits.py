@@ -78,7 +78,9 @@ class Record(LimitsCase):
         path = self.root / "data" / "limits.json"
         path.parent.mkdir()
         for text in ("{", "[]", '{"host": 3}', '{"host": {"seven_day": 1}}',
-                     '{"host": {"seven_day": {"status": "allowed", "resets_at": "x", "at": 1}}}'):
+                     '{"host": {"seven_day": {"status": "allowed", "resets_at": "x", "at": 1}}}',
+                     '{"host": {"seven_day": {"status": "allowed", "resets_at": %d, "at": null}}}'
+                     % RESET):
             path.write_text(text)
             self.assertEqual(limits.view(self.root, T), {}, text)
         self.see("allowed")
@@ -148,6 +150,17 @@ class Told(LimitsCase):
         self.assertEqual(len(self.told), 1)
         self.see("rejected", resets_at=None, at=T + 60 + limits.UNDATED_S)
         self.assertEqual(len(self.told), 2)
+
+    def test_events_in_between_do_not_keep_an_undated_notice_alive(self):
+        for later, reset in ((48, None), (20, T + 100 * 3600)):
+            with self.subTest(reset=reset):
+                account = "a%d" % later
+                self.assertTrue(self.see("rejected", account=account, resets_at=None))
+                for hour in range(1, later):
+                    self.assertFalse(self.see("allowed", account=account, resets_at=None,
+                                              at=T + hour * 3600))
+                self.assertTrue(self.see("rejected", account=account, resets_at=reset,
+                                         at=T + later * 3600))
 
 
 class Notice(LimitsCase):

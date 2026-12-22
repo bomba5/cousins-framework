@@ -106,7 +106,8 @@ system event says so, once when it starts and once when the store is free
 again) and the turn goes on: the rows stay queued for a later look. An
 interrupt is looked for the same way, so it can come that much later. A row
 the turn closes or puts back meanwhile is kept by the runner and written
-before its next claim. Between turns a claim waits 30 s at a time.
+before its next claim, or as soon as the store is free while it waits for a
+login or a usage limit. Between turns a claim waits 30 s at a time.
 
 A channel (`cousin-channel`) folds the same way and ranks with an operator's
 chat at a turn boundary: it is someone talking with the cousin through a tool
@@ -164,6 +165,8 @@ message depends on which:
   result names, and a death between the two leaves them claimed. The
   sweep closes those as the result says (`closed at restart: the turn's
   result was recorded`) instead of running the turn a second time.
+  A side session that ends on its own leaves its rows to the runner that
+  watches it, which does the same two steps before it builds the next one.
 - **A stop.** The runner interrupts the turn, and an interrupted turn's rows
   are closed as delivered, so the message is not delivered again.
 

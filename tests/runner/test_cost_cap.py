@@ -167,9 +167,10 @@ class TestAdmit(HermeticCase):
             out = self._admit(row)
             self.assertIsNotNone(out)
             self.assertEqual(out["body"], "hello")              # the sender's words untouched
-            self.assertTrue(out["context"].startswith(
-                "[runner] daily cost cap reached: $4.10 of $2.00 today (UTC); this turn runs"
-                " because a person sent it."))
+            self.assertEqual(out["note"],
+                             "[runner] daily cost cap reached: $4.10 of $2.00 today (UTC); this"
+                             " turn runs because a person sent it.")
+            self.assertEqual(out["context"], "")            # not recall: the hook still adds that
             self.assertEqual(self.inbox.get(row["id"])["state"], "claimed")
         allowed = self.stream.kinds("cap")
         self.assertEqual([e["allowed"] for e in allowed], ["person", "person"])
@@ -186,13 +187,13 @@ class TestAdmit(HermeticCase):
         self.assertIsNotNone(out)
         self.assertEqual(self.stream.kinds("cap")[-1]["allowed"], "person")
 
-    def test_the_note_goes_ahead_of_an_existing_context(self):
+    def test_an_existing_context_is_left_as_it_is(self):
         _set_cap(self.home, 1)
         _spend(self.home, 1.5)
         self.inbox.put(Item("operator:ana", "chat", "hi", sender="ana", context="the side digest"))
         out = self._admit(self.inbox.claim(limit=1, claimant="t")[0])
-        self.assertTrue(out["context"].startswith("[runner] daily cost cap reached"))
-        self.assertTrue(out["context"].endswith("\n\nthe side digest"))
+        self.assertTrue(out["note"].startswith("[runner] daily cost cap reached"))
+        self.assertEqual(out["context"], "the side digest")
 
     def test_a_flip_the_boot_digest_and_an_interrupt_are_never_refused(self):
         _set_cap(self.home, 1)

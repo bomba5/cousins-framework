@@ -28,6 +28,7 @@ from cousin_lib.runner.opencode import OpencodeRunner
 from cousin_lib.runner.opencode_http import OpencodeServer
 from tests._hermetic import HermeticCase
 from tests.runner._fake_opencode import FakeOpencode, load_plugin
+from tests.runner._held import hold
 from tests.runner._home import temp_home
 
 FAKE_BIN = Path(__file__).with_name("_fake_opencode.py")
@@ -1013,6 +1014,19 @@ class TestTurns(OpencodeCase):
         for name in ("BACKOFF_BASE_S", "BACKOFF_CAP_S"):
             patch = mock.patch.object(runner_auth, name, 300.0)
             patch.start(); self.addCleanup(patch.stop)
+
+    def test_a_put_back_a_busy_store_kept_lands_during_the_login_wait(self):
+        self.long_backoff()
+        r = self.runner([[("AUTH_401",)], [("text", "back")]], home=self.home())
+        r.login_poll_s = 0.05
+        free = hold(self, "requeue")
+        self.started(r)
+        a = r.enqueue(_op("one"))
+        self.assertTrue(_wait(lambda: r.login_required() and r.inbox.owes()))
+        self.assertEqual(r.inbox.get(a.inbox_id)["state"], "claimed")
+        free()
+        self.assertTrue(_wait(lambda: r.inbox.get(a.inbox_id)["state"] == "queued"))
+        self.assertTrue(r.login_required())
 
     def test_a_deleted_login_file_retries_on_the_trigger_not_the_backoff(self):
         home = self.home()

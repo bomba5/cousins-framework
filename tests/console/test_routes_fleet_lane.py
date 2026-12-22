@@ -4,11 +4,12 @@ cousin's model in [agent]; the fleet row says which lane, account, hold,
 auto start and login wait a cousin has (audit defects 1 and 2, WP0)."""
 import json
 import os
+import time
 import tomllib
 import unittest
 from unittest import mock
 
-from cousin_lib import delivery
+from cousin_lib import delivery, limits
 from cousin_lib.runner import auth
 from tests.console._harness import ConsoleCase
 
@@ -170,6 +171,20 @@ class RowLaneFields(ConsoleCase):
         # the action line only: the detail (the API's words) never leaves
         self.assertNotIn("SECRET", json.dumps(row))
         self.assertEqual(set(row["loginRequired"]), {"reason", "action", "since"})
+
+    def test_every_cousin_of_an_account_carries_its_usage_windows(self):
+        for slug, account in (("wren", "fleet"), ("toki", "fleet"), ("ada", "host")):
+            self.cousin(slug, extra='\n[agent]\nrunner = "fake"\naccount = "%s"\n' % account)
+        self.cousin("tess")
+        until = time.time() + 3600
+        limits.observe(self.root, "fleet", window="seven_day", status="rejected",
+                       resets_at=until, model="m-1")
+        self.serve()
+        for slug in ("wren", "toki"):
+            row = self.row(slug)["limits"]
+            self.assertEqual([(w["type"], w["stopped"], w["resets_at"]) for w in row],
+                             [("seven_day", True, until)], slug)
+        self.assertEqual((self.row("ada")["limits"], self.row("tess")["limits"]), ([], []))
 
     def test_a_default_runner_cousin(self):
         self.cousin("wren", extra='\n[agent]\nrunner = "sdk"\n')

@@ -193,6 +193,19 @@ function AccountStatusCell({ name }) {
   );
 }
 
+// The account's usage windows as its cousins last heard of them.
+function AccountLimits({ limits }) {
+  return (limits || []).map(l => {
+    const r = rpRate(l.type, l);
+    return (
+      <div key={l.type} data-account-limit={l.type} className={"rp-rate is-" + r.level} style={{ ...ACCOUNT_MONO, marginTop: 4 }}
+           title={r.seen ? r.pct + "% seen " + r.seen : undefined}>
+        {r.label}{l.stopped ? " limit reached" : r.pct != null ? ` ${r.pct}%` : ""}{r.resets ? ` · resets ${r.resets}` : ""}
+      </div>
+    );
+  });
+}
+
 // What an account can be logged in with, per kind: a login flow, a token
 // flow, a write-only key, or per opencode provider a key or an OAuth
 // method. The key boxes are SecretFields; the flows are AccountFlow.
@@ -495,7 +508,7 @@ function AccountsView() {
                   </td>
                   <td className="mono" data-label="lanes">{(a.lanes || []).join(", ") || "-"}</td>
                   <td className="mono" data-label="cousins">{(a.cousins || []).map(s => "@" + s).join(" ") || <span className="muted">none</span>}</td>
-                  <td data-label="status"><AccountStatusCell name={a.name} /></td>
+                  <td data-label="status"><AccountStatusCell name={a.name} /><AccountLimits limits={a.limits} /></td>
                   <td data-label="models"><AccountModelsCell account={a} onChanged={load} /></td>
                   <td data-label="">
                     <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>

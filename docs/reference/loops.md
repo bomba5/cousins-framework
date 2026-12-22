@@ -112,7 +112,7 @@ What the cousin gets:
 - a [monitor loop](#monitor-loops) whose output changed: its prompt, then the `MONITOR CHANGE DETECTED` block;
 - a manual fire: `[Framework scheduler: manual fire]` then `### <name>` and the prompt;
 - a trigger file: `[Framework scheduler: ready-file trigger]` then `### <name>` and the prompt;
-- a one-shot: `[cousin-schedule] #<id>, set <time>, due <time>, fired <time> (on time | N min late). ...`, a blank line, then the prompt (see [One-shots](#one-shots));
+- a one-shot: `[cousin-schedule] #<id>, set <time>, due <time>, fired <time> (on time | N min late). ...`, a blank line, then the prompt (see [One-shots](#one-shots)). The time fired is when it reached the inbox: a prompt that then waited there 10 minutes or more (a long turn, a usage limit, a stopped cousin) carries a `[runner] this waited ...` line under it, as every such message does;
 - a flip warning: `[cousin-flip] wrap up tool calls - flip in 5 minutes`, and so on.
 
 Nothing is recorded as fired until the row is in the inbox. If the put fails (the inbox can't be opened or written), the loops stay due, the heartbeat's file changes stay unreported, the trigger file stays, the one-shot stays pending, and the next tick tries again. The flip side: if the daemon dies between the put and saving its state, the same thing is delivered again. So everything here is at least once. Write loop prompts that don't mind running twice now and then; heartbeats already don't. A one-shot is the exception for a runner cousin: its put carries the key `schedule:<id>`, the inbox keeps one row per key, and the repeat after a crash finds the first row and marks the job fired without a second delivery.

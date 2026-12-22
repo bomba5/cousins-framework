@@ -1461,7 +1461,7 @@ def relay_notice(home, *, operator, account_name, url, timeout=CAPTURE_TTL_S):
             " delivered to %s and never kept in this history. If you did not start this login"
             " from a host shell yourself, do not answer this."
             % (account_name, url, _span(timeout), slug))
-    return _operator_row(home, operator, slug, text)
+    return operator_row(home, operator, slug, text)
 
 
 def relay_url_notice(home, *, operator, account_name, provider, url, instructions,
@@ -1476,14 +1476,16 @@ def relay_url_notice(home, *, operator, account_name, provider, url, instruction
             % (account_name, provider, url,
                " opencode says: %s." % instructions.rstrip(".") if instructions else "",
                _span(timeout)))
-    return _operator_row(home, operator, slug, text)
+    return operator_row(home, operator, slug, text)
 
 
-def _operator_row(home, operator, slug, text):
+def operator_row(home, operator, slug, text, *, user="cousin-account"):
+    """One framework-authored row on the cousin's chat with its operator;
+    `user` names the part of the framework that wrote it. Its id."""
     from cousin_lib.server.storage import ChatStore, normalize_chat_user
     store = ChatStore(Path(home) / "data" / "chat.db")
     try:
-        row = store.add_message(chat_user=normalize_chat_user(operator), user="cousin-account",
+        row = store.add_message(chat_user=normalize_chat_user(operator), user=user,
                                 message=text, msg_type=slug, reply_to_user=operator)
     finally:
         store.close()

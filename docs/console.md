@@ -686,7 +686,8 @@ By default the stream is folded. A strip under the header says what the
 runner is doing now (a spinner with "thinking", the running tool's name, or
 the idle state, with how long it has been at it), the Claude usage limit
 as a bar with its reset day (amber from 80% or on a warning, red when
-rejected), the session's model and whether it runs on the host login or an
+rejected; it is the account's, so every cousin on the account shows the
+same one, with the last number any of them saw), the session's model and whether it runs on the host login or an
 API key, a red "login required" chip while the login needs renewing, and
 the turns, tokens and estimated cost of the turns in view.
 While the agent has background tasks running (a subagent or a shell it

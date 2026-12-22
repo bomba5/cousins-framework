@@ -3,7 +3,9 @@ import base64
 import pathlib
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 from cousin_lib.delivery import Item
 from cousin_lib.runner import envelope
@@ -39,6 +41,46 @@ class TestRender(HermeticCase):
     def test_unknown_sender_is_named_as_such(self):
         text = envelope.render(Item("schedule", "schedule", "tick"), now=NOW)
         self.assertIn("from unknown at", text)
+
+
+class TestWaited(HermeticCase):
+    PUT = datetime(2026, 11, 24, 19, 0, tzinfo=timezone.utc).timestamp()
+
+    def row(self, waited):
+        return {"created_at": self.PUT, "claimed_at": self.PUT + waited}
+
+    def test_a_row_that_waited_says_since_when(self):
+        self.assertEqual(envelope.waited_note(self.row(7 * 3600 + 185)),
+                         "[runner] this waited 7 h 3 min in the inbox: it came in at"
+                         " 2026-11-24 19:00 UTC, so what it says may be out of date.")
+
+    def test_a_row_taken_soon_or_without_its_times_says_nothing(self):
+        for row in (self.row(envelope.WAITED_S - 1), {}, {"created_at": 1.0, "claimed_at": None}):
+            self.assertEqual(envelope.waited_note(row), "")
+
+    def test_the_span_is_said_in_its_own_unit(self):
+        for seconds, said in ((600, "10 min"), (3600, "1 h 0 min"), (3 * 86400, "3 days")):
+            self.assertIn("waited %s in" % said, envelope.waited_note(self.row(seconds)))
+
+    def test_the_note_is_under_the_body_and_outside_the_context(self):
+        item = Item("operator:priya", "chat", "the body", sender="Priya", note="[runner] n")
+        self.assertTrue(envelope.render(item, now=NOW).endswith("\n\nthe body\n\n[runner] n"))
+        text = envelope.render(replace(item, context="[fw-recall] x"), now=NOW)
+        head, mark, tail = text.partition(envelope.CONTEXT_MARK)
+        self.assertTrue(mark)
+        self.assertIn("the body\n\n[runner] n", head)
+        self.assertEqual(tail.strip(), "[fw-recall] x")
+
+    def test_every_lane_carries_it(self):
+        from cousin_lib.runner.opencode import OpencodeRunner
+        from cousin_lib.runner.tmux_runner import TmuxRunner
+        row = dict(self.row(7200), id=1, thread_id="peer:toki", source="chat", sender="Toki",
+                   body="hi", attachments=[], message_id=None, context="[fw-recall] x")
+        note = envelope.waited_note(row)
+        item = OpencodeRunner._row_item(None, row)
+        self.assertEqual((item.note, item.context), (note, "[fw-recall] x"))
+        _first, body = TmuxRunner._render(SimpleNamespace(_cut_prefix=None), row, "n1")
+        self.assertEqual(body, "hi\n\n%s\n\n%s\n[fw-recall] x" % (note, envelope.CONTEXT_MARK))
 
 
 class TestRenderMessage(HermeticCase):

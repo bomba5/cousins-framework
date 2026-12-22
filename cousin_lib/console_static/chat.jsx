@@ -2075,6 +2075,7 @@ const RP_SYSTEM_LINES = {
   retry: p => ["rp-warn", "retry " + (p.attempt || 1) + (p.message ? " · " + rpCut(p.message, 140) : "")],
   stall: p => ["rp-warn", "stall · " + (p.site || "?") + (p.seconds != null ? " " + Math.round(p.seconds) + " s" : "") + (p.ongoing ? ", ongoing" : "")],
   stacks: p => ["rp-dim", "stacks written · " + rpCut(p.path || "?", 140)],
+  limit_told: p => ["rp-warn", "usage limit · told you once for account " + (p.account || "?")],
   store_busy: p => [p.ongoing ? "rp-warn" : "rp-dim", "store busy" + (p.seconds != null ? " " + Math.round(p.seconds) + " s" : "")
                     + (p.ongoing ? ", waiting" + (p.error ? " · " + rpCut(p.error, 140) : "") : ", claimed again")],
   permission_denied: p => ["rp-warn", "permission denied" + (p.tool_name ? " · " + p.tool_name : "")],
@@ -2309,7 +2310,7 @@ function rpModel(events) {
       return;
     }
     switch (k) {
-      case "rate_limit": strip.rate[p.type || "limit"] = p; return;
+      case "rate_limit": strip.rate[p.type || "limit"] = { ...p, at: ev.ts }; return;
       case "session_init":
         strip.session = { model: p.model || null, auth: p.apiKeySource == null ? null : (p.apiKeySource === "none" ? "your login" : "API key (" + p.apiKeySource + ")") };
         return;
@@ -2473,19 +2474,44 @@ function rpTok(n) {
 }
 
 const RP_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+function rpDayTime(ts) {
+  const d = new Date(ts * 1000);
+  return RP_DAYS[d.getDay()] + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+}
 // One quota window as the strip shows it: a label, a 0-100 fill, a level
-// (ok, warn, over) and when it resets, on this browser's clock.
+// (ok, warn, over), when it resets and when the number was seen, on this
+// browser's clock.
 function rpRate(type, p) {
   const label = type === "seven_day" ? "7-day" : type === "five_hour" ? "5-hour" : String(type).replace(/_/g, " ");
   const u = typeof p.utilization === "number" ? p.utilization : null;
-  const pct = u == null ? null : Math.max(0, Math.min(100, Math.round(u * 100)));
+  // a window that refuses turns is full, whatever number was seen before it
+  const full = p.status === "rejected" && !p.overage;
+  const pct = full ? 100 : u == null ? null : Math.max(0, Math.min(100, Math.round(u * 100)));
   const level = p.status === "rejected" || p.overage ? "over" : (p.status === "allowed_warning" || (pct != null && pct >= 80)) ? "warn" : "ok";
   let resets = null;
   if (p.resets_at) {
-    const d = new Date(p.resets_at * 1000);
-    resets = RP_DAYS[d.getDay()] + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+    resets = rpDayTime(p.resets_at);
   }
-  return { label, pct, level, resets };
+  const seen = !full && pct != null && p.utilization_at ? rpDayTime(p.utilization_at) : null;
+  return { label, pct, level, resets, seen };
+}
+
+// The windows the strip shows: the account's, as any cousin on it last heard
+// of them (the fleet row's `limits`), and this stream's own where newer. An
+// event without a number keeps the one its window had; a window that has
+// reset since says nothing any more.
+function rpRates(own, limits, now) {
+  const out = {};
+  const over = p => p.resets_at && p.resets_at <= now;
+  for (const l of limits || []) if (!over(l)) out[l.type] = l;
+  for (const t of Object.keys(own || {})) {
+    const mine = own[t], theirs = out[t];
+    if (over(mine)) continue;
+    if (theirs && !((mine.at || 0) > (theirs.at || 0))) continue;
+    const keep = theirs && theirs.resets_at === mine.resets_at && typeof mine.utilization !== "number";
+    out[t] = keep ? { ...mine, utilization: theirs.utilization, utilization_at: theirs.utilization_at } : mine;
+  }
+  return Object.keys(out).map(t => rpRate(t, out[t]));
 }
 
 // A turn's summary line from its result, usage, extract, propose and checkpoint.
@@ -2678,7 +2704,7 @@ function RunnerPaneView({ cousin, onClose, chatUser, chatHidden }) {
         <span style={{ flex: 1 }} />
         {onClose && <button className="btn ghost pane-x" onClick={onClose} title="collapse the pane">x</button>}
       </div>
-      <RpStrip strip={model.strip} now={now} raw={raw} setRaw={setRaw} />
+      <RpStrip strip={model.strip} limits={cousin && cousin.limits} now={now} raw={raw} setRaw={setRaw} />
       <div ref={listRef} className={"rp-list" + (raw ? "" : " rp-folded")} onScroll={onListScroll}>
         {raw ? events.map((ev, i) => (
           <div key={i} className={"runner-ev runner-ev-" + ev.kind + " rp-" + runnerKindClass(ev.kind)}>
@@ -2939,9 +2965,9 @@ function RpBgTasks({ strip }) {
   );
 }
 
-function RpStrip({ strip, now, raw, setRaw }) {
+function RpStrip({ strip, limits, now, raw, setRaw }) {
   const a = strip.activity;
-  const rates = Object.keys(strip.rate).map(t => rpRate(t, strip.rate[t]));
+  const rates = rpRates(strip.rate, limits, Date.now() / 1000);
   return (
     <div className="rp-strip">
       <span className={"rp-act" + (a ? " on" : "")}>
@@ -2950,7 +2976,7 @@ function RpStrip({ strip, now, raw, setRaw }) {
         {a && a.since ? <span className="rp-act-t">{rpElapsed(Math.max(0, now / 1000 - a.since))}</span> : null}
       </span>
       {rates.map(r => (
-        <span key={r.label} className={"rp-rate is-" + r.level} title={"Claude usage limit, " + r.label + " window" + (r.resets ? ", resets " + r.resets : "")}>
+        <span key={r.label} className={"rp-rate is-" + r.level} title={"Claude usage limit, " + r.label + " window" + (r.seen ? ", " + r.pct + "% seen " + r.seen : "") + (r.resets ? ", resets " + r.resets : "")}>
           {r.label}
           {r.pct != null && <span className="rp-bar"><span style={{ width: r.pct + "%" }} /></span>}
           {r.pct != null && <span>{r.pct}%</span>}

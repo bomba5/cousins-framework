@@ -17,6 +17,8 @@ CONTEXT_MARK = "--- context (not the sender's words) ---"
 # larger file (a phone photo) is handed over by path for the model's Read
 # tool, which downsizes it; the core has no image library to do it here.
 INLINE_IMAGE_MAX_BYTES = 3_700_000
+# A row that waited this long in the inbox says so (`waited_note`).
+WAITED_S = 600
 
 
 def _image_type(path):
@@ -35,6 +37,28 @@ def _too_big(path):
 
 def _read_marker(path):
     return "[image attached, too large to inline -> Read %s]" % path
+
+
+def _span(seconds):
+    minutes = int(seconds // 60)
+    if minutes < 60:
+        return "%d min" % minutes
+    hours, minutes = divmod(minutes, 60)
+    return "%d h %d min" % (hours, minutes) if hours < 48 else "%d days" % (hours // 24)
+
+
+def waited_note(row):
+    """What a claimed inbox row says when it waited, else "": the header's
+    time is when the row is read, so a message that lay there through a
+    usage limit, a stop or a long turn would read as just sent, and a
+    schedule as on time. Its own line under the body, never in the context
+    block: that one is recall, and a row that has it gets no other."""
+    created, claimed = row.get("created_at"), row.get("claimed_at")
+    if not created or not claimed or claimed - created < WAITED_S:
+        return ""
+    return ("[runner] this waited %s in the inbox: it came in at %s, so what it says may be"
+            " out of date." % (_span(claimed - created), datetime.fromtimestamp(
+                created, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")))
 
 
 def _header(item, now):
@@ -58,6 +82,8 @@ def is_envelope(text):
 
 def _text(item, now):
     parts = [_header(item, now), "", item.body]
+    if item.note:
+        parts += ["", item.note]
     if item.context:
         parts += ["", CONTEXT_MARK, item.context]
     return "\n".join(parts)

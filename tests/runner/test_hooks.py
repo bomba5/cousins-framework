@@ -10,7 +10,8 @@ import unittest
 from unittest import mock
 
 from cousin_lib import activity
-from cousin_lib.runner import hooks
+from cousin_lib.delivery import Item
+from cousin_lib.runner import envelope, hooks
 from cousin_lib.runner.envelope import CONTEXT_MARK
 from cousin_lib.runner.state import StateMachine
 from cousin_lib.runner.stream import EventStream
@@ -159,6 +160,19 @@ class TestRecall(HooksCase):
         self.assertEqual(out, {}); self.assertEqual(seen, [])
         recalls = [e["payload"] for e in self.stream.tail() if e["kind"] == "recall"]
         self.assertEqual(recalls, [{"hits": 0, "skipped": "context present"}])
+
+    def test_a_message_that_waited_is_recalled_like_any_other(self):
+        """The wait note is the runner's line, not recall the row carries."""
+        now = time.time()
+        note = envelope.waited_note({"created_at": now - 7200, "claimed_at": now})
+        self.assertTrue(note)
+        seen = []
+        cbs = hooks.callbacks(self.home, slug="wren", root=self.root, machine=self.machine,
+                              stream=self.stream, body_for_prompt=lambda p: "the pump",
+                              recall=lambda body: (seen.append(body), ("[fw-recall] x", 1))[1])
+        _run(cbs["UserPromptSubmit"](self._base("UserPromptSubmit", prompt=envelope.render(
+            Item("operator:priya", "chat", "the pump", sender="Priya", note=note))), None, {}))
+        self.assertEqual(seen, ["the pump"])
 
     def test_an_empty_body_is_not_searched(self):
         seen = []

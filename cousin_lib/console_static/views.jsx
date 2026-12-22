@@ -2127,7 +2127,10 @@ function fleetAttention(c) {
   if (r && r.alive) {
     if (r.state === "waiting_permission") return { level: "needs", why: "waiting for a permission" };
     if (r.state === "errored") return { level: "needs", why: "the runner errored" };
-    if (r.state === "rate_limited") return { level: "warn", why: "rate limited" };
+    if (r.state === "rate_limited") {
+      const stop = (c.limits || []).find(l => l.stopped && l.resets_at);
+      return { level: "warn", why: "rate limited" + (stop ? ", resets " + rpDayTime(stop.resets_at) : "") };
+    }
   }
   // open decisions wait on the operator while the cousin is not working
   // on something else (no runner state of its own: the row's count)
@@ -2157,6 +2160,30 @@ function fleetLoginWhy(l) {
 // stopped runner still waits for it at its next start.
 function fleetLoginWaits(cousins) {
   return (cousins || []).filter(c => !c.remote && c.loginRequired);
+}
+
+// The usage windows that stop turns now, one per account and window, each
+// with the cousins that wait on it. A window that is one model's own leaves
+// the account's other cousins running, so only the waiting ones are named.
+function fleetLimitStops(cousins) {
+  const out = {};
+  for (const c of cousins || []) {
+    if (c.remote) continue;
+    for (const l of c.limits || []) {
+      if (!l.stopped) continue;
+      const key = c.account + " " + l.type;
+      const row = out[key] = out[key] || { key, account: c.account, limit: l, waiting: [] };
+      if (c.runner && c.runner.alive && c.runner.state === "rate_limited") row.waiting.push(c.slug);
+    }
+  }
+  return Object.values(out);
+}
+
+function fleetLimitText(s) {
+  const r = rpRate(s.limit.type, s.limit);
+  const n = s.waiting.length;
+  return "account " + s.account + " is at its " + r.label + " usage limit" + (r.resets ? " until " + r.resets : "")
+    + " · " + (n ? n + (n === 1 ? " cousin waits: " : " cousins wait: ") + s.waiting.map(x => "@" + x).join(" ") : "no cousin waits");
 }
 
 // The row's state in words, with the colour that goes with them, the same
@@ -2389,6 +2416,17 @@ function HostView({ onOpen }) {
         </div>
       )}
 
+      {fleetLimitStops(cousins).length > 0 && (
+        <div className="ov-login" data-usage-limits>
+          {fleetLimitStops(cousins).map(s => (
+            <div key={s.key} className="ov-login-row">
+              <span className="led amber" />
+              <span>{fleetLimitText(s)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
       <div className="ov-stats" data-fleet-stats>
         <div className="ov-stat">
           <div className="eyebrow">running</div>
@@ -2557,5 +2595,5 @@ Object.assign(window, {
   JobsView, MemoryView, LoopsView, TokensView, TrackerView, SettingsView, AccountPanel, RestartPanel,
   HostView, CousinTag, Field, Stat, TRACKER_STATES,
   fleetRunnerKind, fleetAttention, fleetState, fleetOrder, fleetHealth, fleetNextFlip, nextFlip, fleetIn,
-  fleetLoginWhy, fleetLoginWaits, fleetDecisionsWhy,
+  fleetLoginWhy, fleetLoginWaits, fleetDecisionsWhy, fleetLimitStops, fleetLimitText,
 });

@@ -31,7 +31,8 @@ from pathlib import Path
 
 from cousin_lib.crashpoint import crashpoint
 from cousin_lib.delivery import DELIVERED, FAILED, QUEUED, Item
-from cousin_lib.runner import blocks, restart_note, transcript, tmux_hook, tmux_turn, wake
+from cousin_lib.runner import (blocks, envelope, restart_note, transcript, tmux_hook, tmux_turn,
+                               wake)
 from cousin_lib.runner.base import INTERRUPT, NO_TURN, Receipt, RunnerError
 from cousin_lib.runner.inbox import Inbox
 from cousin_lib.runner.state import StateMachine
@@ -1422,6 +1423,9 @@ class TmuxRunner:
         body = row.get("body") or ""
         if self._cut_prefix is not None:
             body = self._cut_prefix["text"] + "\n\n" + body
+        note = envelope.waited_note(row)
+        if note:
+            body += "\n\n" + note
         context = row.get("context") or ""
         if context:
             body += "\n\n--- context (not the sender's words) ---\n" + context

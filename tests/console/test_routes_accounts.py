@@ -13,7 +13,7 @@ import threading
 import time
 from unittest import mock
 
-from cousin_lib import accounts
+from cousin_lib import accounts, limits
 from cousin_lib.console import longop, routes_accounts
 from tests.console._harness import ConsoleCase
 from tests.test_accounts_login import CODE, LOGIN_SCREENS, TOKEN_SCREENS, URL, FakePty
@@ -196,6 +196,14 @@ class List(AccountsCase):
 class Models(AccountsCase):
     """Each account's model list (model_catalog): its summary in the list,
     and a refresh that fetches it now, in the account's own child."""
+
+    def test_the_list_carries_each_accounts_usage_windows(self):
+        limits.observe(self.root, "fleet", window="seven_day", status="allowed_warning",
+                       utilization=0.9, resets_at=time.time() + 3600)
+        rows = {a["name"]: a["limits"] for a in self.get("/api/accounts")[1]["accounts"]}
+        self.assertEqual([(w["type"], w["utilization"]) for w in rows["fleet"]],
+                         [("seven_day", 0.9)])
+        self.assertEqual(rows["host"], [])
 
     def test_the_list_carries_each_accounts_model_summary(self):
         from cousin_lib import model_catalog

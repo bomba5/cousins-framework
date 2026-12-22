@@ -11,6 +11,7 @@ is one awaited, structured tool call (tools.handoff); past the deadline
 the runner writes an emergency handoff from the session store's tail,
 marked degraded, and the generation still ends."""
 import asyncio
+import collections
 import json
 import shutil
 import time
@@ -28,6 +29,8 @@ COMPACT_MARGIN_TOKENS = 10_000  # roll over this far before the CLI would compac
 HYSTERESIS_POINTS = 10.0
 HYSTERESIS_TURNS = 5
 BEQUEST_CHARS = 120             # a reason longer than this, or multi-line, is a bequest
+REFUSAL_ROLLOVERS = 2           # rollovers off a fallback model, at most this many ...
+REFUSAL_WINDOW_S = 3600.0       # ... in this time
 
 
 def is_bequest(reason):
@@ -89,6 +92,108 @@ class Hysteresis:
         if low or self.turns >= HYSTERESIS_TURNS:
             self.armed = True
         return self.armed
+
+
+def moves_session(notice):
+    """Whether a `model_refusal_fallback` notice says the whole session is on
+    another model now. Scope `local` is a subagent's one answer."""
+    return (notice.get("scope") or "session") == "session" \
+        and (notice.get("direction") or "retry") == "retry"
+
+
+class RefusalFallback:
+    """A session the CLI moved off the cousin's own model. When the safety
+    filter stops a reply, the CLI retries it on a fallback model and keeps
+    the whole session there (its `model_refusal_fallback` notice,
+    `moves_session`). An account without an allowance for that model then fails
+    every turn, and any other cousin goes on as another model until its
+    next rollover. Only a new session starts on the own model with the
+    stopped reply out of its context: the same session put back on it is
+    stopped again.
+
+    So the end of the turn asks for a rollover, at most REFUSAL_ROLLOVERS
+    in REFUSAL_WINDOW_S: a digest that itself trips the filter must not
+    make new sessions without end. Past that the session stays where it
+    is, and a turn that ends after the window asks again. A limit of the
+    fallback model's alone holds neither (`wait_s`). In memory: a
+    restarted runner resumes on the own model, and starts at zero."""
+
+    def __init__(self, clock=time.monotonic):
+        self._clock = clock
+        self._model = None              # the model the last init named
+        self._own = None                # the one it named before the switch
+        self._asked = collections.deque()   # when a rollover was asked for
+        self.model = None               # the fallback model, while the session is on it
+        self.failing = False            # the last turn on it ended in an error
+        self._pending = self._held = self._go = False
+
+    def init(self, model):
+        """Every init: the model this CLI turn runs on. The own model again
+        (a reconnect, a resume, a switch back) ends the watch."""
+        if self.model is not None and model and model == self._own:
+            self._clear()
+        self._model = model or self._model
+
+    def noticed(self, data):
+        """The CLI's `model_refusal_fallback` notice."""
+        data = data or {}
+        if not moves_session(data):
+            return
+        if self.model is None:
+            self._own = self._model or data.get("original_model")
+        self.model = " ".join(str(data.get("fallback_model") or "another model").split())[:40]
+
+    def turn_done(self, failed):
+        """Once per result: (reason, None) when a rollover is due, (None,
+        seconds) the first time the limit holds one back, else (None, None).
+        `failed` is None for a turn that says nothing about its model."""
+        if self.model is None:
+            return None, None
+        if failed is not None:
+            self.failing = bool(failed)
+        if self._pending:
+            return None, None
+        now = self._clock()
+        while self._asked and now - self._asked[0] >= REFUSAL_WINDOW_S:
+            self._asked.popleft()
+        if len(self._asked) >= REFUSAL_ROLLOVERS:
+            said, self._held = self._held, True
+            return None, (None if said else REFUSAL_WINDOW_S - (now - self._asked[0]))
+        self._asked.append(now)
+        self._pending, self._held, self._go = True, False, True
+        return "the safety filter stopped a reply and moved this session to %s" % self.model, None
+
+    def unasked(self):
+        """The request turn_done just gave was not stored: no rollover ran,
+        so its slot is free again and the next turn's end asks."""
+        if self._pending:
+            self._asked.pop()
+        self._pending = self._go = False
+
+    def wait_s(self):
+        """How long a limit of the fallback model's alone holds the next
+        claim: not at all once a rollover off that model was asked for (its
+        handoff turn runs on the own model), until the next may be asked for
+        when one was held back, else to the limit's own end. Each request
+        passes one claim only: were its row gone, the rows behind it would
+        run into the same limit without a pause."""
+        if self._go:
+            self._go = False
+            return 0.0
+        if self._held:
+            return max(0.0, REFUSAL_WINDOW_S - (self._clock() - self._asked[0]))
+        return float("inf")
+
+    def rolled_over(self, *, kept=False):
+        """A rollover ended: a new session, or the old one `kept` (the new
+        one could not start), which may ask again."""
+        self._pending = self._go = False
+        if not kept:
+            self._clear()
+
+    def _clear(self):
+        self.model = self._own = None
+        self.failing = self._pending = self._held = self._go = False
 
 
 def handoff_request_text(reason):

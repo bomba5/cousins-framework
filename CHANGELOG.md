@@ -3,6 +3,31 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.25.0 - 2026-12-22
+
+### Added
+
+- **A cousin moved to a fallback model comes back by itself.** When the
+  safety filter stops a reply, the agent CLI answers with another model and
+  keeps the whole session on it. A cousin whose account has no allowance
+  for that model then failed every turn until somebody flipped it, and any
+  other went on as the wrong model for hours. The runner now asks for the
+  handoff at the end of that turn and starts a new session on the cousin's
+  own model, at most twice in an hour. The stopped message is not sent
+  again. A usage limit of the fallback model alone does not hold this back;
+  a limit of the whole account does. Only cousins on the `sdk` runner are
+  moved this way.
+- **The runner pane says what happened.** One line each for a stopped
+  reply and the model the session moved to, for a new session held back by
+  the limit of two, and for the switch back before the handoff. The
+  stream's `model_refusal_fallback` event names both models and the
+  category, never the text.
+
+### Fixed
+
+- **A usage limit names the model it refused.** On a session moved to a
+  fallback model, the notice in the chat named the cousin's own model.
+
 ## 4.24.1 - 2026-12-22
 
 ### Fixed

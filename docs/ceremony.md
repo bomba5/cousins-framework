@@ -140,6 +140,15 @@ session's state digest. A rollover happens:
   `cousin_lib/runner/rollover.py`); after one, pressure cannot trigger
   another until the context drops 10 points below the threshold or five turns
   pass;
+- when the model's safety filter stops a reply and the agent CLI moves the
+  session to a fallback model (`sdk` runner only): the CLI keeps the session
+  there, so the runner asks for a new one on the cousin's own model at the
+  end of that turn. The stopped message is not sent again. At most two such
+  rollovers in an hour (`REFUSAL_ROLLOVERS`, `REFUSAL_WINDOW_S` in
+  `cousin_lib/runner/rollover.py`); past that the session stays on the
+  fallback model, and a turn after the hour asks again. A usage limit of the
+  fallback model alone does not hold this rollover back, one of the whole
+  account does;
 - once a day at the cousin's flip time (the daily flip), unless its session
   started after that time that day, or the generation was idle: nothing
   but upkeep since it started (heartbeats, its boot, a flip, memory

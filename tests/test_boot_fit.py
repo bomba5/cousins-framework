@@ -42,7 +42,69 @@ class TestFit(HermeticCase):
         sections = {"a": "x" * 200}
         out = boot.fit(sections, self.BUDGETS, ["missing", "a"], 20)
         self.assertEqual(sections["a"], "x" * 200)
-        self.assertLessEqual(len(out["a"]), 10)
+        self.assertLessEqual(len(out["a"]), 20)
+
+    def test_a_victim_gives_what_the_total_is_over_by_and_no_more(self):
+        budgets = {"a": (100, 1000), "b": (100, 1000)}
+        out = boot.fit({"a": "x" * 900, "b": "y" * 900}, budgets, ["a", "b"], 1500)
+        self.assertEqual((len(out["a"]), len(out["b"])), (600, 900))
+        out = boot.fit({"a": "x" * 900, "b": "y" * 900}, budgets, ["a", "b"], 700)
+        self.assertEqual((len(out["a"]), len(out["b"])), (100, 600))
+
+
+class TestPackBlocks(unittest.TestCase):
+    """The blocks of a layer share its room."""
+
+    LONG = [("## one", ["- one %02d %s" % (i, "x" * 90) for i in range(40)], " (in one)"),
+            ("## two", ["- two %02d %s" % (i, "x" * 90) for i in range(40)], " (in two)"),
+            ("## tiny", ["- tiny a", "- tiny b"], " (in tiny)"),
+            ("## three", ["- three %02d %s" % (i, "x" * 90) for i in range(40)], " (in three)")]
+
+    @staticmethod
+    def shown(text):
+        return {name: text.count("- %s " % name) for name in ("one", "two", "tiny", "three")}
+
+    def test_every_long_block_gets_an_even_part_and_a_short_one_is_whole(self):
+        shown = self.shown(boot.pack_blocks(self.LONG, 4000))
+        self.assertEqual(shown["tiny"], 2)
+        self.assertGreater(shown["one"], 8)
+        self.assertLessEqual(max(shown[k] for k in ("one", "two", "three"))
+                             - min(shown[k] for k in ("one", "two", "three")), 1)
+
+    def test_what_a_short_block_leaves_goes_to_the_long_ones(self):
+        text = boot.pack_blocks([self.LONG[2], self.LONG[0]], 4000)
+        self.assertGreater(len(text), 3850)         # less than one entry unused
+        self.assertEqual(self.shown(text)["tiny"], 2)
+
+    def test_the_blocks_keep_their_order(self):
+        text = boot.pack_blocks(self.LONG, 2000)
+        at = [text.index(h) for h, *_ in self.LONG]
+        self.assertEqual(at, sorted(at))
+
+    def test_a_cap_bounds_its_block_and_the_rest_goes_to_the_others(self):
+        capped = self.LONG[0] + (500,)
+        text = boot.pack_blocks([capped, self.LONG[1]], 4000)
+        self.assertLessEqual(text.index("## two"), 502)
+        self.assertGreater(len(text), 3850)
+        self.assertLessEqual(boot.pack_blocks([capped, self.LONG[1]]).index("## two"), 502)
+
+    def test_no_room_asked_for_is_ever_exceeded(self):
+        for room in range(0, 5000, 7):
+            text = boot.pack_blocks(self.LONG, room)
+            self.assertLessEqual(len(text), room)
+            for line in text.splitlines():          # whole entries only
+                self.assertRegex(line, r"^$|^## |^- \w+ \d\d x{90}$|^- tiny [ab]$|^- \.\.\. \d+ more")
+
+    def test_a_heading_longer_than_the_room_takes_nothing_from_the_others(self):
+        long = ("## two\n\n" + "p" * 5000,) + self.LONG[1][1:]      # text above its first bullet
+        text = boot.pack_blocks([self.LONG[0], long, self.LONG[2], self.LONG[3]], 4000)
+        self.assertEqual(text, boot.pack_blocks([self.LONG[0], self.LONG[2], self.LONG[3]], 4000))
+        self.assertGreater(len(text), 3700)
+        self.assertEqual(boot.pack_blocks([long], 4000), "")
+
+    def test_all_of_it_without_a_limit(self):
+        self.assertEqual(self.shown(boot.pack_blocks(self.LONG)),
+                         {"one": 40, "two": 40, "tiny": 2, "three": 40})
 
 
 class RootCase(HermeticCase):

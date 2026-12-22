@@ -13,8 +13,12 @@ version:
   past the documented budget.
 - A truncation marker counts INSIDE the budget it truncates to. A
   marker appended beyond the slice leaves the section longer than its
-  budget, and the overflow loop then picks the same victim again,
-  forever.
+  budget, and the packet over its total.
+- A cut takes what is needed, from where it hurts least. A layer over
+  the total gives what the total is over by, not all it has above its
+  minimum, and inside a layer the blocks share the room: first come,
+  first served showed a new session two memory views and four empty
+  headings, and a long list of open loops without the handoff's position.
 - Degraded detection is per-layer explicit logic, never a substring
   scan over section text: the scan flagged healthy cousins every
   morning on legitimate fallback strings.
@@ -112,42 +116,55 @@ def _block_size(heading, kept_chars, kept_n, more, where):
 
 def pack_blocks(blocks, max_chars=None):
     """A layer as blocks of whole entries, within max_chars (None: all of
-    it). A block is (heading, entries, where[, cap[, reserve]]): each
-    keeps its first entries while they fit, never an entry cut in the
-    middle, and a block that left some out closes with the MORE line
-    naming how many and `where` they are. Room is held for every later
-    block's heading and that line, so a long first block never silences
-    the next; a later block with a `reserve` also has room held for its
-    first entry when that entry is no longer than the reserve. `cap`
-    bounds one block on its own. "" when nothing fits. Put the entries a
-    session needs most first."""
-    blocks = [tuple(b) + (None,) * (5 - len(b)) for b in blocks]
-    total = float("inf") if max_chars is None else max_chars
-    floor = []
-    for heading, entries, where, _cap, reserve in blocks:
-        bare = 2 + _block_size(heading, 0, 0, len(entries), where)
-        if reserve and entries and len(entries[0]) <= reserve:
-            bare = 2 + _block_size(heading, len(entries[0]), 1, len(entries) - 1, where)
-        floor.append(bare)
-    parts, used = [], 0
-    for n, (heading, entries, where, cap, _reserve) in enumerate(blocks):
-        room = total - used - (2 if parts else 0) - sum(floor[n + 1:])
-        if cap is not None:
-            room = min(room, cap)
-        kept_chars = 0
-        kept = []
-        for i, entry in enumerate(entries):
-            if _block_size(heading, kept_chars + len(entry), len(kept) + 1,
-                           len(entries) - i - 1, where) > room:
-                break
-            kept.append(entry)
-            kept_chars += len(entry)
-        block = _block(heading, kept, len(entries) - len(kept), where)
-        if not block or len(block) > room:
-            continue        # nothing to say, or not even the heading and its MORE line
-        used += (2 if parts else 0) + len(block)
-        parts.append(block)
-    return "\n\n".join(parts)
+    it). A block is (heading, entries, where[, cap]): each keeps its
+    first entries while they fit, never an entry cut in the middle, and a
+    block that left some out closes with the MORE line naming how many
+    and `where` they are. The room is shared: every block has its heading
+    and that line, the rest is split evenly, and what a short block does
+    not need goes to the longer ones, so no block silences another,
+    whichever comes first. When the headings alone are too much, the
+    longest go first and hold no room from the others. `cap` bounds one
+    block on its own. "" when nothing fits. Put the entries a session
+    needs most first."""
+    blocks = [tuple(b) + (None,) * (4 - len(b)) for b in blocks]
+    asks = []
+    for n, (heading, entries, where, cap) in enumerate(blocks):
+        full = _block_size(heading, sum(len(e) for e in entries), len(entries), 0, where)
+        bare = min(full, _block_size(heading, 0, 0, len(entries), where))
+        asks.append(((full if cap is None else min(full, cap)) - bare, n, bare))
+    # each block costs its text and a blank line; the first needs no blank line
+    left = (float("inf") if max_chars is None else max_chars) + 2
+    asks.sort(key=lambda ask: ask[2])
+    floors = sum(bare + 2 for _need, _n, bare in asks)
+    while floors > left:
+        floors -= asks.pop()[2] + 2
+    packed = {}
+    # the smallest need first: what it leaves is there for the next
+    for done, (_need, n, bare) in enumerate(sorted(asks)):
+        spare = max(left - floors, 0) / (len(asks) - done)
+        floors -= bare + 2
+        text = _pack_block(blocks[n], min(bare + spare, left - 2))
+        if text:
+            packed[n] = text
+            left -= len(text) + 2
+    return "\n\n".join(packed[n] for n in sorted(packed))
+
+
+def _pack_block(block, room):
+    """One block within `room` characters and its own cap; "" when not
+    even its heading and MORE line fit."""
+    heading, entries, where, cap = block
+    if cap is not None:
+        room = min(room, cap)
+    kept, kept_chars = [], 0
+    for i, entry in enumerate(entries):
+        if _block_size(heading, kept_chars + len(entry), len(kept) + 1,
+                       len(entries) - i - 1, where) > room:
+            break
+        kept.append(entry)
+        kept_chars += len(entry)
+    text = _block(heading, kept, len(entries) - len(kept), where)
+    return text if len(text) <= room else ""
 
 
 def _entries(text):
@@ -258,8 +275,8 @@ def generation_started(home):
 def _cut(cutters, name, text, max_chars, label):
     """`text` cut to max_chars: by the layer's own cutter when it has one
     (whole entries, never a slice), else by _truncate. A cutter that
-    returns more than it was given is sliced after all: the overflow loop
-    must see the layer at its budget or it picks it again, forever."""
+    returns more than it was given is sliced after all, or the packet
+    would end over its total."""
     cutter = (cutters or {}).get(name)
     if cutter is None:
         return _truncate(text, max_chars, label)
@@ -269,13 +286,14 @@ def _cut(cutters, name, text, max_chars, label):
 
 def fit(sections, budgets, order, total_max, cutters=None):
     """The budget engine. Every layer `budgets` names is cut to its
-    maximum; then victims in `order`, first to last, are cut to their
-    minimum, one per pass, until the total fits or every victim is at
-    its minimum. Pure: returns a new dict and never mutates `sections`;
-    a layer `budgets` does not name is never touched (the runner's law).
-    A layer in `HARD_LAYERS` is never cut. `cutters` maps a layer to a
-    function of a character budget that rebuilds it within it (the
-    calibration layer drops whole entries); any other layer is sliced.
+    maximum; then victims in `order`, first to last, give what the total
+    is over by, each down to its minimum at most, until the total fits or
+    every victim is at its minimum. Pure: returns a new dict and never
+    mutates `sections`; a layer `budgets` does not name is never touched
+    (the runner's law). A layer in `HARD_LAYERS` is never cut. `cutters`
+    maps a layer to a function of a character budget that rebuilds it
+    within it (the calibration layer drops whole entries); any other
+    layer is sliced.
     The module docstring's rules hold here; the runner's state digest
     calls this with the numbers and order above."""
     out = dict(sections)
@@ -284,16 +302,15 @@ def fit(sections, budgets, order, total_max, cutters=None):
             continue
         if name in out and len(out[name]) > max_chars:
             out[name] = _cut(cutters, name, out[name], max_chars, name)
-    while sum(len(v) for v in out.values()) > total_max:
-        for victim in order:
-            if victim not in out or victim not in budgets:
-                continue
-            if len(out[victim]) > budgets[victim][0]:
-                out[victim] = _cut(cutters, victim, out[victim], budgets[victim][0],
-                                   victim + " (overflow)")
-                break
-        else:
-            break  # everything at minimum; cannot shrink further
+    for victim in order:
+        over = sum(len(v) for v in out.values()) - total_max
+        if over <= 0:
+            break
+        if victim not in out or victim not in budgets:
+            continue
+        room = max(budgets[victim][0], len(out[victim]) - over)
+        if len(out[victim]) > room:
+            out[victim] = _cut(cutters, victim, out[victim], room, victim + " (overflow)")
     return out
 
 
@@ -374,8 +391,8 @@ def _open_loops_section(status):
 
 
 ACTIVE_STATE_DEGRADED = "(no active state - degraded boot)"
-# Room held for the handoff's first entry, its next action, beside a long
-# list of open loops; a longer one is cut to it (_handoff_entries).
+# The most the handoff's next action takes of its block: a longer one is cut
+# to it (_handoff_entries), so it fits even with the layer at its minimum.
 HANDOFF_RESERVE = 1200
 # The handoff's block in the active-state layer: its heading, where the rest
 # is, and its cap. An emergency handoff sizes its operator quotes by these
@@ -393,7 +410,8 @@ def handoff_room(lead):
     once the heading, the lead and a MORE line for the rest are counted.
     A paragraph that is not the file's last costs its length plus 2 (its
     own line break and the one joining it). Valid when the block gets its
-    full cap; a layer crowded by open loops can give it less."""
+    full cap: it does, beside any list of open loops, unless the layer
+    itself is cut to less than about twice that."""
     lead_chars = sum(len(p) + 1 for p in lead)
     used = _block_size(HANDOFF_HEADING, lead_chars, len(lead), _MORE_WORST, HANDOFF_WHERE)
     return HANDOFF_CAP - used - 1
@@ -462,10 +480,7 @@ def active_state_blocks(home, *, open_loops=_open_loops_section):
             blocks.append(("### STATUS.md", _paragraphs(status), " (in STATUS.md)", 1500))
     handoff = _read(Path(home) / "data" / "handoff.md")
     if handoff:
-        # the reserve keeps the handoff's first entry (its next action)
-        # beside a long list of open loops
-        blocks.append((HANDOFF_HEADING, _handoff_entries(handoff), HANDOFF_WHERE, HANDOFF_CAP,
-                       HANDOFF_RESERVE))
+        blocks.append((HANDOFF_HEADING, _handoff_entries(handoff), HANDOFF_WHERE, HANDOFF_CAP))
     return blocks
 
 
@@ -521,6 +536,43 @@ def _order_view(body, cited=""):
     return "\n".join(head + entries)
 
 
+RAW_HEADING = "### recent raw memory (newest first)"
+
+
+def _not_shown(entries, shown):
+    """The raw entries, newest first, without the topics a view line in
+    `shown` ({"- [topic] ": the line}) already tells: those whose newest
+    text is in that line. A view left behind by a failed distill hides
+    nothing newer."""
+    out, told = [], {}
+    for entry in entries:
+        head = next((h for h in shown if entry.startswith(h)), None)
+        if head is not None and head not in told:
+            told[head] = " ".join(entry[len(head):].split()) in shown[head]
+        if not told.get(head):
+            out.append(entry)
+    return out
+
+
+def pack_memories(blocks, max_chars=None):
+    """memory_blocks within max_chars, the recent raw entries without
+    those a view line in the packet already tells (_not_shown): they are
+    the same memory, and shown twice they cost another one its line."""
+    shown = {}
+    for line in pack_blocks(blocks, max_chars).splitlines():
+        meta = _LINE_LEVEL.match(line) and _LINE_META.search(line)
+        if meta and meta.group(2):
+            shown["- [%s] " % meta.group(2)] = line
+    lean = []
+    for heading, entries, *rest in blocks:
+        if heading == RAW_HEADING:
+            entries = _not_shown(entries, shown)
+            if not entries:
+                continue
+        lean.append((heading, entries, *rest))
+    return pack_blocks(lean, max_chars)
+
+
 def memory_blocks(home):
     """The memories layer as pack_blocks blocks: the durable floor
     (memory/distilled, regenerated from raw by its consumer, the state
@@ -573,7 +625,7 @@ def memory_blocks(home):
                              % (entry.get("topic", "?"),
                                 entry.get("content", "")[:200]))
         if lines:
-            blocks.append(("### recent raw memory (newest first)", lines[::-1],
+            blocks.append((RAW_HEADING, lines[::-1],
                            " (in memory/raw/; the memory tool's recall lists them)"))
         if held:
             blocks.append(("", ["%d memory entr%s held by the review gate, out of this"
@@ -588,7 +640,7 @@ def memory_blocks(home):
 
 
 def _memories(home, max_chars):
-    return pack_blocks(memory_blocks(home), max_chars)
+    return pack_memories(memory_blocks(home), max_chars)
 
 
 _FRONTMATTER = re.compile(r"\A---\n(.*?)\n---\n?", re.DOTALL)

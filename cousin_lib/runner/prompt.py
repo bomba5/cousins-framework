@@ -30,6 +30,7 @@ import os
 import re
 import tempfile
 from datetime import datetime, timezone
+from functools import partial
 from pathlib import Path
 
 from cousin_lib import boot, distill, memory, self_portrait, template_sync, trace
@@ -337,14 +338,15 @@ def state_digest(home, *, root, slug, generation=None):
         "memories": boot.memory_blocks(home),
         "shared_index": _shared_index_blocks(root),
     }
-    sections = {name: boot.pack_blocks(b) for name, b in blocks.items()}
+    cutters = {name: partial(boot.pack_memories if name == "memories" else boot.pack_blocks, b)
+               for name, b in blocks.items()}
+    sections = {name: whole() for name, whole in cutters.items()}
     if not sections["active_state"]:
         sections["active_state"] = boot.ACTIVE_STATE_DEGRADED
     degraded = [k for k in ("active_state", "trace_summary", "memories")
                 if boot._is_degraded(k, sections[k], sections)]
     if authored_identity(home, root=root)[1]:
         degraded.append("identity")
-    cutters = {name: (lambda n, b=b: boot.pack_blocks(b, n)) for name, b in blocks.items()}
     if sections["active_state"] == boot.ACTIVE_STATE_DEGRADED:
         del cutters["active_state"]
     sections = boot.fit(sections, DIGEST_BUDGETS, DIGEST_ORDER, DIGEST_MAX_CHARS,

@@ -12,7 +12,7 @@ import time
 import unittest
 from unittest import mock
 
-from cousin_lib import boot
+from cousin_lib import boot, distill
 from cousin_lib.boot import (
     _truncate,
     bump_generation,
@@ -176,3 +176,37 @@ class TestMemoryOrder(BootCase):
         self.assertIn("the tins moved", out)
         for noise in ("nothing came in", "job #3 done", "handoff written"):
             self.assertNotIn(noise, out)
+
+    def test_a_view_behind_raw_never_hides_the_newer_memory(self):
+        def note(hour, text):
+            raw = pathlib.Path(self.home) / "memory" / "raw"
+            raw.mkdir(parents=True, exist_ok=True)
+            with open(raw / "2026-10-09.jsonl", "a") as fh:
+                fh.write(json.dumps({"timestamp": "2026-10-09T%02d:00:00+00:00" % hour,
+                                     "topic": "valve", "content": text, "source": "remember"}) + "\n")
+        note(1, "the host runs with the\n  valve open")
+        distill.distill(self.home)
+        self.assertEqual(boot._memories(self.home, 20000).count("valve open"), 1)
+        note(2, "the host runs with the valve closed")          # and no distill after it
+        out = boot._memories(self.home, 20000)
+        self.assertIn("valve closed", out)
+        distill.distill(self.home)
+        out = boot._memories(self.home, 20000)
+        self.assertEqual((out.count("valve closed"), out.count("valve open")), (1, 0))
+
+    def test_a_memory_a_view_shows_is_not_shown_again_as_a_raw_line(self):
+        view = ("## project-facts.md", ["- [L2_TOOL] the pump runs (2 entries, 2026-10-09; topic: pump (cellar))",
+                                        "- [L3_COUSIN_CONCLUSION] the lamp is out (1 entry, 2026-10-08; topic: lamp)"],
+                " (in the view)")
+        raw = (boot.RAW_HEADING, ["- [pump (cellar)] the pump runs", "- [pump] another pump",
+                                  "- [lamp] the lamp is out", "- [pump (cellar)] the pump stood still"],
+               " (in raw)")
+        out = boot.pack_memories([view, raw])
+        self.assertEqual(out.split(boot.RAW_HEADING)[1].split(), "- [pump] another pump".split())
+        # a line the cut took out of the view stays in the raw list
+        out = boot.pack_memories([view + (150,), raw])
+        self.assertNotIn("topic: lamp", out)
+        self.assertIn("- [lamp] the lamp is out", out)
+        self.assertNotIn("the pump stood still", out)
+        # nothing left to say: no empty heading
+        self.assertNotIn(boot.RAW_HEADING, boot.pack_memories([view, (raw[0], raw[1][:1], raw[2])]))

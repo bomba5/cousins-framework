@@ -38,7 +38,7 @@ import tomllib
 from pathlib import Path
 
 from cousin_lib import jsonl
-from cousin_lib import accounts, model_catalog
+from cousin_lib import accounts, limits, model_catalog
 from cousin_lib.console import longop, router
 from cousin_lib.console.app import HttpError
 
@@ -236,13 +236,14 @@ def _secret(root, account):
     return state
 
 
-def _row(root, account, users, tables):
+def _row(root, account, users, tables, windows=None):
     entry = tables.get(account.name) if not account.implicit else None
     return {"name": account.name, "kind": account.kind, "implicit": account.implicit,
             "where": _where(root, account), "lanes": _lanes(account),
             "cousins": [slug for slug, _lane in users.get(account.name, [])],
             "entry": dict(entry) if isinstance(entry, dict) else None,
             "secret": _secret(root, account),
+            "limits": (limits.view(root) if windows is None else windows).get(account.name) or [],
             "models": model_catalog.summary(root, account.name)}
 
 
@@ -614,11 +615,11 @@ def register():
             known = accounts.load(root)
         except accounts.AccountsError as err:
             known, error = {}, str(err)
-        users, tables = _users(root), _raw_tables(root)
+        users, tables, windows = _users(root), _raw_tables(root), limits.view(root)
         listed = [_host()] + [known[n] for n in sorted(known)]
         kick_model_lists(req.server, [a.name for a in listed])
         return 200, {"ok": True, "error": error,
-                     "accounts": [_row(root, a, users, tables) for a in listed],
+                     "accounts": [_row(root, a, users, tables, windows) for a in listed],
                      "kinds": list(accounts.KINDS),
                      "fields": {k: sorted(v - {"kind"}) for k, v in accounts._ALLOWED.items()},
                      "timeout": accounts.CAPTURE_TTL_S}

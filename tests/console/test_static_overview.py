@@ -170,6 +170,30 @@ process.stdout.write(JSON.stringify({
         # a stopped cousin still waits for its login; a remote row has no file
         self.assertEqual(got["waits"], ["a", "b", "c"])
 
+    def test_a_usage_limit_names_the_account_the_reset_and_who_waits(self):
+        chat = _read("chat.jsx")
+        rates = chat[chat.index("const RP_DAYS"):chat.index("// A turn's summary line")]
+        got = self.run_node(rates + """
+const stop = {type: "seven_day", stopped: true, status: "rejected", resets_at: 1790733600};
+const free = {type: "seven_day", stopped: false, status: "allowed", resets_at: 1790733600};
+const row = (slug, account, state, limits) =>
+  ({slug, account, status: "running", runner: {alive: true, state}, limits});
+const rows = [row("a", "host", "rate_limited", [stop]), row("b", "host", "idle", [stop]),
+              row("c", "host", "rate_limited", [stop]), row("d", "fleet", "idle", [free]),
+              {slug: "e", remote: true, limits: [stop]}, {slug: "f"}];
+process.stdout.write(JSON.stringify({
+  stops: fleetLimitStops(rows).map(s => [s.account, s.waiting]),
+  text: fleetLimitText(fleetLimitStops(rows)[0]),
+  quiet: fleetLimitText(fleetLimitStops([rows[1]])[0]),
+  att: [rows[0], row("g", "x", "rate_limited", [])].map(r => fleetAttention(r).why),
+}));""")
+        self.assertEqual(got["stops"], [["host", ["a", "c"]]])
+        self.assertRegex(got["text"], r"^account host is at its 7-day usage limit until \w{3}"
+                                      r" \d\d:\d\d · 2 cousins wait: @a @c$")
+        self.assertTrue(got["quiet"].endswith("no cousin waits"), got["quiet"])
+        self.assertRegex(got["att"][0], r"^rate limited, resets \w{3} \d\d:\d\d$")
+        self.assertEqual(got["att"][1], "rate limited")
+
     def test_a_failing_runner_needs_you_and_says_why(self):
         """A runner the supervisor left down `failing` is not an
         operator's stop: it asks for a person, with the supervisor's reason."""

@@ -10,8 +10,11 @@ try:
 except ImportError:
     raise unittest.SkipTest("claude-agent-sdk not installed")
 
+from cousin_lib import limits
 from cousin_lib.delivery import Item
+from cousin_lib.runner import envelope
 from cousin_lib.runner.sdk import SdkRunner
+from cousin_lib.server.storage import ChatStore
 from tests._hermetic import HermeticCase
 from tests.runner._home import temp_home
 from tests.runner.test_sdk import ScriptedClient, assistant, init_msg, result
@@ -77,6 +80,51 @@ class TestRateLimited(HermeticCase):
         self.assertIn("idle", st[i + 1:])
         payload = [e["payload"] for e in r.events() if e["kind"] == "rate_limit"][0]
         self.assertEqual(payload["status"], "rejected"); self.assertIsNotNone(payload["resets_at"])
+
+    def chat(self, r):
+        store = ChatStore(r.home / "data" / "chat.db")
+        try:
+            got = store.history("priya")
+        finally:
+            store.close()
+        return got["messages"] if isinstance(got, dict) else got
+
+    def test_a_stop_is_told_once_in_the_operators_chat_and_noted_for_the_account(self):
+        r = self.build([init_msg(), _limit("rejected", resets_in=2.0), _limit("rejected", 2.0),
+                        result(is_error=True)])
+        with open(r.home / "cousin.toml", "a") as f:
+            f.write('\n[operator]\nname = "Priya"\n')
+        r.start()
+        rec = r.enqueue(Item("operator:priya", "chat", "hi", sender="Priya"))
+        self.assertTrue(_wait(lambda: any(e["payload"].get("subtype") == "limit_told"
+                                          for e in r.events())))
+        self.assertTrue(limits.view(r.root)["host"][0]["stopped"])
+        self.assertTrue(_wait(lambda: r.inbox.get(rec.inbox_id)["outcome"] == "delivered", 15))
+        said = [m for m in self.chat(r) if m["user"] == "cousin-runner"]
+        self.assertEqual(len(said), 1, said)
+        self.assertIn("usage limit", json.dumps(said))
+        self.assertEqual([e for e in r.events() if e["kind"] == "error"], [])
+
+    def test_a_notice_that_fails_is_an_error_event_and_the_wait_goes_on(self):
+        r = self.build([init_msg(), _limit("rejected"), result(is_error=True)])
+        with mock.patch.object(limits, "tell_operator", side_effect=OSError("disk full")):
+            r.start()
+            rec = r.enqueue(Item("operator:priya", "chat", "hi", sender="Priya"))
+            self.assertTrue(_wait(lambda: r.inbox.get(rec.inbox_id)["outcome"] == "delivered", 15))
+        errors = [e["payload"]["error"] for e in r.events() if e["kind"] == "error"]
+        self.assertEqual(errors, ["usage limit notice: OSError: disk full"])
+
+    def test_a_row_that_waited_out_the_limit_says_so_in_its_turn(self):
+        r = self.build([init_msg(), assistant(text="ok"), result()])
+        rec = r.enqueue(Item("operator:priya", "chat", "is it on time", sender="Priya"))
+        with r.inbox._db() as conn:
+            conn.execute("UPDATE inbox SET created_at = created_at - 7200 WHERE id = ?",
+                         (rec.inbox_id,))
+        r.start()
+        self.assertTrue(_wait(lambda: r.inbox.get(rec.inbox_id)["outcome"] == "delivered", 15))
+        sent = json.dumps(self.client.queries, default=str)
+        self.assertIn("[runner] this waited 2 h 0 min in the inbox", sent)
+        self.assertNotIn(envelope.CONTEXT_MARK, sent)    # not recall: the hook still adds that
 
     def test_no_row_is_claimed_while_limited(self):
         r = self.build([init_msg(), _limit("rejected", resets_in=2.0), result(is_error=True)])

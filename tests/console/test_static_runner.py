@@ -585,6 +585,35 @@ process.stdout.write(JSON.stringify({
                                         "the CLI's stream ended between turns"])
         self.assertEqual(got["turns"], 2)
 
+    def test_the_strip_shows_the_accounts_windows_whoever_heard_of_them(self):
+        got = self.run_node("""
+const R = 1790733600;
+const theirs = {type: "seven_day", status: "allowed_warning", utilization: 0.95, utilization_at: 50, resets_at: R, at: 100};
+const show = (own, limits, now) => rpRates(own, limits, now || R - 3600).map(r => [r.label, r.pct, r.level]);
+process.stdout.write(JSON.stringify({
+  other: show({}, [theirs]),
+  older: show({seven_day: {status: "allowed", resets_at: R, at: 90}}, [theirs]),
+  newer: show({seven_day: {status: "allowed", resets_at: R, at: 110}}, [theirs]),
+  next: show({seven_day: {status: "allowed", resets_at: R + 7, at: 110}}, [theirs]),
+  own: show({five_hour: {status: "rejected", at: 1}}, undefined),
+  full: rpRates({}, [{...theirs, status: "rejected"}], 1)[0],
+  absorbed: show({}, [{...theirs, status: "rejected", overage: true}]),
+  seen: rpRates({}, [theirs], 1)[0].seen !== null,
+  reset: show({seven_day: {status: "rejected", resets_at: R, at: 110}, five_hour: {status: "rejected", at: 1}}, [theirs], R),
+}));""")
+        self.assertEqual(got["other"], [["7-day", 95, "warn"]])
+        self.assertEqual(got["older"], [["7-day", 95, "warn"]])
+        # a newer event with no number keeps its window's last one
+        self.assertEqual(got["newer"], [["7-day", 95, "warn"]])
+        self.assertEqual(got["next"], [["7-day", None, "ok"]])
+        self.assertEqual(got["own"], [["5-hour", 100, "over"]])
+        # a window that refuses turns is full, not at the number before the stop
+        self.assertEqual((got["full"]["pct"], got["full"]["seen"]), (100, None))
+        self.assertEqual(got["absorbed"], [["7-day", 95, "over"]])
+        self.assertTrue(got["seen"])
+        # a window that has reset says nothing any more, whoever heard of it
+        self.assertEqual(got["reset"], [["5-hour", 100, "over"]])
+
     def test_the_strip_reads_the_runner_now(self):
         got = self.run_node(self.EVENTS + """
 const done = rpModel(evs).strip;

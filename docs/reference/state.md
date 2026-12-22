@@ -125,6 +125,7 @@ built from it.
 | `data/outbox.db`, `data/inbound-seen.db` | transactional | `outbox`, `peer_inbound` | messages to and from other installs, deduplicated by id |
 | `data/trace-ledger.db` | raw event | `trace` | the tool trace the boot packet summarizes |
 | `data/health.json` | transactional | `health` | the last health pass |
+| `data/limits.json` | transactional | `limits` | per account, what its usage windows last said, and whether the operator was told of a stop |
 | `data/lifecycle/audit.jsonl`, `data/system/audit.jsonl`, `data/accounts/audit.jsonl` | raw event | `lifecycle`, the console | what was done to cousins, the system and accounts |
 | `data/tool-surface.md` | projection | `tool_surface` | from the installed entry points |
 | `data/upgrade.json` | transactional | `upgrade_switch` | a release switch in progress and its restarts |

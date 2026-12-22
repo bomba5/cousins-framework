@@ -42,7 +42,8 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from cousin_lib import accounts, boot, handover, review_gate, session, skills, skills_hint, usage
+from cousin_lib import (accounts, boot, handover, limits, review_gate, session, skills,
+                        skills_hint, usage)
 from cousin_lib.crashpoint import crashpoint
 from cousin_lib.delivery import DELIVERED, FAILED, QUEUED, DeliveryError, Item, parse_thread
 from cousin_lib.runner import (approve, auth, config_watch, cost_cap, envelope, extract, hooks,
@@ -1872,6 +1873,10 @@ class SdkRunner:
         self.stream.append("rate_limit", {"status": info.status, "resets_at": info.resets_at,
                                           "type": info.rate_limit_type,
                                           "utilization": info.utilization, "overage": overage})
+        # a file under a lock, and maybe a chat row: never on the reader's path
+        asyncio.get_running_loop().run_in_executor(None, self._share_limit, dict(
+            window=info.rate_limit_type, status=info.status, resets_at=info.resets_at,
+            utilization=info.utilization, overage=overage, model=self.model, at=time.time()))
         if info.status != "rejected" or overage:
             return          # a warning, or a rejection the overage absorbs
         self._limited_until = float(info.resets_at or (time.time() + 60))
@@ -1879,6 +1884,22 @@ class SdkRunner:
             if self.machine.state == "running":
                 self.machine.to("rate_limited", "resets at %s" % datetime.fromtimestamp(
                     self._limited_until, timezone.utc).strftime("%H:%M:%S UTC"))
+
+    def _share_limit(self, seen):
+        """The window for every cousin on the account (limits.py), and the
+        one notice when it stops turns. A failure is an `error` event: it
+        never fails the turn."""
+        slug, account = self.tool_context.slug, self.account.name
+        window = seen["window"] or "limit"
+        try:
+            if limits.observe(self.root, account, **seen, tell=lambda row: limits.tell_operator(
+                    self.home, slug, account, window, row)):
+                self.stream.append("system", {"subtype": "limit_told", "account": account,
+                                              "window": window,
+                                              "resets_at": seen["resets_at"]})
+        except Exception as exc:  # noqa: BLE001 - recorded; the wait does not depend on it
+            self.stream.append("error", {"error": "usage limit notice: %s: %s"
+                                         % (type(exc).__name__, exc)})
 
     async def _wait_rate_limit(self):
         """Claim nothing until the window reopens. Every claim waits here:
@@ -1946,7 +1967,8 @@ class SdkRunner:
     def _row_item(self, row):
         return Item(thread_id=row["thread_id"], source=row["source"], body=row["body"],
                     sender=row["sender"], attachments=tuple(row["attachments"]),
-                    context=row["context"], message_id=row["message_id"])
+                    context=row["context"], message_id=row["message_id"],
+                    note=envelope.waited_note(row))
 
     def _prepare(self, row):
         """The row's message and the exact text its echo will carry,

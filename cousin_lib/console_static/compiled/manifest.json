@@ -2,8 +2,8 @@
  "esbuild": "esbuild@0.25.10",
  "files": {
   "accounts.jsx": {
-   "output": "81cb58a2988b",
-   "source": "2f462811ce21"
+   "output": "70fffda4c68f",
+   "source": "aa04bd717bd1"
   },
   "agent.jsx": {
    "output": "bc67576b1e21",
@@ -14,8 +14,8 @@
    "source": "f4e52d8d860e"
   },
   "chat.jsx": {
-   "output": "25c99f9eefed",
-   "source": "175f9eed9767"
+   "output": "a8577600859d",
+   "source": "33dc57070f70"
   },
   "cousins.jsx": {
    "output": "a9e86356f74e",
@@ -70,8 +70,8 @@
    "source": "661508138dc9"
   },
   "views.jsx": {
-   "output": "a20183e8c898",
-   "source": "e86a7b17158c"
+   "output": "a7cdc1c73e82",
+   "source": "fa17557cf94a"
   }
  },
  "target": "es2020"

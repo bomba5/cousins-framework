@@ -1891,6 +1891,7 @@ const RP_SYSTEM_LINES = {
   retry: (p) => ["rp-warn", "retry " + (p.attempt || 1) + (p.message ? " · " + rpCut(p.message, 140) : "")],
   stall: (p) => ["rp-warn", "stall · " + (p.site || "?") + (p.seconds != null ? " " + Math.round(p.seconds) + " s" : "") + (p.ongoing ? ", ongoing" : "")],
   stacks: (p) => ["rp-dim", "stacks written · " + rpCut(p.path || "?", 140)],
+  limit_told: (p) => ["rp-warn", "usage limit · told you once for account " + (p.account || "?")],
   store_busy: (p) => [p.ongoing ? "rp-warn" : "rp-dim", "store busy" + (p.seconds != null ? " " + Math.round(p.seconds) + " s" : "") + (p.ongoing ? ", waiting" + (p.error ? " · " + rpCut(p.error, 140) : "") : ", claimed again")],
   permission_denied: (p) => ["rp-warn", "permission denied" + (p.tool_name ? " · " + p.tool_name : "")],
   resume_failed: (p) => ["rp-warn", "resume failed" + (p.error ? " · " + rpCut(p.error, 140) : "")],
@@ -2123,7 +2124,7 @@ function rpModel(events) {
     }
     switch (k) {
       case "rate_limit":
-        strip.rate[p.type || "limit"] = p;
+        strip.rate[p.type || "limit"] = { ...p, at: ev.ts };
         return;
       case "session_init":
         strip.session = { model: p.model || null, auth: p.apiKeySource == null ? null : p.apiKeySource === "none" ? "your login" : "API key (" + p.apiKeySource + ")" };
@@ -2306,17 +2307,35 @@ function rpTok(n) {
   return String(n);
 }
 const RP_DAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+function rpDayTime(ts) {
+  const d = new Date(ts * 1e3);
+  return RP_DAYS[d.getDay()] + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+}
 function rpRate(type, p) {
   const label = type === "seven_day" ? "7-day" : type === "five_hour" ? "5-hour" : String(type).replace(/_/g, " ");
   const u = typeof p.utilization === "number" ? p.utilization : null;
-  const pct = u == null ? null : Math.max(0, Math.min(100, Math.round(u * 100)));
+  const full = p.status === "rejected" && !p.overage;
+  const pct = full ? 100 : u == null ? null : Math.max(0, Math.min(100, Math.round(u * 100)));
   const level = p.status === "rejected" || p.overage ? "over" : p.status === "allowed_warning" || pct != null && pct >= 80 ? "warn" : "ok";
   let resets = null;
   if (p.resets_at) {
-    const d = new Date(p.resets_at * 1e3);
-    resets = RP_DAYS[d.getDay()] + " " + String(d.getHours()).padStart(2, "0") + ":" + String(d.getMinutes()).padStart(2, "0");
+    resets = rpDayTime(p.resets_at);
   }
-  return { label, pct, level, resets };
+  const seen = !full && pct != null && p.utilization_at ? rpDayTime(p.utilization_at) : null;
+  return { label, pct, level, resets, seen };
+}
+function rpRates(own, limits, now) {
+  const out = {};
+  const over = (p) => p.resets_at && p.resets_at <= now;
+  for (const l of limits || []) if (!over(l)) out[l.type] = l;
+  for (const t of Object.keys(own || {})) {
+    const mine = own[t], theirs = out[t];
+    if (over(mine)) continue;
+    if (theirs && !((mine.at || 0) > (theirs.at || 0))) continue;
+    const keep = theirs && theirs.resets_at === mine.resets_at && typeof mine.utilization !== "number";
+    out[t] = keep ? { ...mine, utilization: theirs.utilization, utilization_at: theirs.utilization_at } : mine;
+  }
+  return Object.keys(out).map((t) => rpRate(t, out[t]));
 }
 function rpFooterParts(meta) {
   const m = meta || {}, r = m.result || {};
@@ -2478,7 +2497,7 @@ function RunnerPaneView({ cousin, onClose, chatUser, chatHidden }) {
   };
   const unsupported = runner.unsupported || [];
   const turnLive = live.alive && (live.state === "running" || live.state === "waiting_permission");
-  return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "pane-hdr" }, /* @__PURE__ */ React.createElement("span", { className: "led " + (!live.alive ? "gray" : live.state === "waiting_permission" ? "amber" : "green") + (turnLive && live.state === "running" ? " pulse" : "") }), /* @__PURE__ */ React.createElement("span", { className: "pane-title" }, "Reasoning"), /* @__PURE__ */ React.createElement("span", { className: "pane-chip" }, "runner ", runner.kind || "?"), /* @__PURE__ */ React.createElement("span", { style: { color: status === "live" ? "var(--green)" : "var(--amber)" } }, status), /* @__PURE__ */ React.createElement("span", { style: { color: "var(--fg-1)" } }, !live.alive ? "not running (last: " + (live.state || "none") + ")" : (live.state || "no state yet").replace(/_/g, " ")), unsupported.length > 0 && /* @__PURE__ */ React.createElement("span", null, "unsupported: ", unsupported.join(", ")), /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }), onClose && /* @__PURE__ */ React.createElement("button", { className: "btn ghost pane-x", onClick: onClose, title: "collapse the pane" }, "x")), /* @__PURE__ */ React.createElement(RpStrip, { strip: model.strip, now, raw, setRaw }), /* @__PURE__ */ React.createElement("div", { ref: listRef, className: "rp-list" + (raw ? "" : " rp-folded"), onScroll: onListScroll }, raw ? events.map((ev, i) => /* @__PURE__ */ React.createElement("div", { key: i, className: "runner-ev runner-ev-" + ev.kind + " rp-" + runnerKindClass(ev.kind) }, /* @__PURE__ */ React.createElement("span", { className: "rp-kind" }, ev.kind), /* @__PURE__ */ React.createElement("div", { className: "rp-body" }, rpRowBody(ev)))) : model.rows.map((row) => /* @__PURE__ */ React.createElement(
+  return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "pane-hdr" }, /* @__PURE__ */ React.createElement("span", { className: "led " + (!live.alive ? "gray" : live.state === "waiting_permission" ? "amber" : "green") + (turnLive && live.state === "running" ? " pulse" : "") }), /* @__PURE__ */ React.createElement("span", { className: "pane-title" }, "Reasoning"), /* @__PURE__ */ React.createElement("span", { className: "pane-chip" }, "runner ", runner.kind || "?"), /* @__PURE__ */ React.createElement("span", { style: { color: status === "live" ? "var(--green)" : "var(--amber)" } }, status), /* @__PURE__ */ React.createElement("span", { style: { color: "var(--fg-1)" } }, !live.alive ? "not running (last: " + (live.state || "none") + ")" : (live.state || "no state yet").replace(/_/g, " ")), unsupported.length > 0 && /* @__PURE__ */ React.createElement("span", null, "unsupported: ", unsupported.join(", ")), /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }), onClose && /* @__PURE__ */ React.createElement("button", { className: "btn ghost pane-x", onClick: onClose, title: "collapse the pane" }, "x")), /* @__PURE__ */ React.createElement(RpStrip, { strip: model.strip, limits: cousin && cousin.limits, now, raw, setRaw }), /* @__PURE__ */ React.createElement("div", { ref: listRef, className: "rp-list" + (raw ? "" : " rp-folded"), onScroll: onListScroll }, raw ? events.map((ev, i) => /* @__PURE__ */ React.createElement("div", { key: i, className: "runner-ev runner-ev-" + ev.kind + " rp-" + runnerKindClass(ev.kind) }, /* @__PURE__ */ React.createElement("span", { className: "rp-kind" }, ev.kind), /* @__PURE__ */ React.createElement("div", { className: "rp-body" }, rpRowBody(ev)))) : model.rows.map((row) => /* @__PURE__ */ React.createElement(
     RpRow,
     {
       key: row.key,
@@ -2644,10 +2663,10 @@ function RpBgTasks({ strip }) {
     strip.bg === 1 ? "task" : "tasks"
   ), open && /* @__PURE__ */ React.createElement("div", { className: "rp-tasks", role: "dialog", "aria-label": "background tasks" }, list.running.map((t) => /* @__PURE__ */ React.createElement("div", { key: t.id, className: "rp-task", title: t.desc }, /* @__PURE__ */ React.createElement("span", { className: "rp-spin" }), /* @__PURE__ */ React.createElement("span", { className: "rp-task-desc" }, t.desc || t.id), /* @__PURE__ */ React.createElement("span", { className: "rp-chip" }, rpTaskType(t.type)), t.tool && /* @__PURE__ */ React.createElement("span", { className: "rp-dim" }, rpToolLabel(t.tool).name), /* @__PURE__ */ React.createElement("span", { className: "rp-task-t" }, t.started ? rpElapsed(Math.max(0, secs - t.started)) : ""))), strip.bgUntracked > 0 && /* @__PURE__ */ React.createElement("div", { className: "rp-task rp-dim" }, strip.bgUntracked, " started with no details (recorded before 1.27)"), list.running.length === 0 && strip.bgUntracked === 0 && /* @__PURE__ */ React.createElement("div", { className: "rp-task rp-dim" }, "none running"), list.ended.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "rp-tasks-sep" }, "ended"), list.ended.map((t) => /* @__PURE__ */ React.createElement("div", { key: t.id, className: "rp-task is-ended", title: t.summary || t.desc }, /* @__PURE__ */ React.createElement("span", { className: "rp-mark " + (t.status === "completed" ? "rp-ok" : t.status === "failed" || t.status === "lost" ? "rp-err" : "rp-dim") }, t.status === "completed" ? "✓" : t.status === "failed" || t.status === "lost" ? "✗" : "■"), /* @__PURE__ */ React.createElement("span", { className: "rp-task-desc" }, t.desc || t.id), /* @__PURE__ */ React.createElement("span", { className: "rp-dim" }, t.status), /* @__PURE__ */ React.createElement("span", { className: "rp-task-t" }, fmtAgoShort(secs - t.ended))))));
 }
-function RpStrip({ strip, now, raw, setRaw }) {
+function RpStrip({ strip, limits, now, raw, setRaw }) {
   const a = strip.activity;
-  const rates = Object.keys(strip.rate).map((t) => rpRate(t, strip.rate[t]));
-  return /* @__PURE__ */ React.createElement("div", { className: "rp-strip" }, /* @__PURE__ */ React.createElement("span", { className: "rp-act" + (a ? " on" : "") }, a ? /* @__PURE__ */ React.createElement("span", { className: "rp-spin" }) : /* @__PURE__ */ React.createElement("span", { className: "rp-idle-dot" }), a ? a.kind === "tool" ? a.name : RP_ACT_LABEL[a.kind] || a.kind : (strip.state || "idle").replace(/_/g, " "), a && a.since ? /* @__PURE__ */ React.createElement("span", { className: "rp-act-t" }, rpElapsed(Math.max(0, now / 1e3 - a.since))) : null), rates.map((r) => /* @__PURE__ */ React.createElement("span", { key: r.label, className: "rp-rate is-" + r.level, title: "Claude usage limit, " + r.label + " window" + (r.resets ? ", resets " + r.resets : "") }, r.label, r.pct != null && /* @__PURE__ */ React.createElement("span", { className: "rp-bar" }, /* @__PURE__ */ React.createElement("span", { style: { width: r.pct + "%" } })), r.pct != null && /* @__PURE__ */ React.createElement("span", null, r.pct, "%"), r.resets && /* @__PURE__ */ React.createElement("span", { className: "rp-dim" }, "resets ", r.resets))), strip.session && strip.session.model && /* @__PURE__ */ React.createElement("span", { className: "rp-chip" + (strip.session.auth && strip.session.auth !== "your login" ? " is-warn" : ""), title: "from the session's init: model and where its credentials come from" }, strip.session.model.replace(/^claude-/, ""), strip.session.auth ? " · " + strip.session.auth : ""), strip.auth && /* @__PURE__ */ React.createElement("span", { className: "rp-chip is-err", title: rpAuthLine(strip.auth).text }, "login required"), strip.turns > 0 && /* @__PURE__ */ React.createElement("span", { className: "rp-dim", title: "tokens and estimated cost of the turns in this view" }, strip.turns, " ", strip.turns === 1 ? "turn" : "turns", " · ", rpTok(strip.tokens), " tok", strip.cost ? " · $" + strip.cost.toFixed(2) : ""), /* @__PURE__ */ React.createElement(RpBgTasks, { strip }), /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }), /* @__PURE__ */ React.createElement("label", { className: "rp-raw", title: "one row per stream event, as it arrives" }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: raw, onChange: (e) => setRaw(e.target.checked) }), " raw"));
+  const rates = rpRates(strip.rate, limits, Date.now() / 1e3);
+  return /* @__PURE__ */ React.createElement("div", { className: "rp-strip" }, /* @__PURE__ */ React.createElement("span", { className: "rp-act" + (a ? " on" : "") }, a ? /* @__PURE__ */ React.createElement("span", { className: "rp-spin" }) : /* @__PURE__ */ React.createElement("span", { className: "rp-idle-dot" }), a ? a.kind === "tool" ? a.name : RP_ACT_LABEL[a.kind] || a.kind : (strip.state || "idle").replace(/_/g, " "), a && a.since ? /* @__PURE__ */ React.createElement("span", { className: "rp-act-t" }, rpElapsed(Math.max(0, now / 1e3 - a.since))) : null), rates.map((r) => /* @__PURE__ */ React.createElement("span", { key: r.label, className: "rp-rate is-" + r.level, title: "Claude usage limit, " + r.label + " window" + (r.seen ? ", " + r.pct + "% seen " + r.seen : "") + (r.resets ? ", resets " + r.resets : "") }, r.label, r.pct != null && /* @__PURE__ */ React.createElement("span", { className: "rp-bar" }, /* @__PURE__ */ React.createElement("span", { style: { width: r.pct + "%" } })), r.pct != null && /* @__PURE__ */ React.createElement("span", null, r.pct, "%"), r.resets && /* @__PURE__ */ React.createElement("span", { className: "rp-dim" }, "resets ", r.resets))), strip.session && strip.session.model && /* @__PURE__ */ React.createElement("span", { className: "rp-chip" + (strip.session.auth && strip.session.auth !== "your login" ? " is-warn" : ""), title: "from the session's init: model and where its credentials come from" }, strip.session.model.replace(/^claude-/, ""), strip.session.auth ? " · " + strip.session.auth : ""), strip.auth && /* @__PURE__ */ React.createElement("span", { className: "rp-chip is-err", title: rpAuthLine(strip.auth).text }, "login required"), strip.turns > 0 && /* @__PURE__ */ React.createElement("span", { className: "rp-dim", title: "tokens and estimated cost of the turns in this view" }, strip.turns, " ", strip.turns === 1 ? "turn" : "turns", " · ", rpTok(strip.tokens), " tok", strip.cost ? " · $" + strip.cost.toFixed(2) : ""), /* @__PURE__ */ React.createElement(RpBgTasks, { strip }), /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }), /* @__PURE__ */ React.createElement("label", { className: "rp-raw", title: "one row per stream event, as it arrives" }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: raw, onChange: (e) => setRaw(e.target.checked) }), " raw"));
 }
 const _REVEALED = window.__bubbleRevealed = window.__bubbleRevealed || /* @__PURE__ */ new Set();
 const _GLITCH_GLYPHS = "▓▒░█▚▞▛▜▟▙▂▅▆▇╬╫╪╧╦╩═║╠╣╔╗╚╝#@%&*+=/\\<>";

@@ -3,6 +3,26 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.24.0 - 2026-12-22
+
+### Added
+
+- **You are told when an account reaches its usage limit.** Its cousins
+  went quiet until the reset, for up to a day, and nothing said why. The
+  first one it stops now writes one chat message with the reset time, and
+  the overview names the account and the cousins that wait. Only cousins
+  on the `sdk` runner report a limit.
+- **The usage bar is the account's.** It was shown only on the cousin that
+  had last heard of the limit, and it lost its number as soon as the
+  warning ended. Every cousin on the account shows it now, with the last
+  number seen, and so does the accounts page.
+
+### Fixed
+
+- **A message that waited says so.** A cousin read a message or a schedule
+  that had been in its inbox for hours as if it had just come in. After 10
+  minutes or more it now carries a note with the time it came in.
+
 ## 4.23.3 - 2026-12-22
 
 ### Fixed

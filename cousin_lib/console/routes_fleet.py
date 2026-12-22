@@ -292,7 +292,18 @@ def _decisions_open(summary, slug):
     return {"decisions_open": entry.get("open", 0), "decisions_stops": entry.get("stops", [])}
 
 
-def fleet_row(server, config, defaults=None, snap=_UNREAD, plugins=None, decisions=None):
+def account_limits(server):
+    """limits.view for the install, read once per listing; {} when it
+    cannot be read (it never takes the listing down)."""
+    from cousin_lib import limits
+    try:
+        return limits.view(server.root)
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def fleet_row(server, config, defaults=None, snap=_UNREAD, plugins=None, decisions=None,
+              limits=None):
     raw = read_toml(config.home)
     cousin = raw.get("cousin", {}) if isinstance(raw, dict) else {}
     chat = None if _is_runner(config) else chat_health(config)
@@ -368,6 +379,9 @@ def fleet_row(server, config, defaults=None, snap=_UNREAD, plugins=None, decisio
         # the operator's choices it waits on: the fleet says "needs you"
         **_decisions_open(decisions_summary(server) if decisions is None else decisions,
                           config.slug),
+        # its account's usage windows, whichever cousin heard of them
+        "limits": (account_limits(server) if limits is None else limits).get(
+            lane.get("account")) or [],
         **lane,
     }
 
@@ -396,8 +410,8 @@ def fleet_rows(server):
         loaded = fw_plugins.load(server.root)
     except Exception:  # noqa: BLE001 - _plugins answers [] per row then
         loaded = None
-    asked = decisions_summary(server)
-    rows = [fleet_row(server, config, defaults, snap, loaded, asked)
+    asked, windows = decisions_summary(server), account_limits(server)
+    rows = [fleet_row(server, config, defaults, snap, loaded, asked, windows)
             for config in FrameworkConfig(server.root).list_cousins()]
     return rows + console_hive.remote_rows(
         server, {row["slug"] for row in rows})

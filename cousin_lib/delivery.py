@@ -84,6 +84,7 @@ class Item:
     attachments: tuple = ()
     context: str = ""
     message_id: int | None = None
+    note: str = ""       # the runner's own line under the body; never stored
 
     def __post_init__(self):
         parse_thread(self.thread_id)

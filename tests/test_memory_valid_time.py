@@ -231,7 +231,8 @@ class TestDeclaredScopeAndEnd(HermeticCase):
                          "2026-10-31T18:00:00+00:00")
 
     def test_past_or_garbage_is_refused(self):
-        for bad in ("2026-10-01", "yesterday", "", "31/10/2026"):
+        for bad in ("2026-10-01", "yesterday", "", "31/10/2026",
+                    "9999-12-31", "9999-12-31T23:59:00-05:00"):
             with self.assertRaises(ValueError, msg=bad):
                 memory.parse_valid_until(bad, now=self.NOW)
 

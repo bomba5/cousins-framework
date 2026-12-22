@@ -2224,6 +2224,12 @@ class TestIdlePump(HermeticCase):
         return [(e["payload"]["from"], e["payload"]["to"], e["payload"]["detail"])
                 for e in r.events() if e["kind"] == "state"]
 
+    def _assert_last_moves(self, r, *moves):
+        """Wait for the events, not for `machine.state`: the state is set
+        first and its event written after it, later still on a loaded host."""
+        self._wait(lambda: self._moves(r)[-len(moves):] == list(moves))
+        self.assertEqual(self._moves(r)[-len(moves):], list(moves))
+
     def test_background_progress_is_read_and_recorded_between_turns(self):
         r, made = self._runner([[init_msg(), assistant(text="ok"), result()]])
         self._idle_after_one_turn(r)
@@ -2258,13 +2264,13 @@ class TestIdlePump(HermeticCase):
         made["client"].stream.extend(_compile([echo("<task-notification>done</task-notification>"),
                                                assistant(text="on it"), "PAUSE",
                                                assistant(text="done"), result()]))
-        self.assertTrue(self._wait(lambda: r.machine.state == "running"))
-        self.assertEqual(self._moves(r)[-1], ("idle", "running", "background turn"))
+        self._assert_last_moves(r, ("idle", "running", "background turn"))
+        self.assertEqual(r.machine.state, "running")
         made["client"].resume()
         self.assertTrue(self._wait(lambda: any(p.get("background") for p in _results(r))))
-        self.assertTrue(self._wait(lambda: r.machine.state == "idle"))
-        self.assertEqual(self._moves(r)[-2:], [("idle", "running", "background turn"),
-                                               ("running", "idle", "background turn done")])
+        self._assert_last_moves(r, ("idle", "running", "background turn"),
+                                ("running", "idle", "background turn done"))
+        self.assertEqual(r.machine.state, "idle")
 
     def test_the_stop_button_interrupts_a_cli_turn_of_its_own(self):
         """An interrupt row (the console's stop button) during a CLI turn
@@ -2321,8 +2327,8 @@ class TestIdlePump(HermeticCase):
         self._idle_after_one_turn(r)
         made["client"].stream.extend(_compile([assistant(text="bg"), "END"]))
         self.assertTrue(self._wait(lambda: self._subtypes(r, "background_end")))
-        self.assertTrue(self._wait(lambda: r.machine.state == "idle"))
-        self.assertIn(("running", "idle", "background stream ended"), self._moves(r))
+        self._assert_last_moves(r, ("running", "idle", "background stream ended"))
+        self.assertEqual(r.machine.state, "idle")
 
     def test_a_subagents_messages_open_no_background_turn(self):
         r, made = self._runner([[init_msg(), assistant(text="ok"), result()]])

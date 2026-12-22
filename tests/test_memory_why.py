@@ -171,7 +171,10 @@ class TestRawRefs(HomeCase):
         ref, eid, path, n = self.ref("kestrel")
         memory.remember(self.home, "nest", "nests on the roof",
                         derived_from=[ref, "%s#%d" % (path, n), "memory/raw/%s#%d" % (path.name, n),
-                                      "cousins/wren/memory/raw/%s#%d" % (path.name, n)])
+                                      "cousins/wren/memory/raw/%s#%d" % (path.name, n),
+                                      # `raw:` before the path search prints
+                                      "raw:memory/raw/%s#%d" % (path.name, n),
+                                      "raw:%s#%d" % (path, n)])
         _, nest, _, _ = self.ref("nest")
         self.assertEqual([e["id"] for e in memory.why(self.home, nest)["derived_from"]], [eid])
 
@@ -180,7 +183,8 @@ class TestRawRefs(HomeCase):
         ref, _, path, n = self.ref("kestrel")
         other = self.root / "cousins" / "finch" / "memory" / "raw" / path.name
         for bad in ([ref.replace("#%d" % n, "#99")], ["raw:../../cousin.toml#1"],
-                    [str(other) + "#%d" % n],
+                    [str(other) + "#%d" % n], ["raw:%s#%d" % (other, n)],
+                    ["raw:cousins/finch/memory/raw/%s#%d" % (path.name, n)],
                     ["cousins/finch/memory/raw/%s#%d" % (path.name, n)]):
             with self.assertRaisesRegex(ValueError, "raw ref"):
                 memory.remember(self.home, "t", "f", derived_from=bad)

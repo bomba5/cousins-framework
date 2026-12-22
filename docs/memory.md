@@ -188,8 +188,9 @@ tool's `derived_from` list): the raw entries a claim was built from. A
 value is an entry id, the 12 hex characters `history`, `why` and a
 recall line show, or a raw ref the way recall and search name an entry
 (`raw:2026-10-03.jsonl#56`, or a `memory/raw/<file>#<line>` path in the
-cousin's own home), which is stored as the id of the entry it names: a
-ref is a position, and folding a month into its archive moves it. A
+cousin's own home, with or without `raw:` before it), which is stored as
+the id of the entry it names: a ref is a position, and folding a month
+into its archive moves it. A
 value can also name the job or the artifact a claim was built from,
 `job:<id>` or `artifact:<id>` (as `cousin-job` and `cousin-artifact`
 number them), kept as written. Anything else, or a ref to a line, a job

@@ -759,10 +759,13 @@ _HEX_TOKEN = re.compile(r"(?<![0-9A-Za-z])[0-9a-f]{12}(?![0-9A-Za-z])")
 
 def resolve_ref(home, ref):
     """The entry id a raw ref names (`raw:<file>#<line>` or a
-    `memory/raw/<file>#<line>` path), or None when the line is gone: a
-    ref is a position, and folding a month moves it, so a link is stored
-    as the id the entry has, never as the ref."""
-    m = _RAW_REF.fullmatch(str(ref or "").strip())
+    `memory/raw/<file>#<line>` path, with or without `raw:` before it),
+    or None when the line is gone: a ref is a position, and folding a
+    month moves it, so a link is stored as the id the entry has, never
+    as the ref."""
+    ref = str(ref or "").strip()
+    # search prints the path and recall `raw:`; a caller joins the two
+    m = _RAW_REF.fullmatch(ref) or _RAW_REF.fullmatch(ref.removeprefix("raw:"))
     if not m:
         return None
     base = (Path(home) / "memory" / "raw").resolve()
@@ -773,7 +776,7 @@ def resolve_ref(home, ref):
         try:
             if Path(prefix).expanduser().resolve() != Path(home).resolve():
                 return None
-        except OSError:
+        except (OSError, RuntimeError):   # expanduser: a ~user nobody has
             return None
     elif prefix:
         # a relative one (root-relative, as the console and shared text
@@ -926,13 +929,17 @@ def parse_valid_until(value, *, now=None):
             when = datetime.fromisoformat(text.replace("Z", "+00:00"))
             if when.tzinfo is None:
                 when = when.replace(tzinfo=timezone.utc)
+        when = when.astimezone(timezone.utc)
+    except OverflowError:   # 9999-12-31, written for "no end"
+        raise ValueError("valid_until %s is out of range; leave it out for a fact"
+                         " with no end" % text)
     except ValueError:
         raise ValueError("valid_until must be an ISO date or time (2026-10-31,"
                          " 2026-10-31T18:00Z), not %r" % text)
     now = now or datetime.now(timezone.utc)
     if when <= now:
         raise ValueError("valid_until %s is already past" % text)
-    return when.astimezone(timezone.utc).isoformat(timespec="seconds")
+    return when.isoformat(timespec="seconds")
 
 
 def check_scope(value):

@@ -1,9 +1,11 @@
 """The structured handoff: one call, the ritual's order, STATUS kept outside its section."""
 import importlib.util
+import inspect
 import json
 import unittest
 from unittest import mock
 
+from cousin_lib import memory
 from cousin_lib.runner import tools
 from tests._hermetic import HermeticCase
 from tests.runner.test_tools import _ctx
@@ -49,6 +51,27 @@ class TestHandoff(HermeticCase):
         text, err = tools.call(ctx, "handoff", args)
         self.assertFalse(err, text)
         self.assertNotIn("demoted", text)
+
+    def test_a_learned_item_takes_the_fields_of_remember(self):
+        ctx = _ctx(self)
+        source = memory.remember_entry(ctx.home, "ledger", "the export is the source")
+        item = {"topic": "bank export", "fact": "exports are UTC", "scope": "the 2026 format",
+                "valid_until": "2099-01-31", "derived_from": [memory.entry_id(source)]}
+        text, err = tools.call(ctx, "handoff", dict(ARGS, learned=[item]))
+        self.assertFalse(err, text)
+        self.assertIn("1 memory", text)
+        entries = [json.loads(line) for p in (ctx.home / "memory" / "raw").glob("*.jsonl")
+                   for line in p.read_text().splitlines()]
+        kept = [e for e in entries if e.get("topic") == "bank export"][0]
+        self.assertEqual(kept["scope"], "the 2026 format")
+        self.assertEqual(kept["valid_to"], "2099-02-01T00:00:00+00:00")   # through that day
+        self.assertEqual(kept["derived_from"], [memory.entry_id(source)])
+
+    def test_the_schema_offers_every_field_of_remember(self):
+        # a field the schema does not name is refused before the tool runs
+        fields = tools.HANDOFF_SCHEMA["properties"]["learned"]["items"]["properties"]
+        self.assertEqual(set(fields),
+                         set(inspect.signature(memory.remember).parameters) - {"home", "source"})
 
     def test_the_handoff_file_is_written_last(self):
         from cousin_lib import atomic
@@ -182,6 +205,34 @@ class TestHandoff(HermeticCase):
         text, err = tools.call(ctx, "handoff", args)
         self.assertFalse(err, text)
         self.assertIn("1 memory", text); self.assertIn("1 error", text)
+        self.assertTrue((ctx.home / "data" / "handoff.md").exists())
+
+    def test_a_memory_that_raises_anything_costs_only_itself(self):
+        real = memory.remember
+
+        def remember(home, topic, fact, **kw):
+            if topic == "t":
+                raise OverflowError("date value out of range")
+            return real(home, topic, fact, **kw)
+        ctx = _ctx(self)
+        with mock.patch.object(memory, "remember", remember):
+            text, err = tools.call(ctx, "handoff", dict(ARGS, learned=[
+                {"topic": "t", "fact": "f"}, {"topic": "ok", "fact": "kept"}]))
+        self.assertFalse(err, text)
+        self.assertIn("1 memory", text); self.assertIn("memory 't': date value", text)
+        self.assertTrue((ctx.home / "data" / "handoff.md").exists())
+
+    def test_a_date_past_the_calendar_and_an_unknown_user_are_said(self):
+        ctx = _ctx(self)
+        text, err = tools.call(ctx, "handoff", dict(ARGS, learned=[
+            {"topic": "t", "fact": "f", "valid_until": "9999-12-31"},
+            {"topic": "u", "fact": "f",
+             "derived_from": ["raw:~nosuchuser/memory/raw/2026-10-03.jsonl#1"]},
+            {"topic": "ok", "fact": "kept"}]))
+        self.assertFalse(err, text)
+        self.assertIn("1 memory", text)
+        self.assertIn("memory 't': valid_until 9999-12-31 is out of range", text)
+        self.assertIn("memory 'u': derived_from:", text)
         self.assertTrue((ctx.home / "data" / "handoff.md").exists())
 
     def test_on_handoff_receives_the_summary(self):

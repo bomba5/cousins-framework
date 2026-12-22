@@ -13,6 +13,7 @@ fill the 14-day series with today only."""
 from __future__ import annotations
 
 import json
+import threading
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -168,7 +169,9 @@ def _day_buckets(server, home, *, days=SERIES_DAYS):
     it, and scanning that too would count its turns
     twice; opencode writes none. Every other
     cousin: every transcript touched in the last `days` days, scanning only
-    the bytes appended since the last call on this server."""
+    the bytes appended since the last call on this server. One thread scans
+    at a time: a request and the event poller both come here, and two scans
+    from one offset would count the new lines twice."""
     from cousin_lib import usage
     from cousin_lib.delivery import _runner_kind
     if _runner_kind(home) in USAGE_DB_KINDS:
@@ -176,8 +179,6 @@ def _day_buckets(server, home, *, days=SERIES_DAYS):
                       "creation": b["cache_creation"], "input": b["input"],
                       "cost": b["cost_usd"]}
                 for day, b in usage.day_totals(home, days=days).items()}
-    state = server.state.setdefault("tokens", {})
-    files = state.setdefault(str(home), {})
     base = None
     if _runner_kind(home) == "tmux":
         # the pane CLI's own transcripts, seam or no seam
@@ -192,16 +193,19 @@ def _day_buckets(server, home, *, days=SERIES_DAYS):
         if not ok:
             return {}
     since = (datetime.now(timezone.utc) - timedelta(days=days + 1)).timestamp()
+    paths = _transcripts(server.root, home, since, base)
     out = {}
-    for path in _transcripts(server.root, home, since, base):
-        entry = files.setdefault(str(path), {"offset": 0, "days": {},
-                                             "seen": set()})
-        _scan(entry, path)
-        for day, bucket in entry["days"].items():
-            agg = out.setdefault(day, {"total": 0, "output": 0, "read": 0, "creation": 0,
-                                       "input": 0})
-            for key in agg:
-                agg[key] += bucket.get(key, 0)
+    with server.state.setdefault("tokens_lock", threading.Lock()):
+        files = server.state.setdefault("tokens", {}).setdefault(str(home), {})
+        for path in paths:
+            entry = files.setdefault(str(path), {"offset": 0, "days": {},
+                                                 "seen": set()})
+            _scan(entry, path)
+            for day, bucket in entry["days"].items():
+                agg = out.setdefault(day, {"total": 0, "output": 0, "read": 0, "creation": 0,
+                                           "input": 0})
+                for key in agg:
+                    agg[key] += bucket.get(key, 0)
     return out
 
 

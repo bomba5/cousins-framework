@@ -24,8 +24,11 @@ The audit is kept twice. The record is the table `approval_audit` in the
 register's database (the console's view reads it); a copy of each line goes
 to <home>/data/approvals.jsonl, which the cousin can read and also write,
 so it is a convenience, never the record. Events: `request`, `answer`,
-`timeout`, `cancelled`, `standing_used` and `standing_revoked`. A writer
-never raises: an audit that cannot be written must not hold a tool call.
+`timeout`, `cancelled`, `standing_used` and `standing_revoked`. Each one
+commits in the transaction of the change it records, so neither exists
+without the other and the log is in the order things happened. The copy is
+written before that commit, under the database's write lock, so it keeps
+the same order; a copy that cannot be written is left out.
 
 This register is not a security boundary against a cousin that sets out
 to get around it: the cousin's processes run as the same user as the
@@ -347,22 +350,24 @@ def options_for(standing_days):
 
 def request(root, cousin, home, *, tool_name, tool_input, rule, reason, timeout_s,
             standing_days, agent_id=None, tool_use_id=None, pid=None, clock=None):
-    """Open the approval decision for one call and write its `request`
-    audit line. Returns the decision row."""
+    """Open the approval decision for one call, its `request` audit event
+    in the same transaction: an answer can only come after both. Returns
+    the decision row."""
     from cousin_lib import decisions
     kind, target = target_of(tool_name, tool_input)
     now = _now(clock)
     ctx = context_for(tool_name, tool_input, rule=rule, reason=reason, target_kind=kind,
                       target=target, timeout_s=timeout_s, standing_days=standing_days,
                       now=now, agent_id=agent_id, tool_use_id=tool_use_id, pid=pid)
-    row = decisions.ask(cousin, question_for(cousin, tool_name, kind, target),
-                        options=options_for(standing_days),
-                        why="%s; unanswered for %d s it is denied" % (reason, int(timeout_s)),
-                        kind=decisions.APPROVAL, context=ctx, root=root)
-    audit(root, cousin, "request", home=home, id=row["id"], tool=ctx["tool"], rule=rule,
-          target_kind=kind, target=_cut(target, QUESTION_CHARS * 2),
-          timeout_s=int(timeout_s), agent_id=agent_id)
-    return row
+
+    def opened(conn, row):
+        audit_row(conn, root, cousin, "request", home=home, id=row["id"], tool=ctx["tool"],
+                  rule=rule, target_kind=kind, target=_cut(target, QUESTION_CHARS * 2),
+                  timeout_s=int(timeout_s), agent_id=agent_id)
+    return decisions.ask(cousin, question_for(cousin, tool_name, kind, target),
+                         options=options_for(standing_days),
+                         why="%s; unanswered for %d s it is denied" % (reason, int(timeout_s)),
+                         kind=decisions.APPROVAL, context=ctx, opened=opened, root=root)
 
 
 def overdue(row, now, grace=ORPHAN_GRACE_S):
@@ -430,10 +435,11 @@ def matches(row, target, sha):
     return glob_matches(row.get("pattern"), target, row.get("target_kind") or None)
 
 
-def match_standing(root, cousin, *, rule, tool_name, target, sha, now=None):
-    """The active standing approval for this call, its use counted, or
-    None. The newest one that matches wins. `sha` is input_sha256 of the
-    call's input."""
+def match_standing(root, cousin, *, rule, tool_name, target, sha, target_kind=None,
+                   home=None, now=None):
+    """The active standing approval for this call, its use counted and
+    audited (`standing_used`), or None. The newest one that matches wins.
+    `sha` is input_sha256 of the call's input."""
     from cousin_lib import decisions
     if not decisions.db_path(root).is_file():
         return None
@@ -448,6 +454,10 @@ def match_standing(root, cousin, *, rule, tool_name, target, sha, now=None):
             if matches(dict(r), target, sha):
                 conn.execute("UPDATE standing_approvals SET uses=uses+1, last_used_at=?"
                              " WHERE id=?", (when, r["id"]))
+                audit_row(conn, root, cousin, "standing_used", home=home, standing=r["id"],
+                          tool=tool_name, rule=rule, target_kind=target_kind,
+                          target=_cut(target, QUESTION_CHARS * 2), match=r["match"],
+                          pattern=r["pattern"] or None)
                 return dict(r, uses=r["uses"] + 1, last_used_at=when)
         return None
     return decisions._write(root, work)
@@ -488,15 +498,13 @@ def revoke(root, standing_id, *, by):
         if row is None:
             raise StandingNotFound(standing_id)
         if row["revoked_at"]:
-            return dict(row), False
+            return dict(row)
         conn.execute("UPDATE standing_approvals SET revoked_at=?, revoked_by=? WHERE id=?",
                      (when, who, standing_id))
-        return dict(conn.execute("SELECT * FROM standing_approvals WHERE id=?",
-                                 (standing_id,)).fetchone()), True
-    row, changed = decisions._write(root, work)
-    if changed:
-        audit(root, row["cousin"], "standing_revoked", standing=row["id"], rule=row["rule"],
-              tool=row["tool"], pattern=row["pattern"] or None, by=who)
+        audit_row(conn, root, row["cousin"], "standing_revoked", standing=row["id"],
+                  rule=row["rule"], tool=row["tool"], pattern=row["pattern"] or None, by=who)
+        return dict(row, revoked_at=when, revoked_by=who)
+    row = decisions._write(root, work)
     return dict(row, status=standing_status(row))
 
 
@@ -511,15 +519,14 @@ def _open_approvals(root, cousin=None):
 
 
 def close(root, row, *, event, why, home=None):
-    """Close one open approval (decisions.close_approval) and write its
-    audit line; False when it was answered meanwhile."""
+    """Close one open approval (decisions.close_approval) with its audit
+    event; False when it was answered meanwhile."""
     from cousin_lib import decisions
-    closed = decisions.close_approval(row["id"], why=why, root=root)
-    if closed is None:
-        return False
-    audit(root, row["cousin"], event, home=home, id=row["id"],
-          tool=(row.get("context") or {}).get("tool"), why=why)
-    return True
+
+    def closed(conn, row):
+        audit_row(conn, root, row["cousin"], event, home=home, id=row["id"],
+                  tool=(row.get("context") or {}).get("tool"), why=why)
+    return decisions.close_approval(row["id"], why=why, closed=closed, root=root) is not None
 
 
 def close_orphans(root, cousin, home=None, why="the runner that asked was restarted"):
@@ -551,20 +558,21 @@ def audit_path(home):
     return Path(home).joinpath(*AUDIT_FILE)
 
 
-def audit_row(conn, cousin, event, **fields):
+def audit_row(conn, root, cousin, event, *, home=None, **fields):
     """Insert one audit event into `approval_audit` on an open transaction
-    (the record) and return its JSON, for the JSONL copy that follows the
-    commit. decisions.answer calls it inside the answer's own transaction,
-    so an answer is never committed without its audit event."""
+    (the record), then append its copy (_audit_copy) before the commit: the
+    write lock is still held, so no later event's copy can land first. Call
+    it last in the transaction that makes the change it records, since a
+    rollback does not take the copy back."""
     line = {"ts": time.time(), "at": _iso(_now()), "event": event}
     line.update({k: v for k, v in fields.items() if v is not None})
     data = json.dumps(line, sort_keys=True, ensure_ascii=False, default=str)
     conn.execute("INSERT INTO approval_audit (cousin, event, ts, at, data)"
                  " VALUES (?, ?, ?, ?, ?)", (cousin, event, line["ts"], line["at"], data))
-    return data
+    _audit_copy(root, cousin, data, home)
 
 
-def audit_copy(root, cousin, data, home=None):
+def _audit_copy(root, cousin, data, home=None):
     """Append an audit event's JSON to the cousin's data/approvals.jsonl
     (the convenience copy); never raises."""
     from cousin_lib import decisions
@@ -576,18 +584,6 @@ def audit_copy(root, cousin, data, home=None):
             jsonl.append_line(path, data)
     except Exception:  # noqa: BLE001 - the copy is a convenience
         pass
-
-
-def audit(root, cousin, event, *, home=None, **fields):
-    """Record one audit event on its own transaction (audit_row), then its
-    copy (audit_copy). Never raises; True when the record was written."""
-    from cousin_lib import decisions
-    try:
-        data = decisions._write(root, lambda conn: audit_row(conn, cousin, event, **fields))
-    except Exception:  # noqa: BLE001 - an audit that fails must not hold a tool call
-        return False
-    audit_copy(root, cousin, data, home)
-    return True
 
 
 def answer_fields(row, standing=None):

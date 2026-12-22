@@ -7,6 +7,7 @@ import json
 import os
 import pathlib
 import tempfile
+import threading
 import unittest
 from datetime import datetime, timezone
 from unittest import mock
@@ -93,6 +94,37 @@ class TestTmuxLane(Fleet):
             "".join(json.dumps(line) + "\n" for line in lines))
         self.assertEqual(tokens.cache_days(self.server, home)[_today()]["rate"], 90 / 200)
         self.assertEqual(tokens.cache(self.server, home)["rate"], 90 / 200)
+
+    def test_two_threads_count_a_new_line_once(self):
+        """The event poller and a request scan the same transcript: each is
+        held at the new line until the other is there too, or half a second
+        has shown that the other waits its turn."""
+        (self.root / "config" / "harness.toml").write_text(
+            'transcripts_dir = "{home}/transcripts"\n')
+        home = self._cousin("testa")
+        (home / "transcripts").mkdir()
+        (home / "transcripts" / "one.jsonl").write_text(json.dumps(
+            {"timestamp": _today() + "T10:00:00Z", "message": {"usage": _usage(10, 90, 0)}}) + "\n")
+        both = threading.Barrier(2)
+        real = tokens._add_line
+
+        def held(*args):
+            try:
+                both.wait(0.5)
+            except threading.BrokenBarrierError:
+                pass
+            return real(*args)
+        totals = []
+
+        def scan():
+            totals.append(tokens.day_totals(self.server, home)[_today()]["total"])
+        with mock.patch.object(tokens, "_add_line", held):
+            threads = [threading.Thread(target=scan) for _ in range(2)]
+            for t in threads:
+                t.start()
+            for t in threads:
+                t.join(20)
+        self.assertEqual(totals, [105, 105])
 
 
 class TestTmuxKind(Fleet):

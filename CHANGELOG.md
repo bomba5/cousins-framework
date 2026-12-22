@@ -3,6 +3,21 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.23.2 - 2026-12-22
+
+### Fixed
+
+- **The tokens view no longer counts new lines twice.** When a page and
+  the console's own poller read a cousin's transcript at the same moment,
+  both added the new lines, and the day's total could be wrong, sometimes
+  until the console restarted. One reads at a time now. Cousins on the
+  `sdk` and `opencode` runners were never affected.
+- **The approvals audit keeps the order things happened in.** An approval
+  answered the moment it was asked could be logged as answered first,
+  asked second. Every approval event is now saved in one step with the
+  change it records, and the cousin's own copy (`data/approvals.jsonl`)
+  follows the same order.
+
 ## 4.23.1 - 2026-12-22
 
 ### Fixed

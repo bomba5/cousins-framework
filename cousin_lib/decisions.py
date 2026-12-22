@@ -326,10 +326,11 @@ def recommendation_text(row):
 # ---- the API ---------------------------------------------------------
 
 def ask(cousin, question, *, options=(), recommendation="", why="", group="",
-        skill="", stop="", kind="", context=None, root=None):
-    """Open one decision for the operator and return it. `kind` and
-    `context` are an approval's (approvals.request); a cousin's own
-    question has neither."""
+        skill="", stop="", kind="", context=None, opened=None, root=None):
+    """Open one decision for the operator and return it. `kind`, `context`
+    and `opened` are an approval's (approvals.request); a cousin's own
+    question has none of them. `opened(conn, row)` runs last in the
+    transaction that opens it."""
     cousin = str(cousin or "").strip()
     question = str(question or "").strip()
     if not cousin:
@@ -354,7 +355,10 @@ def ask(cousin, question, *, options=(), recommendation="", why="", group="",
              str(why or "").strip(), grp, skill, stop, now, now, str(kind or ""),
              json.dumps(context or {}, sort_keys=True)))
         _record(conn, cur.lastrowid, "created", None, question, cousin, now)
-        return _fetch(conn, cur.lastrowid)
+        row = _fetch(conn, cur.lastrowid)
+        if opened is not None:
+            opened(conn, row)
+        return row
     return _write(root, work)
 
 
@@ -479,7 +483,6 @@ def answer(decision_id, *, answer=None, option=None, user, via="the CLI", patter
     who = str(user or "").strip() or "operator"
     now = _now()
     added = {}
-    copy = []
 
     def work(conn):
         row = _fetch(conn, decision_id)
@@ -517,14 +520,12 @@ def answer(decision_id, *, answer=None, option=None, user, via="the CLI", patter
             # the audit event commits with the answer, never after it
             from cousin_lib import approvals
             answered = _fetch(conn, row["id"])
-            copy.append(approvals.audit_row(conn, row["cousin"], "answer",
-                                            **approvals.answer_fields(answered, added or None)))
+            approvals.audit_row(conn, root, row["cousin"], "answer",
+                                **approvals.answer_fields(answered, added or None))
             return answered
         return _fetch(conn, row["id"])
     row = _write(root, work)
     if row["kind"] == APPROVAL:
-        from cousin_lib import approvals
-        approvals.audit_copy(root, row["cousin"], copy[0])
         row["delivery"] = "runner"
         return row
     _remember(root, row)
@@ -532,11 +533,12 @@ def answer(decision_id, *, answer=None, option=None, user, via="the CLI", patter
     return _with_delivery(root, row["id"])
 
 
-def close_approval(decision_id, *, why, who="runner", root=None):
+def close_approval(decision_id, *, why, who="runner", closed=None, root=None):
     """Close an open approval nobody answered (a timeout, a cancelled wait,
     a runner that died): withdrawn, with `why` in closed_reason. Returns the
     row, or None when it was no longer open (answered meanwhile: the answer
-    stands)."""
+    stands). `closed(conn, row)` runs last in the transaction that closes
+    it."""
     now = _now()
 
     def work(conn):
@@ -547,7 +549,10 @@ def close_approval(decision_id, *, why, who="runner", root=None):
                      " remembered_at=?, delivered_at=?, updated_at=? WHERE id=?",
                      (str(why), now, now, now, row["id"]))
         _record(conn, row["id"], "withdrawn", "open", str(why), who, now)
-        return _fetch(conn, row["id"])
+        row = _fetch(conn, row["id"])
+        if closed is not None:
+            closed(conn, row)
+        return row
     return _write(root, work)
 
 

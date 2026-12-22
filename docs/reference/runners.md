@@ -101,9 +101,12 @@ meant to stop.
 A running turn looks for rows about five times a second and claims only the
 ones that fold: a row that waits for the next turn stays queued, untouched. A
 look that finds nothing takes no write lock. When another process holds
-`inbox.db` past sqlite's busy timeout, the look is given up (a `store_busy`
-system event says so, once when it starts and once when a claim gets through)
-and the turn goes on: the rows stay queued for the next look.
+`inbox.db`, a look waits 1 s for it, then is given up for 2 s (a `store_busy`
+system event says so, once when it starts and once when the store is free
+again) and the turn goes on: the rows stay queued for a later look. An
+interrupt is looked for the same way, so it can come that much later. A row
+the turn closes or puts back meanwhile is kept by the runner and written
+before its next claim. Between turns a claim waits 30 s at a time.
 
 A channel (`cousin-channel`) folds the same way and ranks with an operator's
 chat at a turn boundary: it is someone talking with the cousin through a tool

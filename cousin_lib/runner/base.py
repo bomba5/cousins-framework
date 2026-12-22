@@ -13,18 +13,26 @@ from typing import Iterator, Protocol
 from cousin_lib.delivery import Item, parse_thread
 
 
+# A live turn's look at the inbox runs on the path that reads the model's
+# messages. It waits this long for a store another writer holds, then
+# leaves it alone for the pause, so the messages keep moving: the SDK
+# buffers 100 of them, and a full buffer stops its hooks.
+LOOK_WAIT_S = 1.0
+LOOK_PAUSE_S = 2.0
+
+
 class StoreBusy:
-    """An idle claim that failed on a store another writer holds:
-    sqlite's "database is locked" or "busy", after the connection's own
-    busy timeout (a saturated disk can hold a write that long). It is
-    transient, not the runner failing: the runner stays idle and claims
-    again, and the stream says it once per episode (`system` `store_busy`,
-    ongoing) and once when a claim gets through (with how long it took),
-    never `errored` every backoff."""
+    """A store another writer holds: sqlite's "database is locked" or
+    "busy", after the connection's own busy timeout (a saturated disk can
+    hold a write that long). It is transient, not the runner failing: the
+    runner goes on and tries again, and the stream says it once per
+    episode (`system` `store_busy`, ongoing) and once when a write gets
+    through (with how long it took), never `errored` every backoff."""
 
     def __init__(self, stream):
         self.stream = stream
         self.since = None
+        self.failed_at = 0.0
 
     @staticmethod
     def is_busy(exc):
@@ -36,14 +44,22 @@ class StoreBusy:
         time; False for any other failure, which stays the caller's."""
         if not self.is_busy(exc):
             return False
+        self.failed_at = time.monotonic()
         if self.since is None:
             self.since = time.monotonic()
             self.stream.append("system", {"subtype": "store_busy", "ongoing": True,
                                           "error": "%s: %s" % (type(exc).__name__, exc)})
         return True
 
+    def pausing(self):
+        """True for LOOK_PAUSE_S after a failure: a live turn does not
+        look now."""
+        return self.since is not None and time.monotonic() - self.failed_at < LOOK_PAUSE_S
+
     def claimed(self):
-        """A claim got through: the episode, if one ran, ends."""
+        """A write got through, or nothing waits for the store any more:
+        the episode, if one ran, ends. A look that found nothing took no
+        lock, so it says nothing about the store."""
         if self.since is not None:
             self.stream.append("system", {"subtype": "store_busy", "ongoing": False,
                                           "seconds": round(time.monotonic() - self.since, 1)})

@@ -27,12 +27,17 @@ The version lives in `pyproject.toml`. `cousin-version` prints it and
 ### Fixed
 
 - **A busy inbox no longer fails the live turn** (`sdk`, `opencode`). A
-  running turn looks for messages to fold in; when another process held
-  `inbox.db` past the busy timeout, that look failed the whole turn: its
-  messages were closed `failed` and its tool call was cut. The look is
-  now given up and tried again, off the event loop on the `sdk` lane, so
-  the reader and the hooks keep running meanwhile. An interrupt's look
-  does the same.
+  running turn looks for messages to fold in and for an interrupt; when
+  another process held `inbox.db` past the busy timeout, that look
+  failed the whole turn: its messages were closed `failed` and its tool
+  call was cut. A look now waits 1 s for the store, is given up and
+  tried again 2 s later, and the turn goes on. On the `sdk` lane it runs
+  off the event loop, so the reader and the hooks keep running
+  meanwhile.
+- **A row closed while the inbox is busy is not lost** (`sdk`,
+  `opencode`). Closing a turn's messages, or putting them back, failed
+  the turn in the same way. The runner now keeps that write and lands it
+  before its next claim, or at its stop.
 - **A message that arrived while a look waited is not silence.** After
   such a wait the turn could fail with `no message for 600.0s` although
   the stream had spoken.
@@ -45,7 +50,8 @@ The version lives in `pyproject.toml`. `cousin-version` prints it and
   `data/handoff.md` from its title on and stopped at the first paragraph
   that did not fit, so a long position dropped the next action. The next
   action now comes first and is always there, cut with a note past 1200
-  characters; the title and `degraded_state: false` are left out.
+  characters; a position whose first paragraph is too long for the room
+  left is cut with a note too, not dropped; the title and `degraded_state: false` are left out.
 
 ## 4.21.0 - 2026-12-21
 

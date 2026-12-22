@@ -48,9 +48,9 @@ from cousin_lib.delivery import DELIVERED, FAILED, QUEUED, DeliveryError, Item, 
 from cousin_lib.runner import (approve, auth, config_watch, cost_cap, envelope, extract, hooks,
                                memory_watch, restart_note, rollover, tool_faults, tool_ledger,
                                tools, wake)
-from cousin_lib.runner.base import (FOLDED_KINDS, FOLDED_SOURCE, INTERRUPT, NO_TURN, SURFACE_KINDS,
-                                    Receipt, RunnerError, StoreBusy)
-from cousin_lib.runner.inbox import Inbox
+from cousin_lib.runner.base import (FOLDED_KINDS, FOLDED_SOURCE, INTERRUPT, LOOK_WAIT_S, NO_TURN,
+                                    SURFACE_KINDS, Receipt, RunnerError, StoreBusy)
+from cousin_lib.runner.inbox import RunnerInbox
 from cousin_lib.runner.policy import Policy
 from cousin_lib.runner.state import StateMachine
 from cousin_lib.runner.stream import EventStream
@@ -487,10 +487,10 @@ class SdkRunner:
         self.client_factory = client_factory or _default_factory
         self.session_id = "sdk-%s%s" % ("" if session == PRIMARY else session + "-",
                                         uuid.uuid4().hex[:8])
-        self.inbox = Inbox(self.home)
         self.stream = EventStream(self.home, self.session_id)
         self._faults = tool_faults.Watch(self.home, self.session_id)
         self._store_busy = StoreBusy(self.stream)
+        self.inbox = RunnerInbox(self.home, self._store_busy)
         self.machine = StateMachine(on_change=self._on_state)
         self.turn = Turn()
         self._lock = threading.Lock()
@@ -1367,8 +1367,9 @@ class SdkRunner:
 
     def _claim(self, limit, *, folding=False):
         """The rows this session may take: its kinds only, and of them only
-        what folds into a live turn when `folding`. None once a stop was
-        asked for: a claim the stop raced goes straight back to the queue."""
+        what folds into a live turn when `folding`, which waits LOOK_WAIT_S
+        for the store. None once a stop was asked for: a claim the stop raced
+        goes straight back to the queue."""
         if self._stopping.is_set():
             return []
         kinds, source = self.claim_kinds, None
@@ -1376,7 +1377,8 @@ class SdkRunner:
             kinds = [k for k in FOLDED_KINDS if kinds is None or k in kinds]
             source = FOLDED_SOURCE
         rows = self.inbox.claim(limit=limit, claimant=self.session_id, kinds=kinds,
-                                exclude_kinds=self.exclude_kinds, source=source)
+                                exclude_kinds=self.exclude_kinds, source=source,
+                                wait_s=LOOK_WAIT_S if folding else None)
         if rows and self._stopping.is_set():
             for row in rows:
                 self.inbox.requeue(row["id"])
@@ -1814,6 +1816,7 @@ class SdkRunner:
                 # for the fresh start, which a stop before it leaves to the
                 # next start (the old id on file takes the lost-resume path)
                 await self._flush_session()
+            await asyncio.to_thread(self.inbox.last_try)
             await self._disconnect()
 
     @contextlib.contextmanager
@@ -2044,17 +2047,20 @@ class SdkRunner:
         `_send_later`, never awaited here; a row that cannot be rendered is
         failed and the rest of the claim folds on; anything else stays
         queued (`base.FOLDED_KINDS` says why). A store another writer
-        holds costs this look, never the turn: the rows stay queued and the
-        next poll claims them."""
+        holds costs this look, never the turn: the rows stay queued and a
+        look after the pause claims them."""
+        if self._store_busy.pausing():
+            return
         try:
-            # off the loop: a held store keeps the claim waiting out sqlite's
-            # busy timeout, and the reader and the hooks must run meanwhile
+            # off the loop: a held store keeps the claim waiting (LOOK_WAIT_S),
+            # and the reader and the hooks must run meanwhile
             rows = await asyncio.to_thread(self._claim, 10, folding=True)
         except Exception as exc:  # noqa: BLE001 - only a busy store is waited out
             if self._store_busy.failed(exc):
                 return
             raise
-        self._store_busy.claimed()
+        if rows:
+            self._store_busy.claimed()
         for i, row in enumerate(rows):
             if self._interrupt_requested:       # asked for while the claim ran
                 self.inbox.requeue(row["id"])
@@ -2095,12 +2101,12 @@ class SdkRunner:
         as the in-process path records it and goes on; the turn is then
         not marked interrupted."""
         if not self.takes_interrupts or not (self._live or self._carrying) \
-                or self.machine.state not in LIVE_STATES:
+                or self.machine.state not in LIVE_STATES or self._store_busy.pausing():
             return
         # read off the loop: at poll_s for the whole turn, and a busy
-        # inbox waits up to sqlite's lock timeout, which must not freeze the
-        # reader, the hooks and the stall watch with it
-        # A store another writer holds: still queued, and the next poll takes it.
+        # inbox waits (LOOK_WAIT_S), which must not freeze the reader, the
+        # hooks and the stall watch with it. A store another writer holds:
+        # still queued, and a look after the pause takes it.
         try:
             rows = await asyncio.to_thread(self.inbox.open_rows, INTERRUPT)
         except Exception as exc:  # noqa: BLE001 - only a busy store is waited out
@@ -2115,11 +2121,13 @@ class SdkRunner:
                 continue
             try:
                 taken = await asyncio.to_thread(self.inbox.claim_id, row["id"],
-                                                claimant=self.session_id)
+                                                claimant=self.session_id,
+                                                wait_s=LOOK_WAIT_S)
             except Exception as exc:  # noqa: BLE001 - as above
                 if self._store_busy.failed(exc):
                     return
                 raise
+            self._store_busy.claimed()
             if taken is None:
                 continue
             if self._interrupt_requested:

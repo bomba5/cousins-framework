@@ -226,6 +226,18 @@ class TestTheNextSessionSeesWhatToDoFirst(DigestCase):
         self.assertIn("more not shown (in data/handoff.md)", text)
         self.assertNotIn("PPPP", text)
 
+    def _cut_position(self, size):
+        text = self.handoff("P" * size, "Answer the open question. " + "w" * 500)
+        self.assertIn("Answer the open question.", text)
+        self.assertIn("## Position\n\n" + "P" * 2000, text)
+        self.assertIn("[... cut here (in data/handoff.md)]", text)
+
+    def test_a_position_a_bit_too_long_is_cut_with_a_note_never_dropped(self):
+        self._cut_position(2700)
+
+    def test_a_far_too_long_position_is_cut_with_a_note_never_dropped(self):
+        self._cut_position(9000)
+
     def test_many_open_loops_never_drop_the_next_action(self):
         text = self.handoff("P" * 1500, "Answer the open question.", loops=80)
         self.assertIn("more not shown (in STATUS.md)", text)

@@ -399,15 +399,25 @@ def handoff_room(lead):
     return HANDOFF_CAP - used - 1
 
 
+def _cut_handoff(text, room):
+    """`text`, cut to `room` characters with a note that says so."""
+    if len(text) <= room:
+        return text
+    note = "\n[... cut here%s]" % HANDOFF_WHERE
+    return text[:room - len(note)].rstrip() + note
+
+
 def _handoff_entries(text):
     """data/handoff.md as the entries of its block, what the next session
     does first in front: the `## Next action` section whole (cut with a
     note past HANDOFF_RESERVE, so it is there whatever else is dropped),
     then the other sections by paragraph, each heading with its first
-    one. The title and `degraded_state: false` are left out: they held the
-    reserve that was meant for the text. A handoff without that section
-    (an emergency one, sized by handoff_room; a hand-written one) goes by
-    paragraph in its own order."""
+    one; the first of them, the position's, is cut the same way when it
+    is longer than what the block has left. The title and
+    `degraded_state: false` are left out: they held the reserve that was
+    meant for the text. A handoff without that section (an emergency one,
+    sized by handoff_room; a hand-written one) goes by paragraph in its
+    own order."""
     _lead, *sections = re.split(r"(?m)^## +", text)
     first, rest = None, []
     for section in sections:
@@ -422,9 +432,11 @@ def _handoff_entries(text):
             rest += paras
     if first is None:
         return _paragraphs(text)
-    if len(first) + 1 > HANDOFF_RESERVE:
-        note = "\n[... cut here%s]" % HANDOFF_WHERE
-        first = first[:HANDOFF_RESERVE - len(note) - 1].rstrip() + note
+    first = _cut_handoff(first, HANDOFF_RESERVE - 1)
+    if rest:
+        left = HANDOFF_CAP - _block_size(HANDOFF_HEADING, len(first) + 1, 2,
+                                         len(rest) - 1, HANDOFF_WHERE)
+        rest[0] = _cut_handoff(rest[0], left - 1)
     entries = [first] + rest
     return [e + "\n" for e in entries[:-1]] + entries[-1:]
 

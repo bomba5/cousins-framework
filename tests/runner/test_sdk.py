@@ -1200,11 +1200,99 @@ class TestSdkRunner(HermeticCase):
         self.assertIn("database is locked", busy[0]["error"])
         self.assertEqual(_errors(r), [])
 
+    def _short_pause(self):
+        from unittest import mock
+        from cousin_lib.runner import base
+        pause = mock.patch.object(base, "LOOK_PAUSE_S", 0.1)
+        pause.start()
+        self.addCleanup(pause.stop)
+
+    def _held(self, r):
+        """Another process's write on the inbox, held until the returned
+        function is called."""
+        import sqlite3
+        writer = sqlite3.connect(r.inbox.path, isolation_level=None, check_same_thread=False)
+        self.addCleanup(writer.close)
+        writer.execute("BEGIN IMMEDIATE")
+        return lambda: writer.execute("ROLLBACK")
+
+    def _store_busy(self, r):
+        return [e["payload"]["ongoing"] for e in r.events() if e["kind"] == "system"
+                and e["payload"].get("subtype") == "store_busy"]
+
+    def test_messages_keep_coming_while_a_row_waits_on_a_held_store(self):
+        # the look waited sqlite's 30 s before each message was handed over
+        said = [m for i in range(40) for m in (("SLOW", 0.1), assistant(text="m%02d" % i))]
+        r, made = self._runner([[init_msg(), "PAUSE", *said, "PAUSE", result()]])
+        r.start()
+        a = r.enqueue(self._op("first"))
+        self.assertTrue(_wait(lambda: made.get("client") and made["client"].paused))
+        release = self._held(r)
+        real, look = r.inbox.claim, []
+        r.inbox.claim = lambda **kw: real(**kw) if look or kw.get("limit") != 10 else []
+        # the row is there before the hold, seen by the first look after it
+        release()
+        b = r.enqueue(self._op("second"))
+        release = self._held(r)
+        look.append(1)
+        started = time.monotonic()
+        made["client"].resume()
+        self.assertTrue(_wait(lambda: sum(e["kind"] == "text" for e in r.events()) == 40, 25))
+        self.assertLess(time.monotonic() - started, 15.0)      # 4 s of messages, a third held back
+        self.assertEqual(self._store_busy(r), [True])
+        release()
+        self.assertTrue(_wait(lambda: len(made["client"].queries) == 2))
+        made["client"].resume()
+        self.assertTrue(_wait(lambda: r.state() == "idle" and _results(r)))
+        for i in (a, b):
+            self.assertEqual(r.inbox.get(i.inbox_id)["outcome"], "delivered")
+        self.assertEqual((_errors(r), self._store_busy(r)), ([], [True, False]))
+
+    def test_a_result_on_a_held_store_closes_its_row_when_the_store_is_free(self):
+        # the answer was out, and the row closed failed "database is locked"
+        r, made = self._runner([[init_msg(), "PAUSE", assistant(text="answer"), result()],
+                                [assistant(text="two"), result()]])
+        r.start()
+        a = r.enqueue(self._op("first"))
+        self.assertTrue(_wait(lambda: made.get("client") and made["client"].paused))
+        release = self._held(r)
+        made["client"].resume()
+        self.assertTrue(_wait(lambda: _results(r) and r.state() == "idle"))
+        self.assertEqual(r.inbox.get(a.inbox_id)["state"], "claimed")
+        release()
+        self.assertTrue(_wait(lambda: r.inbox.get(a.inbox_id)["state"] == "done"))
+        self.assertEqual(r.inbox.get(a.inbox_id)["outcome"], "delivered")
+        b = r.enqueue(self._op("second"))
+        self.assertTrue(_wait(lambda: r.inbox.get(b.inbox_id)["outcome"] == "delivered"))
+        self.assertEqual([x["inbox_ids"] for x in _results(r)], [[a.inbox_id], [b.inbox_id]])
+        self.assertEqual(_errors(r), [])
+
+    def test_an_interrupt_on_a_held_store_is_taken_when_it_is_free(self):
+        self._short_pause()
+        r, made = self._runner([[init_msg(), "WAIT_FOR_INTERRUPT"]])
+        r.start()
+        a = r.enqueue(self._op("first"))
+        self.assertTrue(_wait(lambda: r.state() == "running" and made.get("client")))
+        real, look = r.inbox.open_rows, []
+        r.inbox.open_rows = lambda source: real(source) if look else []
+        stop = r.enqueue(Item("system", "interrupt", "stop", sender=""))
+        release = self._held(r)
+        look.append(1)
+        self.assertTrue(_wait(lambda: self._store_busy(r) == [True]))
+        self.assertEqual(r.state(), "running")
+        release()
+        self.assertTrue(_wait(lambda: r.state() == "idle" and _results(r)))
+        self.assertTrue(_results(r)[0]["interrupted"])
+        self.assertTrue(_wait(lambda: r.inbox.get(stop.inbox_id)["outcome"] == "delivered"))
+        self.assertEqual(r.inbox.get(a.inbox_id)["outcome"], "delivered")
+        self.assertEqual((_errors(r), self._store_busy(r)), ([], [True, False]))
+
     def test_a_store_busy_at_the_fold_leaves_the_live_turn_alone(self):
         # the claim of a live turn's fold met "database is locked": the turn
         # failed, its messages were closed failed and its tool call was cut
         import sqlite3
         r, made = self._runner([[init_msg(), "PAUSE", assistant(text="answer"), result()]])
+        self._short_pause()
         real, fails, hits = r.inbox.claim, [], []
 
         def claim(**kw):
@@ -1233,6 +1321,7 @@ class TestSdkRunner(HermeticCase):
     def test_a_store_busy_at_the_interrupt_look_leaves_the_live_turn_alone(self):
         import sqlite3
         r, made = self._runner([[init_msg(), "PAUSE", assistant(text="answer"), result()]])
+        self._short_pause()
         real, fails = r.inbox.open_rows, []
 
         def open_rows(source):

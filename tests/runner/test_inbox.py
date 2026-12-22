@@ -2,10 +2,12 @@
 import multiprocessing
 import sqlite3
 import time
+import types
 import unittest
+from unittest import mock
 
 from cousin_lib.delivery import Item
-from cousin_lib.runner.inbox import Inbox
+from cousin_lib.runner.inbox import Inbox, RunnerInbox
 from tests._hermetic import HermeticCase
 from tests.runner._home import temp_home
 
@@ -128,6 +130,66 @@ class TestDone(InboxCase):
         row = self.inbox.get(i)
         self.assertEqual(row["state"], "queued")
         self.assertEqual(len(self.inbox.claim()), 1)
+
+
+class TestARunnersOwnRowsOnABusyStore(InboxCase):
+    """A runner closes and puts back rows it holds: another writer's lock
+    delays that, it never fails the turn."""
+
+    def setUp(self):
+        super().setUp()
+        from cousin_lib.runner.base import StoreBusy
+        self.said = []
+        stream = types.SimpleNamespace(append=lambda kind, payload: self.said.append(payload))
+        self.mine = RunnerInbox(self.home, StoreBusy(stream))
+        self.writer = sqlite3.connect(self.mine.path, isolation_level=None)
+        self.addCleanup(self.writer.close)
+
+    def _claimed(self, n):
+        for _ in range(n):
+            self.mine.put(_item())
+        return [r["id"] for r in self.mine.claim(limit=n)]
+
+    def test_a_close_waits_its_turn_and_lands_before_the_next_claim(self):
+        ids = self._claimed(6)
+        self.writer.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        for i in ids[:5]:
+            self.mine.done(i, "delivered", "turn x")
+        self.mine.requeue(ids[5])
+        self.assertLess(time.monotonic() - started, 5.0)     # one wait, not one per row
+        self.assertEqual({self.mine.get(i)["state"] for i in ids}, {"claimed"})
+        with self.assertRaises(sqlite3.OperationalError):
+            self.mine.claim()                                # still held: the caller's to wait out
+        self.writer.execute("ROLLBACK")
+        self.assertEqual([r["id"] for r in self.mine.claim()], [ids[5]])
+        self.assertEqual({(self.mine.get(i)["outcome"], self.mine.get(i)["detail"])
+                          for i in ids[:5]}, {("delivered", "turn x")})
+        self.assertEqual([p["ongoing"] for p in self.said], [True, False])
+
+    def test_the_later_write_of_a_row_is_the_one_that_lands(self):
+        [i] = self._claimed(1)
+        self.writer.execute("BEGIN IMMEDIATE")
+        self.mine.requeue(i)
+        self.mine.done(i, "failed", "gone")
+        self.writer.execute("ROLLBACK")
+        self.assertEqual(self.mine.claim(), [])
+        self.assertEqual(self.mine.get(i)["outcome"], "failed")
+
+    def test_any_other_error_is_still_raised(self):
+        [i] = self._claimed(1)
+        with mock.patch.object(Inbox, "done", side_effect=sqlite3.OperationalError("disk I/O error")):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.mine.done(i, "delivered")
+        self.assertEqual(self.said, [])
+
+    def test_the_last_try_at_a_stop_lands_it_or_leaves_it_to_the_next_start(self):
+        [i] = self._claimed(1)
+        self.writer.execute("BEGIN IMMEDIATE")
+        self.mine.done(i, "delivered")
+        self.writer.execute("ROLLBACK")
+        self.mine.last_try()
+        self.assertEqual(self.mine.get(i)["outcome"], "delivered")
 
 
 class TestALookThatFindsNothing(InboxCase):

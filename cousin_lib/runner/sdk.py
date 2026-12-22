@@ -653,6 +653,7 @@ class SdkRunner:
         self.handoff_box = rollover.HandoffBox()
         self.hysteresis = rollover.Hysteresis()
         self.refusal = rollover.RefusalFallback()
+        self._unanswered = []           # the last result's rows whose reply was stopped, none given
         self._result_cut = False        # the last result ended an interrupted turn
         self.tool_context.on_handoff = self.handoff_box.set
         # The review gate (review_gate.py): after every turn, and once at
@@ -1814,6 +1815,9 @@ class SdkRunner:
                         # between turns: nothing to interrupt, and never a turn
                         self.inbox.done(rows[0]["id"], FAILED, NO_TURN)
                         continue
+                    if rows[0]["source"] != "flip" and self._leave_when_due():
+                        self.inbox.requeue(rows[0]["id"])
+                        continue
                     try:
                         if rows[0]["source"] != "flip":
                             # the daily cost cap, read now (cost_cap): a refused
@@ -2854,8 +2858,7 @@ class SdkRunner:
                         self._record(sdk, msg, echo_of=echo_of,
                                      echoes=[r["id"] for r in echoes] if len(echoes) > 1 else None)
                         if isinstance(msg, sdk.SystemMessage) \
-                                and msg.subtype == "model_refusal_fallback" \
-                                and rollover.moves_session(msg.data or {}):
+                                and rollover.stopped_reply(msg.subtype, msg.data or {}):
                             stopped |= echoed       # what the stopped reply had read
                         if self._pending_save is not None and not self._resume_lost \
                                 and isinstance(msg, sdk.SystemMessage) and msg.subtype == "init":
@@ -2940,6 +2943,7 @@ class SdkRunner:
         finally:
             self._carrying, self._carry_until, self._carry_stop_at = False, None, None
             self._carry_seen = self._carry_taken = False
+            self.refusal.forget_turn()   # one that ended with no result
             await self._close_writer()   # no writer task outlives its turn
         self.turn.end()
         with self._lock:
@@ -2956,6 +2960,7 @@ class SdkRunner:
         # was it when the only one reached the CLI between turns
         interrupted = self._result_cut = self._interrupt_sent and not self._interrupt_idle
         is_error = bool(msg.is_error)
+        refused = self.refusal.reply_stopped and is_error and not interrupted
         closing[:] = [row for row, _ in open_rows if row["id"] in echoed]
         open_rows[:] = [(row, text) for row, text in open_rows if row["id"] not in echoed]
         # A dying login, before the rate limit: the typed signal
@@ -3000,6 +3005,7 @@ class SdkRunner:
             # whatever the fallback model met after it: its row closes here.
             back = [row for row in closing if row["id"] not in stopped]
             kept = [row for row in closing if row["id"] in stopped]
+            self._unanswered = kept if refused else []
             # The row's text is in the transcript once already; its rerun
             # writes it a second time. Said here, so the repeat surprises nobody.
             # The result first, then the rows it names go back, even
@@ -3022,6 +3028,7 @@ class SdkRunner:
                 self._interrupt_requested = self._interrupt_sent = False
             return True
         ids = [row["id"] for row in closing]
+        self._unanswered = list(closing) if refused else []
         # the result first: whoever reads a row closed finds the result
         # that closed it. The rows close even when the append raises; a row
         # whose close raises stays in `closing`, and the failure path fails it.
@@ -3068,6 +3075,9 @@ class SdkRunner:
             await self._propose(self._resume_id)
         # a turn somebody interrupted says nothing about its model
         self._leave_fallback(None if self._result_cut else bool(msg.is_error))
+        unanswered, self._unanswered = self._unanswered, []
+        if unanswered:
+            await asyncio.to_thread(self._tell_unanswered, unanswered)
         try:
             with self._waiting_at("after the result: context usage"):
                 usage_now = await self._context_usage()
@@ -3079,8 +3089,8 @@ class SdkRunner:
                                          % (type(exc).__name__, exc)})
 
     def _leave_fallback(self, failed):
-        """The rollover off a model the safety filter moved this session to
-        (rollover.RefusalFallback). A failure is an `error` event, as the
+        """The rollover out of a session the safety filter stopped, or moved
+        to another model (rollover.RefusalFallback). A failure is an `error` event, as the
         pressure trigger's."""
         try:
             why, held = self.refusal.turn_done(failed)
@@ -3094,6 +3104,39 @@ class SdkRunner:
             self.refusal.unasked()
             self.stream.append("error", {"error": "refusal fallback: %s: %s"
                                          % (type(exc).__name__, exc)})
+
+    def _tell_unanswered(self, rows):
+        """One line in the chat of everybody whose message the safety filter
+        left without an answer. Nothing when the new session could not be
+        asked for: the next turn asks again. A failure is an `error` event."""
+        if not (self.refusal.starting or self.refusal.held):
+            return
+        text = rollover.unanswered_text(self.refusal.starting, self.refusal.next_in_s())
+        try:
+            for who in dict.fromkeys(row["thread_id"].partition(":")[2] for row in rows
+                                     if row["source"] == "chat"
+                                     and row["thread_id"].startswith(("operator:", "person:"))):
+                accounts.operator_row(self.home, who, self.tool_context.slug, text,
+                                      user="cousin-runner")
+        except Exception as exc:  # noqa: BLE001 - recorded; the new session does not depend on it
+            self.stream.append("error", {"error": "unanswered notice: %s: %s"
+                                         % (type(exc).__name__, exc)})
+
+    def _leave_when_due(self):
+        """Whether the rollover the limit held back was asked for just now: the
+        row in hand waits for the new session. A failure is an `error` event,
+        and the row runs here."""
+        why = self.refusal.overdue()
+        if why is None:
+            return False
+        try:
+            self._request_rollover(why)
+        except Exception as exc:  # noqa: BLE001 - the row still has a turn to run
+            self.refusal.unasked()
+            self.stream.append("error", {"error": "refusal fallback: %s: %s"
+                                         % (type(exc).__name__, exc)})
+            return False
+        return True
 
     async def _own_model_again(self):
         """Before the handoff turn: a session whose fallback model fails its
@@ -3358,6 +3401,7 @@ class SdkRunner:
                     except BaseException:  # noqa: BLE001 - the abandoned wait, not ours to raise
                         pass
             self.handoff_box.disarm()
+            self.refusal.forget_turn()
         failure = None
         if exchange in done and not exchange.cancelled():
             failure = exchange.exception()   # read on every path: never "never retrieved"
@@ -3713,8 +3757,11 @@ class SdkRunner:
                 elif msg.subtype in REFUSAL_SUBTYPES:
                     # the models and the category; never the explanation or the text
                     payload.update({k: d[k] for k in REFUSAL_FIELDS if d.get(k)})
+                    # _after_turn asks for the rollover
                     if msg.subtype == "model_refusal_fallback":
-                        self.refusal.noticed(d)     # _after_turn asks for the rollover
+                        self.refusal.noticed(d)
+                    else:
+                        self.refusal.stopped(d)
                 self.stream.append("system", payload)
         elif isinstance(msg, sdk.AssistantMessage):
             signal = auth.assistant_signal(getattr(msg, "error", None), " ".join(

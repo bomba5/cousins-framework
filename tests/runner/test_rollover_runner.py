@@ -17,6 +17,7 @@ from cousin_lib import boot, limits
 from cousin_lib.delivery import Item
 from cousin_lib.runner import prompt, rollover, tools
 from cousin_lib.runner.sdk import SdkRunner
+from cousin_lib.server.storage import ChatStore
 from tests._hermetic import HermeticCase
 from tests.runner._home import temp_home
 from tests.runner.test_sdk import (ScriptedClient, _compile, asked_resume, assistant, init_msg,
@@ -701,17 +702,14 @@ class TestRefusalFallback(RolloverCase):
         window.start(); self.addCleanup(window.stop)
         r = self.start(self.moved(limited(3600), failed=True))
         self.assertTrue(_wait(lambda: self.clients))
-        # the turn after the wait: the fallback model is still refused
-        self.clients[0].turns.insert(1, [init_msg(session="s-1", model=self.OTHER), limited(3600),
-                                         result(session="s-1", is_error=True)])
         r.refusal._asked.extend([time.monotonic()] * rollover.REFUSAL_ROLLOVERS)
         self.work(r, "the message that was stopped")
         self.assertTrue(_wait(lambda: self.subtypes(r, "fallback_held")))
         self.assertEqual(self.names(r), [])
         rec = self.work(r, "the next message")
-        # refused with the fallback model, so it goes to the new session
+        # the fallback model would only fail it: it waits for the new session
         self.assertEqual(r.inbox.get(rec.inbox_id)["outcome"], "delivered")
-        self.assertEqual(self.sent("the next message"), [0, 1])
+        self.assertEqual(self.sent("the next message"), [1])
         self.assertEqual(self.sent("the message that was stopped"), [0])
 
     def test_two_requests_that_could_not_be_stored_hold_nothing_back(self):
@@ -774,6 +772,115 @@ class TestRefusalFallback(RolloverCase):
         self.assertTrue(_wait(lambda: r.state() == "idle"))
         self.assertEqual(self.phases(r), [])
         self.assertEqual(len(self.clients), 1)
+
+    def refused(self, *, cut=False, **data):
+        """A turn the filter stopped with no model to take over."""
+        return [init_msg(session="s-1", model=self.OWN),
+                system_msg("model_refusal_no_fallback", original_model=self.OWN,
+                           api_refusal_category="cyber", content="the notice's own text", **data),
+                *((("SLOW", 20),) if cut else ()),
+                assistant(text="API Error: refused"), result(session="s-1", is_error=True)]
+
+    def said(self):
+        """What the framework wrote in the operator's chat."""
+        store = ChatStore(self.home / "data" / "chat.db")
+        try:
+            got = store.history("priya")
+            return [m["message"] for m in (got["messages"] if isinstance(got, dict) else got)
+                    if m["user"] == "cousin-runner"]
+        finally:
+            store.close()
+
+    def test_a_reply_stopped_with_no_fallback_starts_a_new_session_and_says_so(self):
+        r = self.start(self.refused())
+        self.assertTrue(_wait(lambda: self.clients))
+        self.clients[0].turns.insert(1, _compile(self.refused()))   # so is the handoff turn
+        rec = self.op(r, "the message that was stopped")
+        self.assertTrue(_wait(lambda: "done" in self.names(r)))
+        self.assertEqual(r.inbox.get(rec.inbox_id)["outcome"], "failed")
+        self.assertEqual(self.said(), [rollover.unanswered_text(True)])
+        self.assertEqual(self.clients[0].models, [])        # it never left its own model
+        done = [p for p in self.phases(r) if p.get("phase") == "done"][0]
+        self.assertEqual(done["handoff"], "emergency")
+        self.assertIsNone(asked_resume(self.clients[1].options))
+        self.assertEqual(self.sent("the message that was stopped"), [0])
+        later = self.work(r, "the next message")
+        self.assertEqual(r.inbox.get(later.inbox_id)["outcome"], "delivered")
+        self.assertEqual(self.sent("the next message"), [1])
+        self.assertEqual(len(self.said()), 1)
+
+    def test_past_the_limit_every_stopped_message_is_told_when_the_next_can_start(self):
+        r = self.start(self.refused())
+        self.assertTrue(_wait(lambda: self.clients))
+        self.clients[0].turns.insert(1, _compile(self.refused()))
+        r.refusal._asked.extend([time.monotonic()] * rollover.REFUSAL_ROLLOVERS)
+        for n in range(2):
+            self.work(r, "message %d" % n)
+            self.assertTrue(_wait(lambda: len(self.said()) == n + 1))
+        self.assertEqual(set(self.said()), {rollover.unanswered_text(False, 3600)})
+        self.assertEqual(self.names(r), [])
+        self.assertEqual([p["model"] for p in self.subtypes(r, "fallback_held")], [None])
+
+    def test_after_the_hour_the_next_message_waits_for_the_new_session(self):
+        window = mock.patch.object(rollover, "REFUSAL_WINDOW_S", 1.5)
+        window.start(); self.addCleanup(window.stop)
+        r = self.start(self.refused())
+        r.refusal._asked.extend([time.monotonic()] * rollover.REFUSAL_ROLLOVERS)
+        self.work(r, "the message that was stopped")
+        self.assertTrue(_wait(lambda: self.said()))
+        self.assertTrue(_wait(lambda: not r.refusal.next_in_s()))
+        self.assertEqual(self.names(r), [])             # nothing waits, nothing starts
+        rec = self.work(r, "the next message")
+        self.assertEqual(r.inbox.get(rec.inbox_id)["outcome"], "delivered")
+        self.assertEqual(self.sent("the next message"), [1])
+        self.assertEqual(len(self.said()), 1)
+
+    def test_a_stopped_message_is_not_sent_again_after_a_limit_either(self):
+        turn = self.refused()
+        r = self.start(turn[:2] + [limited(1.0, "five_hour")] + turn[2:])
+        rec = self.op(r, "the message that was stopped")
+        self.assertTrue(_wait(lambda: "done" in self.names(r)))
+        self.assertEqual(r.inbox.get(rec.inbox_id)["outcome"], "failed")
+        self.assertEqual(self.sent("the message that was stopped"), [0])
+        self.assertEqual(self.said(), [rollover.unanswered_text(True)])
+
+    def test_a_stopped_turn_with_no_result_does_not_speak_for_the_next(self):
+        r = self.start(self.refused()[:2] + ["END"])    # the CLI died after the notice
+        self.work(r, "the message that was stopped")
+        self.assertTrue(_wait(lambda: r.state() == "idle"))
+        for c in self.clients:
+            c.turns.insert(0, _compile([init_msg(session="s-1", model=self.OWN),
+                                        assistant(text="API Error: 500"),
+                                        result(session="s-1", is_error=True)]))
+        rec = self.work(r, "the next message")
+        self.assertEqual(r.inbox.get(rec.inbox_id)["outcome"], "failed")
+        self.assertTrue(_wait(lambda: r.state() == "idle"))
+        self.assertEqual((self.names(r), self.said()), ([], []))
+
+    def test_a_message_the_fallback_model_failed_is_told_too_an_answered_one_is_not(self):
+        r = self.start(self.moved(failed=True)); self.work(r)
+        self.assertTrue(_wait(lambda: "done" in self.names(r)))
+        self.assertEqual(self.said(), [rollover.unanswered_text(True)])
+        r = self.start(self.moved()); self.work(r)
+        self.assertTrue(_wait(lambda: "done" in self.names(r)))
+        self.assertEqual(self.said(), [])
+
+    def test_only_people_in_the_chat_are_told(self):
+        r = self.start(self.refused())
+        rec = r.enqueue(Item("peer:sam", "chat", "a peer's message", sender="Sam"))
+        self.assertTrue(_wait(lambda: "done" in self.names(r)))
+        self.assertEqual(r.inbox.get(rec.inbox_id)["outcome"], "failed")
+        self.assertEqual(self.said(), [])
+
+    def test_a_subagents_stop_or_an_interrupted_turn_changes_nothing(self):
+        r = self.start(self.refused(scope="local")); self.work(r)
+        self.assertTrue(_wait(lambda: r.state() == "idle"))
+        self.assertEqual((self.phases(r), self.said()), ([], []))
+        r = self.start(self.refused(cut=True)); self.op(r, "a long one")
+        self.assertTrue(_wait(lambda: self.subtypes(r, "model_refusal_no_fallback")))
+        self.assertTrue(r.interrupt())
+        self.assertTrue(_wait(lambda: r.state() == "idle"))
+        self.assertEqual((self.phases(r), self.said()), ([], []))
 
     def test_the_event_keeps_the_models_and_no_text(self):
         r = self.start(self.moved(scope="local")); self.work(r)

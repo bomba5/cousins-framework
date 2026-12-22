@@ -187,6 +187,80 @@ class TestRefusalFallback(HermeticCase):
         self.assertEqual(self.f.wait_s(), 0.0)
         self.assertEqual(self.f.wait_s(), float("inf"))
 
+    def test_a_reply_stopped_with_no_fallback_asks_when_its_turn_failed(self):
+        self.f.stopped({"original_model": self.OWN})
+        why, held = self.f.turn_done(True)
+        self.assertIn("safety filter", why)
+        self.assertFalse(rollover.is_bequest(why))     # it joins a pending rollover
+        self.assertTrue(self.f.starting)
+        self.assertIsNone(held)
+
+    def test_a_subagents_or_an_answered_or_a_cut_turn_asks_for_nothing(self):
+        for data, failed in (({"scope": "local"}, True), ({}, False), ({}, None)):
+            with self.subTest(data=data, failed=failed):
+                self.f.stopped(data)
+                self.assertEqual(self.f.turn_done(failed), (None, None))
+                self.assertEqual(self.f.turn_done(True), (None, None))  # not the next one's either
+
+    def test_a_turn_with_no_result_says_nothing_about_the_next(self):
+        self.f.stopped({})
+        self.assertTrue(self.f.reply_stopped)
+        self.f.forget_turn()
+        self.assertFalse(self.f.reply_stopped)
+        self.assertEqual(self.f.turn_done(True), (None, None))
+
+    def test_a_session_never_moved_is_not_failing_on_a_fallback_model(self):
+        self.f.stopped({})
+        self.assertTrue(self.f.turn_done(True)[0])
+        self.assertFalse(self.f.failing)        # nothing to switch back before the handoff
+
+    def test_past_the_hour_the_held_rollover_is_asked_for_before_the_next_turn(self):
+        def hold():
+            for _ in range(rollover.REFUSAL_ROLLOVERS + 1):
+                self.f.rolled_over()
+                self.f.stopped({})
+                self.f.turn_done(True)
+        self.assertIsNone(self.f.overdue())
+        hold()
+        self.now = 600.0
+        self.assertIsNone(self.f.overdue())
+        self.now = rollover.REFUSAL_WINDOW_S
+        self.assertIn("safety filter", self.f.overdue())
+        self.assertIsNone(self.f.overdue())     # once
+        self.f.rolled_over()
+        self.now *= 3
+        hold()
+        self.f.turn_done(False)                 # it answers again: nothing to leave
+        self.now *= 3
+        self.assertIsNone(self.f.overdue())
+
+    def test_a_fallback_model_that_answers_is_not_left_before_a_turn(self):
+        for failed in (False, True):
+            with self.subTest(failed=failed):
+                self.f.rolled_over()
+                self.f._asked.extend([self.now] * rollover.REFUSAL_ROLLOVERS)
+                self.moved()
+                self.f.turn_done(failed)
+                self.now += rollover.REFUSAL_WINDOW_S
+                self.assertEqual(self.f.overdue() is not None, failed)
+
+    def test_both_ways_share_the_limit_of_new_sessions(self):
+        self.moved()
+        self.assertTrue(self.f.turn_done(True)[0])
+        self.f.rolled_over()
+        self.f.stopped({})
+        self.assertTrue(self.f.turn_done(True)[0])
+        self.f.rolled_over()
+        self.now = 600.0
+        for n in range(3):
+            self.f.stopped({})
+            wait = rollover.REFUSAL_WINDOW_S - 600.0
+            self.assertEqual(self.f.turn_done(True), (None, None if n else wait))     # said once
+            self.assertTrue(self.f.held)
+            self.assertEqual(self.f.next_in_s(), wait)
+        self.assertEqual(self.f.turn_done(False), (None, None))     # it answers again
+        self.assertFalse(self.f.held)
+
     def test_a_held_session_waits_for_the_next_slot_not_for_the_limit(self):
         for _ in range(rollover.REFUSAL_ROLLOVERS):
             self.moved()

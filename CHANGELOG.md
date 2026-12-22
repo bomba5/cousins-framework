@@ -3,6 +3,20 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.27.1 - 2026-12-22
+
+### Fixed
+
+- **A cousin whose reply the safety filter stopped answers again.** With no
+  fallback model to take over, every later message in that session was stopped
+  too, a restart did not help, and nothing in the chat said why. The runner now
+  starts a new session at the end of that turn, at most twice in an hour
+  together with those off a fallback model. Only on the `sdk` runner.
+- **The chat says when the filter left a message without an answer.** One
+  line says that a new session starts, or when the next one can, and that the
+  message is not sent again. It also comes when the fallback model took over
+  and failed.
+
 ## 4.27.0 - 2026-12-22
 
 ### Added

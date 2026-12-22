@@ -1613,11 +1613,18 @@ class SdkRunner:
             if time.monotonic() < poll_at:
                 continue
             poll_at = time.monotonic() + self.login_poll_s
+            await self._settle_owed()
             if seen and not (self.home / auth.LOGIN_FILE).exists():
                 return
             mark = await asyncio.to_thread(auth.credential_mark, self.account, self.root)
             if mark != base:
                 return
+
+    async def _settle_owed(self):
+        """In a wait that makes no claim: the closes and the put-backs a
+        busy store kept land as soon as it is free, not at its end."""
+        if self.inbox.owes():
+            await asyncio.to_thread(self.inbox.try_settle)
 
     async def _login_retry(self):
         """One reconnect after the operator's fix; True when a client
@@ -1908,6 +1915,7 @@ class SdkRunner:
         if self._limited_until is None:
             return
         while not self._stop.is_set() and time.time() < self._limited_until:
+            await self._settle_owed()
             await asyncio.sleep(min(1.0, max(0.05, self._limited_until - time.time())))
         if self._stop.is_set():
             return
@@ -1968,7 +1976,7 @@ class SdkRunner:
         return Item(thread_id=row["thread_id"], source=row["source"], body=row["body"],
                     sender=row["sender"], attachments=tuple(row["attachments"]),
                     context=row["context"], message_id=row["message_id"],
-                    note=envelope.waited_note(row))
+                    note=envelope.row_note(row))
 
     def _prepare(self, row):
         """The row's message and the exact text its echo will carry,

@@ -23,6 +23,7 @@ from cousin_lib.runner import main as runner_main
 from cousin_lib.runner import sessions, tools
 from cousin_lib.runner.base import RunnerError
 from tests._hermetic import HermeticCase
+from tests.runner._held import hold
 from tests.runner._home import temp_home
 from tests.runner.contract.suite import RunnerContract
 from tests.runner.contract.test_sdk import _scripts
@@ -234,6 +235,27 @@ class TestSessionsAsARunner(SessionsCase):
         self.assertEqual(s.inbox.requeue_claimant("sdk-peer-dead"), 1)
         self.assertEqual(s.inbox.get(a.inbox_id)["state"], "queued")
         self.assertEqual(s.inbox.get(b.inbox_id)["state"], "claimed")
+
+    def test_a_turn_a_dead_side_session_had_finished_is_not_run_again(self):
+        """Its last close met a store another writer held, up to its end."""
+        home = _install(self)
+        s = self.build(home, ("peer",), [[init_msg(), assistant(text="answered"), result()]],
+                       primary_scripts=[])
+        hold(self, "done")
+        side = s.sides["peer"]
+        with mock.patch.object(sessions, "RESTART_BASE_S", 60.0):
+            s.start()
+            rec = s.enqueue(Item("peer:testa", "chat", "hello?", sender="Testa"))
+            self.assertTrue(_wait(lambda: side.inbox.owes()))
+            self.assertEqual(s.inbox.get(rec.inbox_id)["state"], "claimed")
+            side.stop(timeout=5)                             # its worker ends, the close still kept
+            self.assertTrue(_wait(lambda: [e for e in s.events() if "gave up" in
+                                           str(e["payload"].get("error", ""))]))
+        [gave_up] = [e["payload"] for e in s.events()
+                     if "gave up" in str(e["payload"].get("error", ""))]
+        self.assertEqual(gave_up["requeued"], 0)
+        row = s.inbox.get(rec.inbox_id)
+        self.assertEqual((row["state"], row["outcome"]), ("done", "delivered"))
 
     def test_sessions_reports_kind_sdk(self):
         """The `runner` head event reports `runner.kind`."""

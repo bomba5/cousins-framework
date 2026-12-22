@@ -191,6 +191,55 @@ class TestARunnersOwnRowsOnABusyStore(InboxCase):
         self.mine.last_try()
         self.assertEqual(self.mine.get(i)["outcome"], "delivered")
 
+    def test_a_wait_that_makes_no_claim_lands_it_too(self):
+        [i] = self._claimed(1)
+        self.writer.execute("BEGIN IMMEDIATE")
+        self.mine.requeue(i)
+        self.mine.try_settle(wait_s=0)                       # still held: nothing raised, kept
+        self.assertTrue(self.mine.owes())
+        self.writer.execute("ROLLBACK")
+        self.mine.try_settle(wait_s=0)
+        self.assertEqual((self.mine.owes(), self.mine.get(i)["state"]), (False, "queued"))
+        self.assertEqual([p["ongoing"] for p in self.said], [True, False])
+
+    def test_an_error_in_that_wait_is_said_once_not_every_second(self):
+        [i] = self._claimed(1)
+        self.writer.execute("BEGIN IMMEDIATE")
+        self.mine.requeue(i)
+        self.writer.execute("ROLLBACK")
+        with mock.patch.object(Inbox, "requeue", side_effect=sqlite3.OperationalError("disk I/O error")):
+            self.mine.try_settle()
+            self.mine.try_settle()
+        self.assertEqual([p["error"] for p in self.said if "subtype" not in p],
+                         ["inbox: OperationalError: disk I/O error"])
+
+
+class TestAFinishedTurnsRows(InboxCase):
+    """What a runner that is gone had finished is closed, not run again."""
+
+    def _finished(self, claimant):
+        from cousin_lib.runner.stream import EventStream
+        self.inbox.put(_item())
+        [row] = self.inbox.claim(claimant=claimant)
+        EventStream(self.home, claimant).append("result", {"inbox_ids": [row["id"]]})
+        return row["id"]
+
+    def test_one_claimants_rows_are_closed_and_a_live_ones_left(self):
+        gone, live = self._finished("sdk-gone"), self._finished("sdk-live")
+        self.assertEqual(self.inbox.close_recorded("sdk-gone"), [gone])
+        self.assertEqual(self.inbox.get(live)["state"], "claimed")
+        self.assertEqual(self.inbox.close_recorded(), [live])
+
+    def test_a_busy_store_is_raised_never_kept_for_later(self):
+        # the caller requeues next: a close kept for later would run the turn again
+        from cousin_lib.runner.base import StoreBusy
+        from tests.runner._held import hold
+        i = self._finished("sdk-gone")
+        mine = RunnerInbox(self.home, StoreBusy(types.SimpleNamespace(append=lambda *a: None)))
+        hold(self, "done")
+        self.assertEqual(mine.close_recorded("sdk-gone"), [i])
+        self.assertEqual((mine.owes(), mine.get(i)["outcome"]), (False, "delivered"))
+
 
 class TestALookThatFindsNothing(InboxCase):
     """A runner looks for work several times a second: a look that finds

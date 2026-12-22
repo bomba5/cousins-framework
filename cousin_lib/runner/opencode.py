@@ -1968,7 +1968,7 @@ class OpencodeRunner:
         return Item(thread_id=row["thread_id"], source=row["source"], body=row["body"],
                     sender=row["sender"], attachments=tuple(row["attachments"]),
                     context=row["context"], message_id=row["message_id"],
-                    note=envelope.waited_note(row))
+                    note=envelope.row_note(row))
 
     def _send(self, run, row, text=None):
         """One prompt into the session: the composed prompt as
@@ -2379,6 +2379,8 @@ class OpencodeRunner:
             if time.monotonic() < poll_at:
                 continue
             poll_at = time.monotonic() + self.login_poll_s
+            if self.inbox.owes():
+                self.inbox.try_settle()     # no claim lands them while this waits
             if ((self._login_file_seen and not (self.home / auth.LOGIN_FILE).exists())
                     or self._credential_mark() != self._login_mark):
                 break

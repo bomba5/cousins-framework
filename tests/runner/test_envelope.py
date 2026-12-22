@@ -71,6 +71,12 @@ class TestWaited(HermeticCase):
         self.assertIn("the body\n\n[runner] n", head)
         self.assertEqual(tail.strip(), "[fw-recall] x")
 
+    def test_the_cost_caps_line_comes_first(self):
+        row = dict(self.row(7200), note="[runner] cap")
+        self.assertEqual(envelope.row_note(row), "[runner] cap\n" + envelope.waited_note(row))
+        self.assertEqual(envelope.row_note(dict(self.row(1), note="[runner] cap")), "[runner] cap")
+        self.assertEqual(envelope.row_note(self.row(1)), "")
+
     def test_every_lane_carries_it(self):
         from cousin_lib.runner.opencode import OpencodeRunner
         from cousin_lib.runner.tmux_runner import TmuxRunner

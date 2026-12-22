@@ -6,7 +6,7 @@ import uuid
 
 from cousin_lib import usage
 from cousin_lib.delivery import Item
-from cousin_lib.runner import cost_cap
+from cousin_lib.runner import cost_cap, envelope
 from tests._hermetic import HermeticCase
 from tests.runner._home import temp_home
 from tests.runner.test_opencode import OpencodeCase, _wait
@@ -44,6 +44,7 @@ class TestOpencodeLane(OpencodeCase):
         text = self.prompts()[0]["body"]["parts"][0]["text"]
         self.assertTrue(text.startswith("[operator:ana] chat from ana"), text)
         self.assertIn(NOTE, text)
+        self.assertNotIn(envelope.CONTEXT_MARK, text)          # the hook still adds recall
         self.assertEqual([("refused" in c, c.get("allowed")) for c in _caps(r)],
                          [(True, None), (False, "person")])
 
@@ -87,6 +88,7 @@ class TestSdkLane(HermeticCase):
         self.assertTrue(text.startswith("[person:priya] chat from Priya"), text)
         self.assertIn("hello", text)
         self.assertIn(NOTE, text)
+        self.assertNotIn(envelope.CONTEXT_MARK, text)          # the hook still adds recall
         starts = [e["payload"] for e in r.events() if e["kind"] == "turn_start"]
         self.assertEqual([s["bodies"] for s in starts], [["hello"]])
         self.assertEqual([("refused" in c, c.get("allowed")) for c in _caps(r)],

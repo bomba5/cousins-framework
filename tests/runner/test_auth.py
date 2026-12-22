@@ -10,6 +10,7 @@ from unittest import mock
 from cousin_lib import accounts
 from cousin_lib.runner import auth
 from tests._hermetic import HermeticCase
+from tests.runner._held import hold
 from tests.runner._home import temp_home
 
 LOGGED_OUT = "Not logged in \u00b7 Please run /login"     # the CLI's own text, a middle dot
@@ -232,6 +233,22 @@ class TestRunnerWaitsForALogin(HermeticCase):
         self.assertIsNone(r.fatal)                        # never exits for a login
         self.assertTrue(any(e.get("restored") for e in self.events(r, "auth")))
         self.assertIsNone(auth.read_login_required(self.home))   # cleared by a good result
+
+    def test_a_put_back_a_busy_store_kept_lands_during_the_wait(self):
+        from tests.runner.test_sdk import init_msg, result
+        r = self.build(first_turn=[init_msg(), _said("authentication_failed", LOGGED_OUT),
+                                   result(is_error=True)])
+        r.login_poll_s = 0.05
+        free = hold(self, "requeue")
+        with mock.patch.object(auth, "BACKOFF_BASE_S", 300.0), \
+                mock.patch.object(auth, "BACKOFF_CAP_S", 300.0):
+            r.start()
+            rec = self.op(r)
+            self.assertTrue(_wait(lambda: r.login_required() and r.inbox.owes()))
+            self.assertEqual(r.inbox.get(rec.inbox_id)["state"], "claimed")
+            free()
+            self.assertTrue(_wait(lambda: r.inbox.get(rec.inbox_id)["state"] == "queued"))
+            self.assertTrue(r.login_required())           # the wait still holds
 
     def test_the_host_login_line_names_the_host_outside_the_container(self):
         r = self.build()

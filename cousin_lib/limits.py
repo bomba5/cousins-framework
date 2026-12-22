@@ -31,8 +31,8 @@ from datetime import datetime
 from pathlib import Path
 
 PATH = ("data", "limits.json")
-# a window with no reset time cannot say when it is a new one: it is told
-# again after this long
+# a window with no reset time cannot say when it is a new one: its notice
+# holds for this long, and the window for as long after its last event
 UNDATED_S = 6 * 3600
 # how long to wait for the file's lock: a holder writes a chat row at most
 # (sqlite waits 5 s for its own); one that hangs must not hold a runner's stop
@@ -48,7 +48,7 @@ def _path(root):
 
 
 def _sound(row):
-    return isinstance(row, dict) and all(
+    return isinstance(row, dict) and row.get("at") is not None and all(
         row.get(k) is None or type(row[k]) in (int, float) for k in _NUMBERS)
 
 
@@ -94,7 +94,7 @@ def _over(row, now):
     """The window has reset: what it said holds no more."""
     until = row.get("resets_at")
     if until is None:
-        return now - (row.get("at") or 0) >= UNDATED_S
+        return now - row["at"] >= UNDATED_S
     return until <= now
 
 
@@ -124,6 +124,8 @@ def observe(root, account, *, window, status, resets_at=None, utilization=None,
                 return False            # the reset moved since this event
             row = None
         row = dict(row or {})
+        if row.get("told") and row.get("resets_at") is None and at - row["told"] >= UNDATED_S:
+            row["told"] = None          # that notice was about an earlier window
         if at >= row.get("at", 0):      # two runners' events can cross
             row.update(status=status, overage=bool(overage), resets_at=resets_at,
                        model=model, at=at)

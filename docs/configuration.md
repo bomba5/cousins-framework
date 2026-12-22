@@ -1241,9 +1241,9 @@ starts, with the cap set:
   [health record](operations.md#health) is ok;
 - at or over it, a turn whose first message is on an operator or person
   thread (`operator:<name>`, `person:<name>`) runs all the same. Its message
-  carries one runner note at the head of its context block (`[runner] daily
-  cost cap reached: $4.10 of $4.00 today (UTC); this turn runs because a
-  person sent it.`) and the stream gets a `cap` event, `{"limit", "spent",
+  carries one runner note, on a line of its own under the text (`[runner]
+  daily cost cap reached: $4.10 of $4.00 today (UTC); this turn runs because
+  a person sent it.`), and the stream gets a `cap` event, `{"limit", "spent",
   "over": true, "allowed": "person", "inbox_id", "thread_id"}`;
 - at or over it, any other turn (a loop, a peer, a schedule, a meeting, a
   system row) does not start. Its message is closed `failed` with the detail

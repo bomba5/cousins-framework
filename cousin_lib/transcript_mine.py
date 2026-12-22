@@ -11,7 +11,9 @@ memory or lets them fold away.
 
 Deliberately mechanical: no model call, a keyword test per sentence.
 A kept sentence that hedges ("probably", "might", "I suspect", "I
-think", "likely", "maybe", "not sure", "seems") is a hypothesis: it is
+think", "likely", "maybe", "not sure", "seems") is a hypothesis, and so
+is one that only names a failure, with no reason and no resolution (the
+memory rubric's dead-ends rule: a dead end is no lesson yet). Both are
 written at L4_COUSIN_HYPOTHESIS under episode:<id8>:hypothesis, the
 rest at L3_COUSIN_CONCLUSION under episode:<id8>. Hedging only
 reclassifies; it never makes a sentence worth keeping by itself.
@@ -45,6 +47,9 @@ HYPOTHESIS_LEVEL = "L4_COUSIN_HYPOTHESIS"
 _CONCLUSION = re.compile(
     r"\b(because|so|therefore|the cause|fixed|decided)\b", re.IGNORECASE)
 _DEAD_END = re.compile(r"\b(does not|failed|wrong)\b", re.IGNORECASE)
+# A reason too, for the level of a sentence kept by another word; it keeps
+# none by itself.
+_ROOT_CAUSE = re.compile(r"\broot cause\b", re.IGNORECASE)
 # A kept sentence that hedges is a hypothesis, not a conclusion: it is
 # written at L4 under its own topic, so the distilled view shows the
 # session's newest conclusion and its newest open guess side by side.
@@ -100,8 +105,10 @@ def is_hedged(sentence):
 
 
 def level_for(sentence):
-    """L4 for a hedged sentence, L3 for everything else kept."""
-    return HYPOTHESIS_LEVEL if is_hedged(sentence) else TRUTH_LEVEL
+    """L3 for a kept sentence that carries a reason or a resolution and
+    does not hedge, L4 for the rest: hedged, or a failure and no more."""
+    reason = _CONCLUSION.search(sentence) or _ROOT_CAUSE.search(sentence)
+    return TRUTH_LEVEL if reason and not is_hedged(sentence) else HYPOTHESIS_LEVEL
 
 
 def candidates(texts, *, max_entries=MAX_ENTRIES):

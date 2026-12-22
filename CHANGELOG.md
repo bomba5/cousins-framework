@@ -21,6 +21,10 @@ The version lives in `pyproject.toml`. `cousin-version` prints it and
   limit. The cousin now tries again after a minute, and you are told.
 - **An open decision shows during a usage limit.** The overview said only "rate
   limited", and not that the cousin waits on you.
+- **A bare failure is no longer remembered as a conclusion.** The miner that
+  keeps sentences from a cousin's turns stored "tool X does not work" as
+  something the cousin had concluded. With no reason and no fix in the sentence
+  it is now a hypothesis, as the memory rubric asks.
 - **A test gives a loaded host more time.** The test of a message folded into a
   stopped turn gave up after 10 s, and names what it saw when it fails.
 

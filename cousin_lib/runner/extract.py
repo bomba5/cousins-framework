@@ -3,7 +3,7 @@
 After every completed turn the runner mines the transcript entries the
 session store received since the last mine, with the flip miner's own
 rules (transcript_mine): no model call, a keyword test per sentence,
-hedged sentences at L4. Cost is nothing, VOLUME is
+hedged sentences and bare failures at L4. Cost is nothing, VOLUME is
 the constraint, so two rules bound it:
 - dedupe: a sentence raw memory already holds (either miner, the hot
   raw files: DEDUPE_DAYS = compaction's hot window, since older files
@@ -17,7 +17,7 @@ Mining writes the turn's sentences as `episode:` entries, the log
 (distill ranks them last). What the agent CLI's own memory had and this
 lacks is the model being ASKED (spec, "One memory system"), so
 propose_turn decides whether to ask: a turn whose text reached a
-conclusion (the miner's own L3 rule) AND carries a decision word
+conclusion (a kept sentence that does not hedge) AND carries a decision word
 (PROPOSAL_WORDS) and which recorded none
 through the memory tool gets one proposal, queued by the runner as a
 `propose` row, the lowest priority. Never about a proposal's own turn,
@@ -45,9 +45,9 @@ PROPOSAL_MARK = "[memory proposal]"
 PROPOSAL_CAP = 6                        # proposals per cousin per rolling WINDOW_S
 PROPOSAL_SENTENCES = 3
 MEMORY_TOOL = "mcp__cousin__memory"     # the runner's tool server is registered as "cousin"
-# What makes a turn worth a proposal. The miner's own L3
-# rule alone qualifies 59% of turns (157 of 265 real turns, measured over
-# 12 transcripts), which spends the day's cap in the first hour; an L3
+# What makes a turn worth a proposal. A kept sentence that does not hedge
+# alone qualifies 59% of turns (157 of 265 real turns, measured over
+# 12 transcripts), which spends the day's cap in the first hour; such a
 # sentence that also carries a decision word qualifies 2% (6 of 265).
 PROPOSAL_WORDS = re.compile(r"\b(decided|decide to|decision|agreed|we chose|chose to|going with"
                             r"|from now on|the rule is|root cause|the fix is)\b", re.I)
@@ -289,9 +289,9 @@ def proposal_text(sentences):
 
 def propose_turn(home, session_id, *, store, turn_bodies=(), now=None):
     """The body of a memory proposal for the turn just finished, or None:
-    None for a proposal's own turn, a turn with no conclusion-level
-    sentence, a turn that already called memory decide or remember, and
-    past PROPOSAL_CAP in the rolling window. Reads the store's entries
+    None for a proposal's own turn, a turn with no sentence worth asking
+    about (PROPOSAL_WORDS), a turn that already called memory decide or
+    remember, and past PROPOSAL_CAP in the rolling window. Reads the store's entries
     after its own cursor and advances it on every path, a proposal's own
     turn included, so no turn is read twice and a re-run proposes once.
     Raises on a broken store or corrupt state (a bad cursor, a
@@ -314,7 +314,7 @@ def propose_turn(home, session_id, *, store, turn_bodies=(), now=None):
             return None
         texts = list(transcript_mine.texts_from_entries(entries))
         picked = [s for s in transcript_mine.candidates(texts, max_entries=10 ** 6)
-                  if transcript_mine.level_for(s) == transcript_mine.TRUTH_LEVEL
+                  if not transcript_mine.is_hedged(s)
                   and PROPOSAL_WORDS.search(s)]
         if not picked:
             return None

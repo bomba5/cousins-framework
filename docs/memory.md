@@ -460,7 +460,9 @@ fill themselves in:
 - **L4 hypothesis.** When the runner mines a turn's transcript, a
   sentence that hedges ("probably", "might", "I suspect", "I think",
   "likely", "maybe", "not sure", "seems") is kept as a hypothesis under
-  `episode:<id>:hypothesis` instead of as a conclusion.
+  `episode:<id>:hypothesis` instead of as a conclusion. So is one that only
+  names a failure ("failed", "wrong", "does not") and gives no reason and no
+  fix for it.
 - **L5 obsolete.** When something stops being true, retire the topic:
 
   ```
@@ -512,8 +514,8 @@ The store enforces what code can check. It refuses an operator-level write
 without a cite, and writes a framework or tool write without one as a
 conclusion ([truth levels](#truth-levels)). The rest is judgement, so the
 rubric writes it down. The transcript miner makes no model call, so it does
-not read the rubric: it keeps a hedged sentence as a hypothesis, nothing
-more.
+not read the rubric: it keeps a hedged sentence, or one that only names
+a failure, as a hypothesis, nothing more.
 
 The rubric's text is static, with nothing per turn in it. Each prompt
 above is a message of its own, so the rubric is in no cached prefix: the
@@ -1139,7 +1141,7 @@ ranking it measures.
 ### Memory proposals on the SDK lane
 
 After a turn in which the cousin reached a decision (a sentence the
-transcript miner keeps that also says "decided", "agreed", "from now
+transcript miner keeps that does not hedge and also says "decided", "agreed", "from now
 on", "the fix is" and the like) and recorded nothing with the memory
 tool, the runner queues one question: those sentences, whether any
 is worth keeping, and the [rubric](#what-gets-saved) an answer follows. It runs when nothing else is waiting, never about its

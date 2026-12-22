@@ -182,7 +182,8 @@ should do) and `status` (markdown, the section's body: replaces
 reads, and the rest of the file is kept; the framework writes the heading,
 so a leading "Open loops" heading in `status` is dropped and a `#` or `##`
 heading inside becomes `###`) are required, and `learned` (facts not yet
-in memory, each `{topic, fact, level, cite}`, remembered through the same
+in memory, each `{topic, fact}` and, when it has them, `level`, `cite`,
+`scope`, `valid_until` and `derived_from`, remembered through the same
 path `cousin-memory remember` uses) is taken when the model has it.
 `active_threads` is deprecated (3.47.0): still accepted, it writes nothing
 and the result says so, since `STATUS.md`'s open loops are the one list of

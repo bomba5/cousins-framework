@@ -916,10 +916,13 @@ HANDOFF_SCHEMA = {
                            "description": "Deprecated and ignored: STATUS.md's open loops"
                                           " (status) are the one list of what is in flight."},
         "learned": {"type": "array", "description": "What this generation learned that is"
-                    " not in memory yet; each becomes a remembered fact.",
+                    " not in memory yet; each becomes a remembered fact, its fields those"
+                    " of the memory tool's remember.",
                     "items": {"type": "object", "properties": {
                         "topic": {"type": "string"}, "fact": {"type": "string"},
-                        "level": {"type": "string"}, "cite": {"type": "string"}},
+                        "level": {"type": "string"}, "cite": {"type": "string"},
+                        "scope": {"type": "string"}, "valid_until": {"type": "string"},
+                        "derived_from": {"type": "array", "items": {"type": "string"}}},
                         "required": ["topic", "fact"], "additionalProperties": False}}},
     "required": ["position", "next_action", "status"],
     "additionalProperties": False,
@@ -1011,12 +1014,14 @@ def handoff(ctx, args):
     for item in items or []:
         try:
             line = memory.remember(home, item.get("topic"), item.get("fact"),
-                                   level=item.get("level"), cite=item.get("cite"))
+                                   level=item.get("level"), cite=item.get("cite"),
+                                   scope=item.get("scope"), valid_until=item.get("valid_until"),
+                                   derived_from=item.get("derived_from"))
             learned += 1
             # an uncited level written lower (law 10) is said, as `remember` says it
             notes += ["memory %r: %s" % (item.get("topic"), n)
                       for n in str(line or "").splitlines()[1:] if n.startswith("demoted:")]
-        except (ValueError, AttributeError) as err:
+        except Exception as err:   # STATUS.md has moved: no fact may cost the rest
             errors.append("memory %r: %s" % ((item or {}).get("topic"), err))
     if threads:
         notes.append("active_threads is no longer written: STATUS.md's open loops are the one"

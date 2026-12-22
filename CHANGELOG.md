@@ -3,6 +3,25 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.28.0 - 2026-12-22
+
+### Added
+
+- **What a cousin learned keeps its details through a handoff.** A `learned`
+  item in the `handoff` tool now takes `scope`, `valid_until` and
+  `derived_from`, like `remember` does. An item with one of them was refused,
+  and the whole handoff with it. An item that cannot be stored now never costs
+  the rest of the handoff.
+
+### Fixed
+
+- **`derived_from` takes `raw:` before a path.** `search` prints
+  `memory/raw/<file>#<line>` and a recall line `raw:<file>#<line>`. The two
+  joined, `raw:memory/raw/<file>#<line>`, were refused.
+- **`valid_until` past the calendar says so.** `9999-12-31`, written for "no
+  end", ended in a bare `OverflowError`. Leave the field out for a fact with no
+  end.
+
 ## 4.27.2 - 2026-12-22
 
 ### Fixed

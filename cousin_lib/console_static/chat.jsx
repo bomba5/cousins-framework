@@ -698,7 +698,8 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
   const [messages, setMessages] = React.useState([]);
   const [draft, setDraft] = React.useState("");
   const [sending, setSending] = React.useState(false);
-  const [error, setError] = React.useState(null);
+  const [error, setError] = React.useState(null);          // the composer's: it stays until the message is touched
+  const [pollError, setPollError] = React.useState(null);  // the poll's own, gone with the next good one
   const [loaded, setLoaded] = React.useState(false);
   const [totalCount, setTotalCount] = React.useState(0);
   const scrollerRef = React.useRef(null);
@@ -761,7 +762,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const d = await r.json();
         if (cancelled) return;
-        setError(d.error || null);
+        setPollError(d.error || null);
         rev = !searchActive && typeof d.rev === "number" ? d.rev : null;
         if (asked && d.reset) {
           // more changed than a poll carries (a whole thread archived):
@@ -779,7 +780,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
         setTotalCount(typeof d.total === "number" ? d.total : list.length);
         setLoaded(true);
       } catch (e) {
-        if (!cancelled) { setError(String(e.message || e)); setLoaded(true); }
+        if (!cancelled) { setPollError(String(e.message || e)); setLoaded(true); }
       }
     }
     pull();
@@ -960,6 +961,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
   // Several at once (a pick, a paste, a drop): as many as still fit.
   const acceptImageFiles = (files, label) => {
     const list = Array.from(files || []);
+    if (list.length) setError(null);
     const room = MAX_CHAT_IMAGES - attachments.length;
     if (list.length > room) setError(`at most ${MAX_CHAT_IMAGES} pictures in one message`);
     list.slice(0, Math.max(0, room)).forEach(f => acceptImageFile(f, label));
@@ -1089,6 +1091,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
     const text = (typeof typed === "string" ? typed : draft).trim();
     if ((!text && !attachments.length && !voice) || recording || sending || !c || !chatUser) return;
     setSending(true);
+    setError(null);   // here, not after the post: a file refused meanwhile keeps its error
     try {
       const body = { cousin: c.slug, user: chatUser, message: text };
       if (voice) {
@@ -1108,7 +1111,6 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
         setError(res.error);
         return;
       }
-      setError(null);
       setDraft("");
       clearAttachments(attachments);   // one dropped on the box meanwhile stays
       discardVoice();
@@ -1149,7 +1151,10 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
   }, []);
 
   const noUser = !chatUser;
-  const showSecondaryBar = searchActive || !loaded || !!error || noUser;
+  // both when both are set: an old error of the box must not hide that the
+  // chat has stopped refreshing
+  const shownError = error && pollError ? `${error} · refresh failed: ${pollError}` : error || pollError;
+  const showSecondaryBar = searchActive || !loaded || !!shownError || noUser;
   return (
     <React.Fragment>
       {showSecondaryBar && (
@@ -1172,7 +1177,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
           ) : noUser ? (
             <span>no chat user: pass ?user=, set [operator] name in this cousin's cousin.toml, or log in</span>
           ) : (
-            <span>{loaded ? error : "loading..."}</span>
+            <span>{loaded ? shownError : "loading..."}</span>
           )}
         </div>
       )}
@@ -1190,7 +1195,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
         {!loaded && (
           <div style={{ color: "var(--fg-3)", fontSize: 12 }}>loading messages from @{c.slug}...</div>
         )}
-        {loaded && messages.length === 0 && !error && !noUser && (
+        {loaded && messages.length === 0 && !pollError && !noUser && (
           <div style={{ color: "var(--fg-3)", fontSize: 12 }}>
             {searchActive ? `no matches for "${search}"` : "no messages yet. send one below."}
           </div>
@@ -1282,7 +1287,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
                   : <span className={`chat-attach-wait${a.failed ? " failed" : ""}`}>
                       {a.failed ? "not read" : "loading"}</span>}
                 <button className="btn danger" title="remove this picture"
-                        onClick={() => removeAttachment(a)}>x</button>
+                        onClick={() => { removeAttachment(a); setError(null); }}>x</button>
               </div>
             ))}
             {attachments.length > 1 && (
@@ -1302,7 +1307,8 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
                 <span className="chat-voice-length">{fmtVoiceSeconds(voice.seconds)}</span>
                 <button className="btn danger" style={{ fontSize: 10, padding: "2px 6px" }}
                         disabled={sending}
-                        title="discard the voice message" onClick={discardVoice}>x</button>
+                        title="discard the voice message"
+                        onClick={() => { discardVoice(); setError(null); }}>x</button>
               </React.Fragment>
             )}
           </div>
@@ -1331,7 +1337,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
           ref={textareaRef}
           className="chat-input"
           value={draft}
-          onChange={e => setDraft(e.target.value)}
+          onChange={e => { setDraft(e.target.value); if (!e.target.value) setError(null); }}
           onKeyDown={onKey}
           onPaste={onPaste}
           enterKeyHint="send"

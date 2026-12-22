@@ -12,6 +12,10 @@ The version lives in `pyproject.toml`. `cousin-version` prints it and
   was lost. A test run lost a notice to the operator that way; no real cousin is
   known to have lost one. The second one now waits. The log of tool calls and
   the requests to the loops daemon had the same gap.
+- **The chat's error line stays.** A refused send, a picture too large or a
+  missing microphone was wiped by the next refresh, within 3.5 seconds. It now
+  stays until you send, record, empty the box or change what is attached. When
+  the refresh itself fails meanwhile, the line says both.
 
 ## 4.28.2 - 2026-12-22
 

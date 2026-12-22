@@ -894,7 +894,7 @@ class ComposerPicturesAndVoice(unittest.TestCase):
         self.assertIn("setTimeout(stopRecording, MAX_VOICE_SECONDS * 1000)", self.body)
         self.assertIn("const MAX_VOICE_SECONDS = 5 * 60;", self.chat)
         self.assertRegex(self.body, r"<audio src=\{voice\.url\} controls")
-        self.assertIn("onClick={discardVoice}", self.body)
+        self.assertIn("onClick={() => { discardVoice();", self.body)
         # leaving the chat closes the microphone
         self.assertIn("rec.stream.getTracks().forEach(t => t.stop())", self.body)
 

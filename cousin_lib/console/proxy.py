@@ -39,7 +39,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from cousin_lib import transcribe
+from cousin_lib import keyed_http, transcribe
 from cousin_lib.config import FrameworkConfig
 from cousin_lib.console import router
 from cousin_lib.server import chat_api
@@ -140,7 +140,7 @@ def _upstream(cousin, path, *, query=None, body=None, timeout=_READ_TIMEOUT):
         url, data=data, method="POST" if data is not None else "GET",
         headers=headers)
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as resp:
+        with keyed_http.urlopen(request, timeout=timeout) as resp:
             status, raw = resp.status, resp.read()
     except urllib.error.HTTPError as err:
         status, raw = err.code, err.read()

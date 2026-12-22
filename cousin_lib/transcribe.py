@@ -24,6 +24,7 @@ import uuid
 
 from cousin_lib import console_prefs
 from cousin_lib.config import FrameworkConfig
+from cousin_lib.keyed_http import urlopen
 from cousin_lib.media import MediaError, NoProviderConfigured, _read_key, load_provider
 
 KIND = "transcribe"
@@ -146,7 +147,7 @@ def transcribe(payload, filename, *, slug=None, languages=None):
         request.add_header("Authorization", "Bearer %s" % key)
     timeout = provider.get("timeout_s") or _DEFAULT_TIMEOUT_S
     try:
-        with urllib.request.urlopen(request, timeout=timeout) as resp:
+        with urlopen(request, timeout=timeout) as resp:
             answer = resp.read()
     except urllib.error.HTTPError as err:
         with err:

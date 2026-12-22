@@ -30,6 +30,7 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from cousin_lib import keyed_http
 from cousin_lib.sqlite_util import add_columns, wal
 from secrets import token_urlsafe
 
@@ -837,7 +838,7 @@ def _client_call(queen_url, path, token, *, method="GET", body=None):
         method=method,
         headers={"Authorization": "Bearer %s" % token})
     try:
-        with urllib.request.urlopen(request, timeout=5) as resp:
+        with keyed_http.urlopen(request, timeout=5) as resp:
             return json.loads(resp.read())
     except urllib.error.HTTPError as err:
         raise HiveError("hive refused (HTTP %d); falling back to local" % err.code,

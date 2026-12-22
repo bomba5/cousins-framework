@@ -65,7 +65,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 # The runtime's own version, reported at each checkin.
-NODE_VERSION = "0.3.0"          # 0.3.0: send msg_id dedup, queen retries
+NODE_VERSION = "0.3.1"          # 0.3.1: a redirect never takes the token along
 DEFAULT_CHECKIN_SECONDS = 60
 
 # The three reply markers. A payload written as <placeholder> is the
@@ -160,6 +160,23 @@ class NodeConfig:
 
 # ---- the queen client: outbound only, fails toward local ---------------
 
+class _TokenStaysHome(urllib.request.HTTPRedirectHandler):
+    """urllib repeats the Authorization header at whatever host a
+    redirect names. The token is for the queen: a redirect that leaves
+    her origin (scheme, host and port) goes on without it."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        here, there = (urllib.parse.urlsplit(u)[:2] for u in (req.full_url, newurl))
+        if new is not None and here != there:
+            new.remove_header("Authorization")
+        return new
+
+
+def _to_queen(request, timeout):
+    return urllib.request.build_opener(_TokenStaysHome()).open(request, timeout=timeout)
+
+
 class Hive:
     """Every call returns an inert value on any failure: no queen, a
     401, a timeout. The node is single-machine until the queen answers
@@ -181,7 +198,7 @@ class Hive:
             headers={"Authorization": "Bearer %s" % self.token,
                      "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as r:
+            with _to_queen(request, self.timeout) as r:
                 return json.loads(r.read())
         except Exception:
             return None
@@ -216,7 +233,7 @@ class Hive:
             headers={"Authorization": "Bearer %s" % self.token,
                      "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as r:
+            with _to_queen(request, self.timeout) as r:
                 r.read()
             return "ok"
         except urllib.error.HTTPError as err:
@@ -269,7 +286,7 @@ class Hive:
             headers={"Authorization": "Bearer %s" % self.token,
                      "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(request, timeout=self.timeout) as r:
+            with _to_queen(request, self.timeout) as r:
                 return json.loads(r.read()), None
         except urllib.error.HTTPError as err:
             return None, "HTTP %d" % err.code

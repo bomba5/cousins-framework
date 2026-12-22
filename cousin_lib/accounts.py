@@ -807,6 +807,7 @@ def _openrouter_status(account, *, urlopen=None):
     key goes in the request header only; nothing returned repeats any of it."""
     import urllib.error
     import urllib.request
+    from cousin_lib import keyed_http
     try:
         key = account.secret_value or _read_secret(account)
     except SecretMissing:
@@ -815,7 +816,7 @@ def _openrouter_status(account, *, urlopen=None):
         return {"error": str(err)}
     req = urllib.request.Request(OPENROUTER_KEY_URL, headers={"Authorization": "Bearer " + key})
     try:
-        with (urlopen or urllib.request.urlopen)(req, timeout=20) as resp:
+        with (urlopen or keyed_http.urlopen)(req, timeout=20) as resp:
             json.loads(resp.read(1 << 20) or b"{}")
     except urllib.error.HTTPError as err:
         if err.code in (401, 403):

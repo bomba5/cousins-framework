@@ -20,6 +20,7 @@ from pathlib import Path
 
 from cousin_lib.config import CousinConfig, FrameworkConfig, MissingConfigError
 from cousin_lib.jobs import track_job
+from cousin_lib.keyed_http import same_origin, urlopen
 
 _KIND_EXT = {"image": "png", "voice": "mp3", "video": "mp4"}
 _KIND_SUBDIR = {"image": "images", "voice": "audio", "video": "video"}
@@ -120,11 +121,6 @@ def _read_key(provider, slug=None):
         return None
 
 
-def _same_origin(a, b):
-    pa, pb = urllib.parse.urlsplit(a), urllib.parse.urlsplit(b)
-    return (pa.scheme, pa.netloc) == (pb.scheme, pb.netloc)
-
-
 def _asset(kind, provider, body, content_type, key):
     """The asset bytes from a provider's answer. Bytes are the asset as they
     come; a JSON answer is read the way the OpenAI images API answers
@@ -154,10 +150,10 @@ def _asset(kind, provider, body, content_type, key):
     if urllib.parse.urlsplit(asset_url).scheme not in ("http", "https"):
         raise MediaError("%s provider at %s answered a url that is not http(s)" % (kind, url))
     request = urllib.request.Request(asset_url)
-    if key and _same_origin(asset_url, url):
+    if key and same_origin(asset_url, url):
         request.add_header("Authorization", "Bearer %s" % key)
     try:
-        with urllib.request.urlopen(request, timeout=provider.get("timeout_s", 120)) as resp:
+        with urlopen(request, timeout=provider.get("timeout_s", 120)) as resp:
             return resp.read()
     except Exception as err:
         raise MediaError("%s provider at %s: fetching its result failed: %s (no reroute)"
@@ -204,8 +200,7 @@ def generate(kind, prompt, *, home=None, provider_name=None, **params):
     if key:
         request.add_header("Authorization", "Bearer %s" % key)
     try:
-        with urllib.request.urlopen(
-                request, timeout=provider.get("timeout_s", 120)) as resp:
+        with urlopen(request, timeout=provider.get("timeout_s", 120)) as resp:
             body = resp.read()
             content_type = resp.headers.get("Content-Type") or ""
     except urllib.error.HTTPError as err:

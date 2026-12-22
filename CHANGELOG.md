@@ -3,6 +3,19 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.23.1 - 2026-12-22
+
+### Fixed
+
+- **A redirect no longer takes a key to another host.** A request with a
+  bearer key followed a redirect with the key still on it, wherever it
+  pointed: the media providers (the request itself and a `data[0].url`
+  answer), `[transcribe]`, the check of an OpenRouter key, the hive
+  client, the console's calls to a hive node and a node's calls to the
+  queen. The key now stays on the origin it is for; a redirect inside
+  that origin still carries it. A node gets this with runtime 0.3.1:
+  [update it](docs/remote-cousins.md#update-rotate-remove) on each one.
+
 ## 4.23.0 - 2026-12-22
 
 ### Added

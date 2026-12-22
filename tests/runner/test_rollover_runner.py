@@ -592,6 +592,19 @@ class TestRefusalFallback(RolloverCase):
                          ["start", "postponed", "start", "done"])
         self.assertEqual([p["handoff"] for p in self.phases(r) if p["phase"] == "done"], ["clean"])
 
+    def test_a_rollover_a_limit_postponed_says_rate_limited_until_the_reset(self):
+        """It holds every message as long as the window is shut, 23 hours
+        once, and read `idle` all the while."""
+        r = self.started()
+        self.clients[0].turns.insert(0, [init_msg(session="s-1", model=self.OWN), limited(3600),
+                                         result(session="s-1", is_error=True)])
+        r._request_rollover("max_age")
+        self.assertTrue(_wait(lambda: "postponed" in self.names(r), timeout=60))
+        self.assertTrue(_wait(lambda: r.state() == "rate_limited", timeout=60))
+        rec = self.op(r, "are you there")
+        time.sleep(0.5)
+        self.assertEqual((r.state(), r.inbox.get(rec.inbox_id)["state"]), ("rate_limited", "queued"))
+
     def test_a_limit_the_fallback_model_meets_in_the_handoff_ends_the_generation(self):
         """The switch back failed: waiting could not help the new session,
         and claiming the rollover again would only meet the limit again."""
@@ -694,7 +707,11 @@ class TestRefusalFallback(RolloverCase):
                         result(session="s-1", is_error=True))
         self.assertTrue(_wait(lambda: self.subtypes(r, "model_refusal_fallback")))
         rec = self.op(r, "a later message")
-        self.assertTrue(_wait(lambda: r.inbox.get(rec.inbox_id)["outcome"] == "delivered"))
+        # about 2 s alone, 9 s with 6 % of a core: a bound a loaded host does not reach
+        _wait(lambda: r.inbox.get(rec.inbox_id)["outcome"] == "delivered", timeout=60)
+        row = r.inbox.get(rec.inbox_id)
+        self.assertEqual(row["outcome"], "delivered", "%s, runner %s, phases %s, last events %s" % (
+            row, r.state(), self.names(r), [e["kind"] for e in r.events()][-12:]))
         self.assertEqual(self.sent("a later message"), [0, 1])
 
     def test_a_held_session_under_the_fallback_models_limit_waits_for_the_next_slot(self):

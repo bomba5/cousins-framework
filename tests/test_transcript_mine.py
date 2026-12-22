@@ -163,7 +163,7 @@ class TestHypotheses(MineCase):
                          {"episode:sess-abc:hypothesis"})
 
     def test_hedge_words_are_word_bounded(self):
-        for sentence in ("The likelihood of a retry failed us.",
+        for sentence in ("The likelihood of a retry is low, so stop.",
                          "A mighty fix: the cause is the lock.",
                          "Maybelline failed because of the dye."):
             self.assertEqual(transcript_mine.level_for(sentence),
@@ -173,6 +173,16 @@ class TestHypotheses(MineCase):
                          "I suspect the port.", "Maybe the disk."):
             self.assertEqual(transcript_mine.level_for(sentence),
                              "L4_COUSIN_HYPOTHESIS", sentence)
+
+    def test_a_failure_with_no_reason_and_no_fix_is_a_hypothesis(self):
+        """The memory rubric's dead-ends rule: a dead end is no lesson yet."""
+        for sentence, level in (
+                ("The upload tool does not work on this host.", "L4_COUSIN_HYPOTHESIS"),
+                ("The first update of the router failed.", "L4_COUSIN_HYPOTHESIS"),
+                ("The wrong key was in the file, fixed now.", "L3_COUSIN_CONCLUSION"),
+                ("Root cause: the wrong fuse in the holder.", "L3_COUSIN_CONCLUSION"),
+                ("The build failed because the port was busy.", "L3_COUSIN_CONCLUSION")):
+            self.assertEqual(transcript_mine.level_for(sentence), level, sentence)
 
     def test_hedging_alone_never_makes_a_sentence_worth_keeping(self):
         self._configure()

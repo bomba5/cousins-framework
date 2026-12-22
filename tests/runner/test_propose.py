@@ -14,6 +14,7 @@ try:
 except ImportError:
     raise unittest.SkipTest("claude-agent-sdk not installed")
 
+from cousin_lib import transcript_mine
 from cousin_lib.delivery import Item
 from cousin_lib.runner import extract
 from cousin_lib.runner.base import priority
@@ -55,6 +56,14 @@ class TestProposeTurn(HermeticCase):
         body = extract.propose_turn(self.home, "sess-0001", store=self.store)
         self.assertTrue(body.startswith(extract.PROPOSAL_MARK), body)
         self.assertIn(DECIDED, body)
+
+    def test_a_decision_that_names_a_failure_is_asked_about(self):
+        """The miner stores it as a hypothesis (a failure, with no reason or
+        fix in its words): the question does not depend on that level."""
+        agreed = "Agreed with Sam: the pin map in the old drawing is wrong."
+        self.assertEqual(transcript_mine.level_for(agreed), transcript_mine.HYPOTHESIS_LEVEL)
+        _turn(self.store, "sess-0001", 1, agreed)
+        self.assertIn(agreed, extract.propose_turn(self.home, "sess-0001", store=self.store) or "")
 
     def test_a_turn_carrying_none_produces_nothing(self):
         _turn(self.store, "sess-0001", 1, "Looking at it now.")

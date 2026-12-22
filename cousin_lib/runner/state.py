@@ -7,7 +7,7 @@ STATES = ("idle", "running", "waiting_permission", "rate_limited",
           "rolling_over", "errored", "stopped")
 
 TRANSITIONS = {
-    "idle": {"running", "rolling_over", "stopped", "errored"},
+    "idle": {"running", "rate_limited", "rolling_over", "stopped", "errored"},
     "running": {"idle", "waiting_permission", "rate_limited",
                 "rolling_over", "errored", "stopped"},
     "waiting_permission": {"running", "idle", "errored", "stopped"},

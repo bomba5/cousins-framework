@@ -40,3 +40,9 @@ default_effort = "high"
 # Whether a cousin's commits and pull requests carry the harness's own
 # attribution; a cousin's [agent] commit_attribution overrides it.
 #commit_attribution = true
+# What the agent CLI brings into every session of an sdk cousin; about half
+# of a bare session's start goes with all three. A cousin's own [agent] key
+# overrides each one.
+#connectors = false
+#bundled_skills = false
+#tools_off = ["ReportFindings", "ScheduleWakeup", "Workflow"]

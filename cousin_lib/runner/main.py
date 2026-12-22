@@ -143,6 +143,18 @@ def thinking_display_of(agent, root):
         raise RunnerError(str(err))
 
 
+def cli_extras_of(agent, root):
+    """config.cli_extras, checked at runner start like
+    commit_attribution_of: a bad value is configuration (RunnerError,
+    exit 2)."""
+    from cousin_lib.config import MissingConfigError
+    from cousin_lib.config import cli_extras as resolve
+    try:
+        return resolve(root, agent)
+    except MissingConfigError as err:
+        raise RunnerError(str(err))
+
+
 def strict_harness_of(agent):
     """[agent] strict_harness, checked like reply_gate: a value that is
     not true or false is configuration (RunnerError, exit 2)."""
@@ -312,6 +324,7 @@ def runner_for(home, *, kind=None):
         common = dict(account=account, model=agent.get("model"),
                       effort=effort_of(agent), commit_attribution=commit_attribution,
                       thinking_display=thinking_display_of(agent, root_for(home)),
+                      cli_extras=cli_extras_of(agent, root_for(home)),
                       policy=policy, secret_env=secret_env)
         if side:
             return sessions.Sessions(home, kinds=side, **common)
@@ -790,11 +803,16 @@ def _serve(runner, once, harness=None):
         # itself. runner_for already validated it (exit 2 before this
         # point on a bad value); commit_attribution_of here is a second,
         # cheap read - never the first place a bad value can surface.
-        runner.stream.append("runner", {"kind": getattr(runner, "kind", None),
-                                        "pid": os.getpid(),
-                                        "unsupported": list(runner.unsupported()),
-                                        "commit_attribution": commit_attribution_of(
-                                            _agent_table(runner.home), runner.root)})
+        # cli_extras (an sdk runner's) is what its sessions start with: fixed
+        # here, while the files it came from can change under it.
+        head = {"kind": getattr(runner, "kind", None), "pid": os.getpid(),
+                "unsupported": list(runner.unsupported()),
+                "commit_attribution": commit_attribution_of(_agent_table(runner.home),
+                                                            runner.root)}
+        extras = getattr(getattr(runner, "primary", runner), "cli_extras", None)
+        if extras is not None:
+            head["cli_extras"] = extras
+        runner.stream.append("runner", head)
         if harness is not None:
             # the versions this runner runs (harness_at_start), right after
             # the head: a mismatch is a warning with both versions

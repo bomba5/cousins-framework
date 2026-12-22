@@ -88,3 +88,13 @@
 # cousin.toml [agent] thinking_display overrides this. Absent in both:
 # "summarized".
 #thinking_display = "summarized"
+#
+# What the agent CLI brings into an sdk cousin's session of its own
+# accord, read again on every call: the login's claude.ai connectors, the
+# CLI's own skills, and tools to leave out by name. A cousin's own
+# cousin.toml [agent] key overrides each one. Absent in both: the CLI's
+# stock. Without the bundled skills the Workflow tool carries its manual
+# itself, so turn those two off together.
+#connectors = false
+#bundled_skills = false
+#tools_off = ["ReportFindings", "ScheduleWakeup", "Workflow"]

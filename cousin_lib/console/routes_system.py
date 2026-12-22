@@ -1009,6 +1009,13 @@ def _networks(values):
     return out
 
 
+def _harness_keys():
+    """The [agent] keys of config/harness.toml the console edits."""
+    from cousin_lib import config as fwconfig
+    return ("default_model", "default_effort", "commit_attribution", "thinking_display",
+            *fwconfig.CLI_EXTRAS)
+
+
 def _harness_values(server):
     from cousin_lib import config as fwconfig
     path = _config_path(server, "harness.toml")
@@ -1016,7 +1023,7 @@ def _harness_values(server):
     agent = data.get("agent") if isinstance(data.get("agent"), dict) else {}
     src = "config/harness.toml [agent]"
     values = {}
-    for key in ("default_model", "default_effort", "commit_attribution", "thinking_display"):
+    for key in _harness_keys():
         if key in agent:
             values[key] = {"value": agent[key], "source": src}
         elif key == "commit_attribution":
@@ -1025,6 +1032,9 @@ def _harness_values(server):
         elif key == "thinking_display":
             values[key] = {"value": fwconfig.THINKING_DISPLAYS[0],
                            "source": "built-in default"}
+        elif key in fwconfig.CLI_EXTRAS:
+            values[key] = {"value": fwconfig.CLI_EXTRAS[key],
+                           "source": "built-in default (the agent CLI's stock)"}
         else:
             values[key] = {"value": None, "source": "unset: each cousin's own value, else"
                                                     " a spawn error for a {%s} placeholder"
@@ -1035,6 +1045,7 @@ def _harness_values(server):
             catalogue = fwconfig.agent_config(server.root)["models"]
             fwconfig.commit_attribution(server.root)
             fwconfig.thinking_display(server.root)
+            fwconfig.cli_extras(server.root)
         except fwconfig.MissingConfigError as err:
             error = str(err)
     # the host login's own list, when one is fetched (model_catalog): what a
@@ -1058,6 +1069,7 @@ def _check_harness(text):
         fwconfig.agent_config(root)
         fwconfig.commit_attribution(root)
         fwconfig.thinking_display(root)
+        fwconfig.cli_extras(root)
         fwconfig.harness_config(root)
     try:
         _with_config(text, "harness.toml", run)
@@ -1393,7 +1405,7 @@ def register():
         if not path.is_file():
             raise _err(409, "config/harness.toml is absent: copy one of the"
                             " config/harness.toml*.example files first")
-        keys = ("default_model", "default_effort", "commit_attribution", "thinking_display")
+        keys = _harness_keys()
         removes = req.body.get("remove", [])
         if not isinstance(removes, list) or not all(k in keys for k in removes):
             raise _err(400, "remove is a list of %s" % ", ".join(keys))
@@ -1422,6 +1434,11 @@ def register():
                     raise _err(400, "thinking_display must be one of %s"
                                % ", ".join(fwconfig.THINKING_DISPLAYS))
                 changes.append(("agent", key, value))
+            elif key in fwconfig.CLI_EXTRAS:
+                try:
+                    changes.append(("agent", key, fwconfig.check_cli_extra(key, value, key)))
+                except fwconfig.MissingConfigError as err:
+                    raise _err(400, str(err))
             else:
                 if not isinstance(value, bool):
                     raise _err(400, "commit_attribution must be true or false")

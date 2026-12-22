@@ -187,6 +187,58 @@ class AgentDefaultsSeam(unittest.TestCase):
             config.agent_config(self._root('[agent]\nmodels = [1, 2]\n'))
 
 
+class CliExtrasSeam(unittest.TestCase):
+    """config/harness.toml [agent] connectors, bundled_skills and tools_off,
+    each overridden by a cousin's own cousin.toml [agent]. Unset anywhere:
+    the agent CLI's stock."""
+
+    def _root(self, text=None):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        if text is not None:
+            (root / "config").mkdir()
+            (root / "config" / "harness.toml").write_text(text)
+        return root
+
+    def test_unset_is_the_clis_stock(self):
+        self.assertEqual(config.cli_extras(self._root()),
+                         {"connectors": True, "bundled_skills": True, "tools_off": []})
+
+    def test_the_install_and_then_the_cousin_decide_key_by_key(self):
+        root = self._root('[agent]\nconnectors = false\nbundled_skills = false\n'
+                          'tools_off = ["Workflow", "ReportFindings", "Workflow"]\n')
+        self.assertEqual(config.cli_extras(root),
+                         {"connectors": False, "bundled_skills": False,
+                          "tools_off": ["ReportFindings", "Workflow"]})
+        self.assertEqual(config.cli_extras(root, {"connectors": True}),
+                         {"connectors": True, "bundled_skills": False,
+                          "tools_off": ["ReportFindings", "Workflow"]})
+        self.assertEqual(config.cli_extras(root, {"tools_off": []})["tools_off"], [])
+
+    def test_a_cousin_that_sets_all_three_reads_no_install_file(self):
+        root = self._root("[agent\n")
+        own = {"connectors": True, "bundled_skills": False, "tools_off": []}
+        self.assertEqual(config.cli_extras(root, own), own)
+        with self.assertRaisesRegex(config.MissingConfigError, "harness.toml is unusable"):
+            config.cli_extras(root, {"connectors": True})
+
+    def test_the_defaults_are_never_handed_out_to_be_changed(self):
+        config.cli_extras(self._root())["tools_off"].append("Bash")
+        self.assertEqual(config.cli_extras(self._root())["tools_off"], [])
+
+    def test_a_bad_value_is_loud_at_either_level(self):
+        for line in ('connectors = "false"', "bundled_skills = 0", 'tools_off = "Workflow"',
+                     "tools_off = [1]", 'tools_off = ["Bash(git *)"]',
+                     'tools_off = ["mcp__cousin__reply"]', 'tools_off = ["mcp__cousin"]',
+                     r'tools_off = ["mcp__cousin\n"]'):
+            key = line.split(" ")[0]
+            with self.assertRaisesRegex(config.MissingConfigError, "harness.toml.*" + key):
+                config.cli_extras(self._root("[agent]\n" + line + "\n"))
+            with self.assertRaisesRegex(config.MissingConfigError, "cousin.toml.*" + key):
+                config.cli_extras(self._root(), config.tomllib.loads(line))
+
+
 class ThinkingDisplaySeam(unittest.TestCase):
     """config/harness.toml [agent] thinking_display, overridden by a cousin's
     own cousin.toml [agent] thinking_display. Unset anywhere: summarized."""

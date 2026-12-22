@@ -81,6 +81,37 @@ class Describe(_Case):
         self.assertEqual(s["shell_env"]["value"], ["LANG"])
         self.assertEqual(s["small_model"]["value"], "openai/gpt-5")   # defaults to the model
 
+    def test_the_cli_extras_show_the_installs_default_until_set(self):
+        """An sdk cousin's connectors, bundled_skills and tools_off: what the
+        next session gets, never an empty box where the install decides."""
+        home = self.cousin('runner = "sdk"\ntools_off = []\n')
+        s = agent_settings.describe(home, self.root)["settings"]
+        self.assertEqual((s["connectors"]["value"], s["connectors"]["set"]), (True, False))
+        (self.root / "config" / "harness.toml").write_text(
+            '[agent]\nconnectors = false\ntools_off = ["Workflow"]\n')
+        s = agent_settings.describe(home, self.root)["settings"]
+        self.assertEqual((s["connectors"]["value"], s["connectors"]["default"],
+                          s["connectors"]["set"]), (False, False, False))
+        self.assertEqual((s["tools_off"]["value"], s["tools_off"]["default"],
+                          s["tools_off"]["set"]), ([], ["Workflow"], True))
+        self.assertTrue(s["bundled_skills"]["value"])
+        for kind in ("opencode", "tmux", "fake"):
+            self.assertFalse({"connectors", "bundled_skills", "tools_off"}
+                             & set(agent_settings.lane_keys(kind)), kind)
+
+    def test_the_cli_extras_are_checked_before_a_write(self):
+        home = self.cousin('runner = "sdk"\n')
+        self.assertEqual(agent_settings.validate(home, self.root, {
+            "connectors": False, "tools_off": ["Workflow", "ReportFindings", "Workflow"]}),
+            {"connectors": False, "tools_off": ["ReportFindings", "Workflow"]})
+        with self.assertRaises(agent_settings.SettingsError) as ctx:
+            agent_settings.validate(home, self.root, {
+                "connectors": "false", "bundled_skills": 1, "tools_off": ["mcp__cousin__reply"]})
+        self.assertEqual(ctx.exception.errors["connectors"],
+                         "must be true or false, got 'false'")
+        self.assertIn("must be true or false", ctx.exception.errors["bundled_skills"])
+        self.assertIn("the framework's own", ctx.exception.errors["tools_off"])
+
     def test_the_fake_lane_has_no_model(self):
         d = agent_settings.describe(self.cousin('runner = "fake"\n'), self.root)
         self.assertEqual(set(d["settings"]), {"runner", "account", "auto_start",

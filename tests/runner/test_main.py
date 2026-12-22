@@ -164,6 +164,22 @@ class TestHeadEventAttribution(HermeticCase):
         self.assertEqual(runner_main.runner_main(["--home", str(home), "--once"]), 0)
         self.assertIs(_head_payload(home)["commit_attribution"], False)
 
+    def test_what_an_sdk_runner_leaves_out_is_there_too(self):
+        from cousin_lib.runner.sdk import SdkRunner
+        for extra in ("", '\n[agent.sessions]\npeer = "own"\n'):
+            home = temp_home(self, runner="sdk")
+            (home / "cousin.toml").write_text((home / "cousin.toml").read_text()
+                                              + 'connectors = false\ntools_off = ["Workflow"]\n'
+                                              + extra)
+            with mock.patch.object(SdkRunner, "start", side_effect=runner_main.RunnerError("far enough")):
+                self.assertNotEqual(_run(["--home", str(home), "--once"])[0], 0)
+            self.assertEqual(_head_payload(home)["cli_extras"],
+                             {"connectors": False, "bundled_skills": True,
+                              "tools_off": ["Workflow"]})
+        home = temp_home(self, runner="fake")
+        self.assertEqual(runner_main.runner_main(["--home", str(home), "--once"]), 0)
+        self.assertNotIn("cli_extras", _head_payload(home))
+
 
 class TestRemovedKeysAtStart(HermeticCase):
     """A key 2.0.0 removed is named at start, once on stderr and one
@@ -392,6 +408,14 @@ class TestAuthLane(HermeticCase):
         rc, err = _run(["--home", str(home), "--once"])
         self.assertEqual(rc, 2)
         self.assertIn("effort", err)
+
+    def test_a_bad_cli_extra_is_exit_2_at_start(self):
+        for line in ('connectors = "off"', 'tools_off = ["mcp__cousin__reply"]'):
+            home = temp_home(self, runner="sdk")
+            (home / "cousin.toml").write_text((home / "cousin.toml").read_text() + line + "\n")
+            rc, err = _run(["--home", str(home), "--once"])
+            self.assertEqual(rc, 2)
+            self.assertIn(line.split(" ")[0], err)
 
     def test_a_thinking_display_the_cli_would_refuse_is_exit_2_at_start(self):
         home = temp_home(self, runner="sdk")

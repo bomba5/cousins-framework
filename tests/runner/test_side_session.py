@@ -115,6 +115,14 @@ class TestCommitAttribution(SideCase):
         self.assertIs(settings["includeCoAuthoredBy"], False)
         self.assertEqual(settings["attribution"], {"commit": "", "pr": ""})
 
+    def test_the_clis_extras_turned_off_are_off_there_too(self):
+        (self.home / "cousin.toml").write_text(
+            (self.home / "cousin.toml").read_text() + 'connectors = false\n'
+            'tools_off = ["Workflow"]\n')
+        r = sessions.SideSession(self.home, kind="peer", client_factory=lambda o: None)
+        self.assertEqual(json.loads(r.options().settings), {"disableClaudeAiConnectors": True})
+        self.assertEqual(r.options().disallowed_tools, ["Workflow"])
+
     def test_default_carries_no_settings(self):
         r = sessions.SideSession(self.home, kind="peer", client_factory=lambda o: None)
         self.assertIsNone(r.options().settings)

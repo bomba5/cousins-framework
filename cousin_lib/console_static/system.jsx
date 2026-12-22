@@ -409,7 +409,10 @@ function SysAgentDefaultsPanel() {
       default_model: d.values.default_model.source.startsWith("config") ? d.values.default_model.value : "",
       default_effort: d.values.default_effort.source.startsWith("config") ? d.values.default_effort.value : "",
       commit_attribution: d.values.commit_attribution.source.startsWith("config") ? String(d.values.commit_attribution.value) : "",
-      thinking_display: d.values.thinking_display.source.startsWith("config") ? d.values.thinking_display.value : ""
+      thinking_display: d.values.thinking_display.source.startsWith("config") ? d.values.thinking_display.value : "",
+      connectors: d.values.connectors.source.startsWith("config") ? String(d.values.connectors.value) : "",
+      bundled_skills: d.values.bundled_skills.source.startsWith("config") ? String(d.values.bundled_skills.value) : "",
+      tools_off: [].concat(d.values.tools_off.value || []).join(" ")
     });
   }, []);
   React.useEffect(() => { load(); }, [load]);
@@ -424,6 +427,11 @@ function SysAgentDefaultsPanel() {
     if (draft.commit_attribution !== "") body.commit_attribution = draft.commit_attribution === "true";
     else body.remove.push("commit_attribution");
     if (draft.thinking_display) body.thinking_display = draft.thinking_display; else body.remove.push("thinking_display");
+    for (const key of ["connectors", "bundled_skills"]) {
+      if (draft[key] !== "") body[key] = draft[key] === "true"; else body.remove.push(key);
+    }
+    const off = draft.tools_off.split(/[\s,]+/).filter(Boolean);
+    if (off.length) body.tools_off = off; else body.remove.push("tools_off");
     const res = await sysSend("POST", "/api/system/agent-defaults", body);
     setMsg(res.ok ? { ok: true, text: "saved to config/harness.toml" } : { ok: false, text: res.d.error || `HTTP ${res.status}` });
     if (res.ok) load();
@@ -465,6 +473,33 @@ function SysAgentDefaultsPanel() {
       </select>
       {src("thinking_display")}
       <span className="hint">sdk cousins: summarized shows a summary of the reasoning, omitted only the notes between tool calls. The billing is the same. A cousin's own setting overrides this.</span>
+    </div>
+    <div className="field">
+      <label>connectors</label>
+      <select className="sel" value={draft.connectors} onChange={e => setDraft({ ...draft, connectors: e.target.value })}>
+        <option value="">unset (built-in: true)</option>
+        <option value="true">true: every sdk cousin gets its login's connectors</option>
+        <option value="false">false: only a cousin that turns them on</option>
+      </select>
+      {src("connectors")}
+      <span className="hint">sdk cousins: the claude.ai connectors (mail, calendar, drive). A cousin's own setting overrides this and the two below.</span>
+    </div>
+    <div className="field">
+      <label>bundled_skills</label>
+      <select className="sel" value={draft.bundled_skills} onChange={e => setDraft({ ...draft, bundled_skills: e.target.value })}>
+        <option value="">unset (built-in: true)</option>
+        <option value="true">true: the agent CLI's own skills load</option>
+        <option value="false">false: only the cousin's skills load</option>
+      </select>
+      {src("bundled_skills")}
+      <span className="hint">sdk cousins: turn these off together with the Workflow tool below. With that tool on, a session without them starts larger, not smaller.</span>
+    </div>
+    <div className="field">
+      <label>tools_off</label>
+      <input className="txt" value={draft.tools_off} placeholder="none, or names: Workflow ScheduleWakeup"
+             onChange={e => setDraft({ ...draft, tools_off: e.target.value })} />
+      {src("tools_off")}
+      <span className="hint">sdk cousins: tools of the agent CLI a session starts without, by name. Every tool left in is read again on every call.</span>
     </div>
     <div><button className="btn primary" style={{ fontSize: 10, padding: "2px 8px", minHeight: 18 }} disabled={!st.exists} onClick={save}>save</button></div>
     <SysNote msg={msg} />

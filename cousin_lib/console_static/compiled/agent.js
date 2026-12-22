@@ -28,6 +28,11 @@ function agentChanges(settings, draft) {
   }
   return out;
 }
+function agentShown(row, draft, key) {
+  if (!(key in draft)) return (row || {}).value;
+  if (draft[key] !== null || !row) return draft[key];
+  return ["bool", "env_list", "tool_list"].includes(row.type) ? row.default : null;
+}
 function agentEnvList(text) {
   return String(text || "").split(/[\s,]+/).filter(Boolean);
 }
@@ -35,6 +40,11 @@ function agentEnvProblem(name, denyPrefixes) {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return name + " is not a variable name";
   const hit = (denyPrefixes || []).find((p) => name.startsWith(p));
   if (hit) return name + ": " + hit + "* never reaches the pane (the hard deny)";
+  return null;
+}
+function agentToolProblem(name) {
+  if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(name)) return name + " is not a tool name";
+  if (name === "mcp__cousin" || name.startsWith("mcp__cousin__")) return name + " is the framework's own, and a cousin needs it";
   return null;
 }
 function agentModelProblem(rule, value, row) {
@@ -78,7 +88,7 @@ const agentErr = { fontFamily: "var(--mono)", fontSize: 10, color: "var(--red)",
 function AgentEnvSecrets({ slug, names, secrets, disabled, onChanged }) {
   const [msg, setMsg] = React.useState(null);
   const known = secrets || {};
-  const listed = names || [];
+  const listed = [].concat(names || []);
   const extra = Object.keys(known).filter((n) => !listed.includes(n));
   const save = async (name, value) => {
     setMsg(null);
@@ -154,14 +164,14 @@ function AgentRestartOffer({ cousin, note }) {
     busy ? "restarting..." : confirm ? "click again to restart" : "restart now"
   ), cousin.status !== "running" && /* @__PURE__ */ React.createElement("span", { style: agentHint }, "the cousin is stopped: its next start uses it"), msg && /* @__PURE__ */ React.createElement("span", { style: { ...agentErr, color: msg.ok ? "var(--green)" : "var(--red)" } }, msg.text));
 }
-function AgentEnvList({ value, onChange, disabled, denyPrefixes }) {
+function AgentEnvList({ value, onChange, disabled, denyPrefixes, problem }) {
   const [draft, setDraft] = React.useState("");
   const [err, setErr] = React.useState(null);
-  const items = value || [];
+  const items = [].concat(value || []);
   const add = () => {
     const names = agentEnvList(draft);
     for (const n of names) {
-      const why = agentEnvProblem(n, denyPrefixes);
+      const why = problem ? problem(n) : agentEnvProblem(n, denyPrefixes);
       if (why) {
         setErr(why);
         return;
@@ -171,16 +181,25 @@ function AgentEnvList({ value, onChange, disabled, denyPrefixes }) {
     setDraft("");
     onChange(items.concat(names.filter((n) => !items.includes(n))));
   };
-  return /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 4 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 4, flexWrap: "wrap" } }, items.map((n) => /* @__PURE__ */ React.createElement("span", { key: n, className: "pill gray", style: { display: "inline-flex", gap: 4, alignItems: "center" } }, n, /* @__PURE__ */ React.createElement(
-    "button",
+  return /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 4 } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 4, flexWrap: "wrap" } }, items.map((n) => /* @__PURE__ */ React.createElement(
+    "span",
     {
-      className: "btn ghost",
-      style: { ...agentSmall, padding: "0 4px" },
-      disabled,
-      onClick: () => onChange(items.filter((x) => x !== n))
+      key: n,
+      className: "pill gray",
+      style: { display: "inline-flex", gap: 4, alignItems: "center", textTransform: "none" }
     },
-    "×"
-  ))), !items.length && /* @__PURE__ */ React.createElement("span", { style: agentHint }, "none")), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 4 } }, /* @__PURE__ */ React.createElement(
+    n,
+    /* @__PURE__ */ React.createElement(
+      "button",
+      {
+        className: "btn ghost",
+        style: { ...agentSmall, padding: "0 4px" },
+        disabled,
+        onClick: () => onChange(items.filter((x) => x !== n))
+      },
+      "×"
+    )
+  )), !items.length && /* @__PURE__ */ React.createElement("span", { style: agentHint }, "none")), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 4 } }, /* @__PURE__ */ React.createElement(
     "input",
     {
       className: "txt",
@@ -287,6 +306,8 @@ function AgentField({ name, row, rule, value, onChange, disabled }) {
       );
     case "env_list":
       return /* @__PURE__ */ React.createElement(AgentEnvList, { value, onChange, disabled, denyPrefixes: row.deny_prefixes });
+    case "tool_list":
+      return /* @__PURE__ */ React.createElement(AgentEnvList, { value, onChange, disabled, problem: agentToolProblem });
     default:
       return /* @__PURE__ */ React.createElement(
         "input",
@@ -370,7 +391,7 @@ function AgentSettingsPanel({ cousin }) {
   if (!data) return /* @__PURE__ */ React.createElement("div", { style: { ...agentMono, color: "var(--fg-3)" } }, loadErr || "loading agent settings...");
   const s = data.settings || {};
   const legacy = data.lane === data.tmux_lane;
-  const valueOf = (key) => key in draft ? draft[key] : (s[key] || {}).value;
+  const valueOf = (key) => agentShown(s[key], draft, key);
   const set = (key, v) => {
     setDraft((d) => Object.assign({}, d, { [key]: v }));
     setSaved(false);

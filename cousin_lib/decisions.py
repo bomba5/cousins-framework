@@ -3,8 +3,8 @@ one place until they are answered (docs/decisions.md).
 
 A cousin asks with the `decision` tool (or `cousin-decision ask`): one
 question, its options, the option it recommends and why. The operator
-answers in the console's Decisions view (or `cousin-decision answer` in
-their own terminal). An answer is recorded first, then it reaches the
+answers in the console, in that cousin's chat (or `cousin-decision answer`
+in their own terminal). An answer is recorded first, then it reaches the
 cousin twice: an operator-level memory in its home, and a turn on its
 operator thread. Neither can lose the answer: a memory or a delivery
 that failed is left marked undone and `redeliver()` retries it (the
@@ -35,6 +35,7 @@ import re
 import sqlite3
 import sys
 import time
+import unicodedata
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -77,7 +78,7 @@ PENDING = "pending:"
 GONE = "gone:"
 # `answer` is the operator's act; a cousin asks, it never answers itself.
 ANSWER_REFUSAL = ("answering a decision is the operator's act: they answer in the console's"
-                  " Decisions view, or with `cousin-decision answer` in their own terminal")
+                  " chat with this cousin, or with `cousin-decision answer` in their own terminal")
 
 
 class DecisionError(ValueError):
@@ -378,9 +379,38 @@ def _stop_run(conn, cousin, skill, stop, stamp):
     return row[0] if row else prefix + stamp.strftime("%Y-%m-%dT%H:%M")
 
 
-def list_decisions(*, cousin=None, status=None, group=None, root=None):
+def owes(row):
+    """Whether an answer still owes its memory or its turn, or can never
+    pay it (undeliverable)."""
+    return row["status"] == "answered" and not (row["remembered"] and row["delivered"])
+
+
+def _folded(text):
+    return unicodedata.normalize("NFC", str(text)).casefold()
+
+
+def _has_word(text, word):
+    """`word` anywhere in the text; `#1` is that number, not #10's start."""
+    if re.fullmatch(r"#[0-9]+", word):
+        return re.search(word + r"(?![0-9])", text) is not None
+    return word in text
+
+
+def _search_text(row):
+    """What a search looks through: the words the operator saw or wrote,
+    `#<id>`, who asked, who answered, and an approval's tool and target."""
+    context = row["context"] if isinstance(row["context"], dict) else {}
+    parts = ["#%d" % row["id"], "@%s" % row["cousin"], row["question"], row["why"],
+             row["answer"], row["answered_by"], row["grp"], row["skill"], row["stop"],
+             row["closed_reason"], context.get("tool"), context.get("target")]
+    parts += ["%s: %s" % (o["key"], o["text"]) for o in row["options"]]
+    return _folded("\n".join(str(p) for p in parts if p))
+
+
+def list_decisions(*, cousin=None, status=None, group=None, match=None, root=None):
     """Decisions matching every given filter: open ones first, oldest
-    first, then the settled ones, newest first."""
+    first, then the settled ones, newest first. `match` is a search: every
+    word of it, in any case, somewhere in the decision (_search_text)."""
     if status and status not in STATUSES:
         raise DecisionError("status must be one of %s, not %r" % ("|".join(STATUSES), status))
     where, args = ["1=1"], []
@@ -396,7 +426,27 @@ def list_decisions(*, cousin=None, status=None, group=None, root=None):
             args).fetchall()
     finally:
         conn.close()
-    return [_row(r) for r in rows]
+    found = [_row(r) for r in rows]
+    words = _folded(match or "").split()
+    if words:
+        found = [(r, _search_text(r)) for r in found]
+        found = [r for r, text in found if all(_has_word(text, w) for w in words)]
+    return found
+
+
+def counts(root=None):
+    """{"open", "owed"} over the whole register: the open decisions, and
+    the answers that still owe a memory or a turn (owes)."""
+    undone = ("({0} IS NULL OR {0} LIKE '%s%%' OR {0} LIKE '%s%%')" % (PENDING, GONE)).format
+    conn = _db(root)
+    try:
+        row = conn.execute(
+            "SELECT COALESCE(SUM(status = 'open'), 0), COALESCE(SUM(status = 'answered'"
+            " AND (%s OR %s)), 0) FROM decisions"
+            % (undone("remembered_at"), undone("delivered_at"))).fetchone()
+    finally:
+        conn.close()
+    return {"open": row[0], "owed": row[1]}
 
 
 def show(decision_id, *, root=None):

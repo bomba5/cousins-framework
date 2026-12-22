@@ -1,24 +1,30 @@
-// decisions.jsx: the Decisions view (registerView "decisions"), this
-// package's own file (index.html's package block). Its routes are
-// cousin_lib/console/routes_decisions.py; the concept is docs/decisions.md.
+// decisions.jsx: the questions cousins ask the operator, and the calls an
+// sdk runner holds for a yes. This package's own file (index.html's package
+// block). Its routes are cousin_lib/console/routes_decisions.py; the concept
+// is docs/decisions.md.
 //
-// A cousin asks the operator a question with its `decision` tool; this view
-// lists the open ones across every cousin, grouped by cousin and then by
-// group (a skill's stop point is a group too), each with its question, why,
-// its options as buttons (the recommended one marked) and a free-text box.
-// An answer goes to POST /api/decisions/<id>/answer. The answered ones are
-// below, collapsed, with who answered and when, and what each still owes
-// ("memory not written", "turn not delivered"): the console's event poller
-// retries those, and "retry now" posts /api/decisions/redeliver. The view refetches on the
-// decisions-refresh event (re-dispatched by app.jsx as
-// "fw-decisions-refresh") and on a 15 s fallback poll.
+//   PinnedDecisions (slot chat.pinned)   one cousin's open decisions, above
+//     the message box of its chat, answered there: each with its question,
+//     why, its options as buttons (the recommended one marked) and a
+//     free-text box. A group (a skill's stop point is one too) is titled:
+//     its answers go back together. The strip folds away and comes back with
+//     a new question. Shown in the operator's own thread only.
+//   DecisionsTab (slot system.tabs)   the history: a search over every
+//     decision, newest first, with what an answer still owes ("memory not
+//     written", "turn not delivered": the console's event poller retries
+//     those, and "retry now" posts /api/decisions/redeliver). Open ones are
+//     links to their chats; one whose cousin has no chat here is answered in
+//     place. Below, the standing approvals (GET /api/approvals, each with a
+//     revoke button) and the newest audit lines.
+//
+// Both refetch on the decisions-refresh event (re-dispatched by app.jsx as
+// "fw-decisions-refresh") and on a 15 s fallback poll. An answer goes to
+// POST /api/decisions/<id>/answer.
 //
 // An approval (kind "approval": an sdk runner holds a tool call that a
 // policy.toml `ask` names) shows as an ApprovalCard: the tool, its target,
 // the rule, the input, the time left, and its three fixed options; the
-// pattern box is what "approve and remember" keeps. Below the lists, the
-// standing approvals (GET /api/approvals, each with a revoke button) and
-// the newest audit lines.
+// pattern box is what "approve and remember" keeps.
 
 // ---- decision helpers (pure: no React, no fetch; tests run them in node) ----
 
@@ -55,6 +61,36 @@ function decisionAnswerText(d) {
   const free = (d.answer || "").trim();
   if (opt) return opt.key + ": " + opt.text + (free && free !== opt.text ? " (" + free + ")" : "");
   return free;
+}
+
+// Whether a chat thread is where this cousin's open decisions belong: its
+// operator's own thread (their answers go back on it), or that of whoever is
+// logged in when it has no operator. Another person's chat with the cousin
+// never shows them. Names compare as the chat store keys them
+// (storage.normalize_chat_user).
+function decisionsInChat(cousin, chatUser, sessionUser) {
+  if (!cousin || cousin.remote) return false;
+  const key = (name) => String(name || "").normalize("NFC").toLowerCase().replace(/ /g, "_");
+  return key(cousin.operator || sessionUser) === key(chatUser);
+}
+
+// Whether a cousin has a chat to answer in: a worker has none, and one that
+// was removed is not in the fleet.
+function decisionHasChat(cousins, slug) {
+  const c = (cousins || []).find(x => x.slug === slug);
+  return !!c && c.type !== "worker" && !c.remote;
+}
+
+// The cards on screen, as one string: when it changes, cards have moved
+// (useCardsMoved).
+function decisionsShown(rows) {
+  return (rows || []).filter(r => r.status === "open").map(r => r.id).sort((a, b) => a - b).join(",");
+}
+
+// The newest id among open decisions: folding the strip hides these, and a
+// later question opens it again.
+function decisionsNewest(rows) {
+  return (rows || []).reduce((n, d) => Math.max(n, d.id), 0);
 }
 
 // The seconds an open approval has left before its runner denies the call;
@@ -144,7 +180,7 @@ function ApprovalCard({ d, busy, onAnswer, answerable }) {
       <div style={{ display: "flex", gap: 6, marginTop: 8, alignItems: "flex-start" }}>
         <span className="muted" style={{ fontSize: 11, paddingTop: 4 }}>remember pattern</span>
         <textarea className="txt mono" rows={pattern.includes("\n") ? 4 : 1} style={{ flex: 1 }}
-                  value={pattern} data-approval-pattern disabled={locked}
+                  value={pattern} data-approval-pattern disabled={!answerable}
                   onChange={e => setPattern(e.target.value)}
                   placeholder={"empty: remember exactly this call. A glob widens it to this " + (ctx.target_kind || "target") + " with any other input: * any run of characters and ? one, never ; & | ` $ < > \\ or a line break"
                                + (ctx.target_kind === "path" ? "; in a path * stays in one directory, ** crosses, .. never matches" : "")} />
@@ -154,7 +190,7 @@ function ApprovalCard({ d, busy, onAnswer, answerable }) {
       </div>
       <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
         <input className="txt" style={{ flex: 1 }} value={text} onChange={e => setText(e.target.value)}
-               disabled={locked}
+               disabled={!answerable}
                placeholder="a note: why (the cousin reads it on a deny; a standing approval keeps it)" />
       </div>
     </div>
@@ -248,11 +284,11 @@ function DecisionCard({ d, busy, onAnswer }) {
     <div className="panel" data-decision={d.id} style={{ marginBottom: 8, padding: "10px 14px" }}>
       <div style={{ display: "flex", gap: 8, alignItems: "baseline" }}>
         <span style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-3)" }}>#{d.id}</span>
-        <span style={{ fontWeight: 600 }}>{d.question}</span>
+        <span className="dec-question">{d.question}</span>
       </div>
-      {d.why && <div className="muted" style={{ marginTop: 4, fontSize: 12 }}>{d.why}</div>}
+      {d.why && <div className="muted dec-why">{d.why}</div>}
       {(d.options || []).length > 0 && (
-        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }}>
+        <div className="dec-options">
           {d.options.map(o => {
             const recommended = o.key === d.recommendation;
             return (
@@ -278,27 +314,12 @@ function DecisionCard({ d, busy, onAnswer }) {
   );
 }
 
-function DecisionsView() {
-  const [rows, setRows] = React.useState(null);
-  const [open, setOpen] = React.useState(0);
-  const [answerable, setAnswerable] = React.useState(false);
+// Sending answers, for the strip and the tab: {busy, status, answer(d, option,
+// text, pattern)}. `pull` refetches the list after each one, a refused one
+// too (it may have been answered or withdrawn meanwhile).
+function useDecisionAnswers(pull) {
   const [busy, setBusy] = React.useState(false);
   const [status, setStatus] = React.useState(null);
-  const [showAnswered, setShowAnswered] = React.useState(false);
-
-  const pull = React.useCallback(async () => {
-    const d = await apiGet("/api/decisions");
-    if (d) { setRows(d.decisions || []); setOpen(d.open || 0); setAnswerable(!!d.approvals_answerable); }
-  }, []);
-
-  React.useEffect(() => {
-    pull();
-    const on = () => pull();
-    window.addEventListener("fw-decisions-refresh", on);
-    const id = setInterval(() => { if (!document.hidden) pull(); }, 15000);
-    return () => { window.removeEventListener("fw-decisions-refresh", on); clearInterval(id); };
-  }, [pull]);
-
   const answer = async (d, option, text, pattern) => {
     setBusy(true);
     try {
@@ -313,11 +334,181 @@ function DecisionsView() {
                     undeliverable: "kept, but it cannot reach @" + d.cousin,
                     runner: "@" + d.cousin + "'s runner reads it" }[out.decision.delivery] || "";
       setStatus({ ok: true, msg: `answered #${d.id}` + (how ? ", " + how : "") });
-      await pull();
     } catch (e) {
       setStatus({ ok: false, msg: String(e.message || e) });
-    } finally { setBusy(false); }
+    }
+    try { await pull(); } finally { setBusy(false); }
   };
+  return { busy, setBusy, status, setStatus, answer };
+}
+
+// True from the render in which the open cards change until they have stood
+// still for CARDS_STILL_MS. A question that comes or goes, by whoever's hand,
+// moves the others, and an answer cannot be taken back: a click aimed at one
+// card must not land on the card that took its place. Their buttons are
+// disabled meanwhile, never the text boxes: somebody may be typing.
+const CARDS_STILL_MS = 1000;
+function useCardsMoved(rows) {
+  const shown = decisionsShown(rows);
+  const [still, setStill] = React.useState(shown);
+  React.useEffect(() => {
+    if (still === shown) return;
+    setStill(null);                    // back to the old cards within the second is a move too
+    const id = setTimeout(() => setStill(shown), CARDS_STILL_MS);
+    return () => clearTimeout(id);
+  }, [shown]);
+  return still !== shown;
+}
+
+// Runs `pull` now, on every decisions-refresh event, and every 15 s.
+function useDecisionsRefresh(pull) {
+  React.useEffect(() => {
+    pull();
+    const on = () => pull();
+    window.addEventListener("fw-decisions-refresh", on);
+    const id = setInterval(() => { if (!document.hidden) pull(); }, 15000);
+    return () => { window.removeEventListener("fw-decisions-refresh", on); clearInterval(id); };
+  }, [pull]);
+}
+
+// One cousin's open decisions, group by group.
+function DecisionGroups({ groups, busy, onAnswer, answerable }) {
+  return groups.map(g => (
+    <div key={g.key} data-decision-group={g.key}>
+      {g.title && <div className="dec-group">
+        {g.title}{g.rows.length > 1 ? " (answers go back together)" : ""}</div>}
+      {g.rows.map(d => d.kind === "approval"
+        ? <ApprovalCard key={d.id} d={d} busy={busy} onAnswer={onAnswer} answerable={answerable} />
+        : <DecisionCard key={d.id} d={d} busy={busy} onAnswer={onAnswer} />)}
+    </div>
+  ));
+}
+
+// The strip over the message box. Mounted per cousin (Slot keys it by slug),
+// so one chat's cards never show in another's.
+function PinnedDecisions({ cousin }) {
+  const slug = cousin.slug;
+  const foldKey = "fw_decisions_folded:" + slug;
+  const [rows, setRows] = React.useState([]);
+  const [answerable, setAnswerable] = React.useState(false);
+  const [folded, setFolded] = React.useState(() => {
+    try { return Number(localStorage.getItem(foldKey)) || 0; } catch (_e) { return 0; }
+  });
+  const asked = React.useRef(0);                     // a slow answer never replaces a later one
+  const pull = React.useCallback(async () => {
+    const mine = ++asked.current;
+    const d = await apiGet(`/api/decisions?status=open&cousin=${encodeURIComponent(slug)}`);
+    if (!d || mine !== asked.current) return;
+    setRows(d.decisions || []);
+    setAnswerable(!!d.approvals_answerable);
+  }, [slug]);
+  useDecisionsRefresh(pull);
+  const moved = useCardsMoved(rows);
+  const { busy, status, setStatus, answer } = useDecisionAnswers(pull);
+  // "answered #4, sent to @wren" goes by itself; a refusal stays
+  React.useEffect(() => {
+    if (!status || !status.ok) return;
+    const id = setTimeout(() => setStatus(null), 5000);
+    return () => clearTimeout(id);
+  }, [status]);
+  if (!rows.length && !status) return null;
+  const newest = decisionsNewest(rows);
+  const shut = rows.length > 0 && folded >= newest;
+  const fold = (to) => {
+    setFolded(to);
+    try { localStorage.setItem(foldKey, String(to)); } catch (_e) { /* storage unavailable */ }
+  };
+  return (
+    <div className="chat-pinned" data-pinned-decisions={rows.length}>
+      <div className="chat-pinned-bar">
+        {rows.length > 0 && (
+          <button className="btn ghost" aria-expanded={!shut} onClick={() => fold(shut ? 0 : newest)}
+                  title={shut ? "show them" : "close them while you read; a new question opens this again"}>
+            {shut ? "\u25b8" : "\u25be"} {rows.length} open {rows.length === 1 ? "decision" : "decisions"}</button>
+        )}
+        {status && <span className="dec-status" style={{ color: status.ok ? "var(--green)" : "var(--red)" }}>{status.msg}</span>}
+      </div>
+      {!shut && rows.length > 0 && (
+        <div className="chat-pinned-list">
+          {decisionGroups(rows).map(c => (
+            <DecisionGroups key={c.cousin} groups={c.groups} busy={busy || moved} onAnswer={answer} answerable={answerable} />
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// One settled (or open) decision in the history; its reasons and options
+// open under it.
+function DecisionRow({ d }) {
+  const title = decisionGroupTitle(d);
+  const owes = decisionOwes(d);
+  const said = d.status === "answered" ? decisionAnswerText(d)
+    : d.status === "withdrawn" ? "withdrawn" + (d.closed_reason ? ": " + d.closed_reason : "") : "open";
+  return (
+    <div className="dec-row" data-decision-row={d.id}>
+      <div className="dec-row-head">
+        <span>#{d.id}{d.kind === "approval" ? " approval" : ""}</span>
+        <span>@{d.cousin}</span>
+        <span>{(d.answered_at || d.created_at || "").replace("T", " ").slice(0, 16)}</span>
+        {d.answered_by && <span>by {d.answered_by}</span>}
+        {title && <span>{title}</span>}
+        {owes && <span style={{ color: "var(--amber)" }}>{owes}</span>}
+      </div>
+      <div className="dec-question">{d.question}</div>
+      <div className={"dec-said" + (d.status === "answered" ? "" : " muted")}>{said}</div>
+      {(d.why || (d.options || []).length > 0) && (
+        <details>
+          <summary className="muted">why, and the options</summary>
+          {d.why && <div className="muted dec-why">{d.why}</div>}
+          {(d.options || []).map(o => (
+            <div key={o.key} className={"dec-opt" + (o.key === d.answer_option ? " picked" : "")}>
+              {o.key}: {o.text}{o.key === d.recommendation ? " (recommended)" : ""}</div>
+          ))}
+        </details>
+      )}
+    </div>
+  );
+}
+
+// What the history's status box asks the route for.
+const DECISION_SHOWS = [
+  { id: "answered", label: "answered", query: "status=answered" },
+  { id: "withdrawn", label: "withdrawn", query: "status=withdrawn" },
+  { id: "owed", label: "still owed", query: "status=answered&owed=1" },
+  { id: "all", label: "all", query: "" },
+];
+const DECISIONS_PAGE = 50;
+
+function DecisionsTab({ cousins, onOpen }) {
+  const [text, setText] = React.useState("");
+  const [query, setQuery] = React.useState("");      // the text, once typing pauses
+  const [who, setWho] = React.useState("");
+  const [show, setShow] = React.useState("answered");
+  const [limit, setLimit] = React.useState(DECISIONS_PAGE);
+  const [found, setFound] = React.useState(null);    // the route's answer for the filters
+  const [open, setOpen] = React.useState([]);
+  const [answerable, setAnswerable] = React.useState(false);
+
+  React.useEffect(() => {
+    const id = setTimeout(() => { setQuery(text.trim()); setLimit(DECISIONS_PAGE); }, 250);
+    return () => clearTimeout(id);
+  }, [text]);
+  const asked = React.useRef(0);                     // a slow answer never replaces a later one
+  const pull = React.useCallback(async () => {
+    const mine = ++asked.current;
+    const parts = [DECISION_SHOWS.find(x => x.id === show).query, who && "cousin=" + encodeURIComponent(who),
+                   query && "q=" + encodeURIComponent(query), "limit=" + limit].filter(Boolean);
+    const [d, o] = await Promise.all([apiGet("/api/decisions?" + parts.join("&")),
+                                      apiGet("/api/decisions?status=open")]);
+    if (mine !== asked.current) return;
+    if (d) setFound(d);
+    if (o) { setOpen(o.decisions || []); setAnswerable(!!o.approvals_answerable); }
+  }, [show, who, query, limit]);
+  useDecisionsRefresh(pull);
+  const { busy, setBusy, status, setStatus, answer } = useDecisionAnswers(pull);
+  const moved = useCardsMoved(open);
 
   const retry = async () => {
     setBusy(true);
@@ -332,66 +523,63 @@ function DecisionsView() {
     } finally { setBusy(false); }
   };
 
-  if (rows === null) return <div className="wrap-pad muted">loading decisions...</div>;
-  const grouped = decisionGroups(rows);
-  const answered = rows.filter(r => r.status === "answered");
-  const owing = answered.filter(d => decisionOwes(d)).length;
+  if (found === null) return <div className="wrap-pad muted">loading decisions...</div>;
+  const rows = found.decisions || [];
+  const groups = decisionGroups(open);
   return (
-    <div className="wrap-pad" data-decisions-view>
-      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12 }}>
-        <span className="eyebrow" data-decisions-open>{open} open {open === 1 ? "decision" : "decisions"}</span>
-        <span style={{ flex: 1 }} />
-        {owing > 0 && <button className="btn" disabled={busy} onClick={retry} data-decisions-retry
-                              title="retry the memories and turns answers still owe">retry now ({owing} owed)</button>}
-        {status && <span style={{ fontSize: 11, fontFamily: "var(--mono)", color: status.ok ? "var(--green)" : "var(--red)" }}>{status.msg}</span>}
-      </div>
-      {grouped.length === 0 && <div className="muted">No cousin is waiting on a decision.</div>}
-      {grouped.map(c => (
-        <div key={c.cousin} style={{ marginBottom: 16 }}>
-          <div className="eyebrow" style={{ marginBottom: 6 }}>@{c.cousin}</div>
-          {c.groups.map(g => (
-            <div key={g.key} data-decision-group={g.key} style={{ marginLeft: g.title ? 8 : 0 }}>
-              {g.title && <div style={{ fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-2)", margin: "4px 0" }}>
-                {g.title}{g.rows.length > 1 ? " (answers go back together)" : ""}</div>}
-              {g.rows.map(d => d.kind === "approval"
-                ? <ApprovalCard key={d.id} d={d} busy={busy} onAnswer={answer} answerable={answerable} />
-                : <DecisionCard key={d.id} d={d} busy={busy} onAnswer={answer} />)}
-            </div>
-          ))}
-        </div>
-      ))}
-      <ApprovalsPanel busy={busy} setBusy={setBusy} setStatus={setStatus} />
-      {answered.length > 0 && (
-        <div style={{ marginTop: 20 }}>
-          <button className="btn ghost" onClick={() => setShowAnswered(!showAnswered)}>
-            {showAnswered ? "hide" : "show"} {answered.length} answered
-          </button>
-          {showAnswered && (
-            <table className="data" style={{ marginTop: 8 }} data-decisions-answered>
-              <thead><tr><th>id</th><th>cousin</th><th>question</th><th>answer</th><th>by</th><th>when</th><th>owed</th></tr></thead>
-              <tbody>
-                {answered.map(d => (
-                  <tr key={d.id}>
-                    <td className="mono">#{d.id}</td>
-                    <td>@{d.cousin}</td>
-                    <td>{d.question}{decisionGroupTitle(d) ? <div className="muted" style={{ fontSize: 11 }}>{decisionGroupTitle(d)}</div> : null}</td>
-                    <td>{decisionAnswerText(d)}</td>
-                    <td>{d.answered_by}</td>
-                    <td className="mono">{(d.answered_at || "").replace("T", " ").slice(0, 16)}</td>
-                    <td className={decisionOwes(d) ? "" : "muted"}>{decisionOwes(d) || "nothing"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          )}
+    <div className="wrap-pad" data-decisions-tab style={{ maxWidth: 1100 }}>
+      {groups.length > 0 && (
+        <div className="dec-open" data-decisions-open={open.length}>
+          <span className="eyebrow">open, answered in the chat</span>
+          {groups.filter(c => decisionHasChat(cousins, c.cousin)).map(c => {
+            const n = c.groups.reduce((sum, g) => sum + g.rows.length, 0);
+            return <button key={c.cousin} className="btn" data-open-chat={c.cousin}
+                           onClick={() => onOpen && onOpen(c.cousin)}>@{c.cousin}: {n}</button>;
+          })}
         </div>
       )}
+      {groups.filter(c => !decisionHasChat(cousins, c.cousin)).map(c => (
+        <div key={c.cousin} style={{ marginBottom: 16 }}>
+          <div className="eyebrow" style={{ marginBottom: 6 }}>@{c.cousin}, no chat here</div>
+          <DecisionGroups groups={c.groups} busy={busy || moved} onAnswer={answer} answerable={answerable} />
+        </div>
+      ))}
+      <div className="dec-filters">
+        <input className="txt" type="search" value={text} onChange={e => setText(e.target.value)}
+               placeholder="search questions, answers, options, #id" aria-label="search the decisions" />
+        <select className="sel" value={who} aria-label="cousin"
+                onChange={e => { setWho(e.target.value); setLimit(DECISIONS_PAGE); }}>
+          <option value="">every cousin</option>
+          {(cousins || []).filter(c => !c.remote && (!c.hidden || c.slug === who || (window.__fwSettings || {}).showHidden))
+            .map(c => <option key={c.slug} value={c.slug}>@{c.slug}</option>)}
+        </select>
+        <select className="sel" value={show} aria-label="status"
+                onChange={e => { setShow(e.target.value); setLimit(DECISIONS_PAGE); }}>
+          {DECISION_SHOWS.map(x => <option key={x.id} value={x.id}>{x.label}</option>)}
+        </select>
+        <span className="muted" data-decisions-total>{found.total} found</span>
+        <span style={{ flex: 1 }} />
+        {found.owed > 0 && <button className="btn" disabled={busy} onClick={retry} data-decisions-retry
+                                   title="retry the memories and turns answers still owe">retry now ({found.owed} owed)</button>}
+        {status && <span className="dec-status" style={{ color: status.ok ? "var(--green)" : "var(--red)" }}>{status.msg}</span>}
+      </div>
+      {rows.length === 0 && <div className="muted">Nothing matches.</div>}
+      {rows.map(d => <DecisionRow key={d.id} d={d} />)}
+      {found.total > rows.length && (
+        <button className="btn ghost" data-decisions-more onClick={() => setLimit(limit + DECISIONS_PAGE)}>
+          show more ({found.total - rows.length} left)</button>
+      )}
+      <ApprovalsPanel busy={busy} setBusy={setBusy} setStatus={setStatus} />
     </div>
   );
 }
 
-Object.assign(window, { DecisionsView, decisionGroups, decisionGroupTitle, decisionAnswerText,
-                        decisionOwes, approvalSecondsLeft, approvalAuditText });
+Object.assign(window, { PinnedDecisions, DecisionsTab, decisionGroups, decisionGroupTitle, decisionAnswerText,
+                        decisionOwes, decisionsInChat, decisionHasChat, decisionsNewest, decisionsShown,
+                        approvalSecondsLeft, approvalAuditText });
 
-registerView({ id: "decisions", label: "Decisions", icon: I.list, order: 40,
-               render: (props) => <DecisionsView {...props} /> });
+registerSlot("chat.pinned", { id: "decisions", order: 10,
+  render: ({ cousin, chatUser, sessionUser }) => decisionsInChat(cousin, chatUser, sessionUser)
+    ? <PinnedDecisions cousin={cousin} /> : null });
+registerSlot("system.tabs", { id: "decisions", label: "decisions", order: 32,
+  render: ({ cousins, onOpen }) => <DecisionsTab cousins={cousins} onOpen={onOpen} /> });

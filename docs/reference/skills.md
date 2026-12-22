@@ -137,7 +137,7 @@ Stop points: review, publish. At each, ask every question that is the operator's
 A decision asked with `skill` and `stop` gets the group
 `<skill>:<stop>@<run>`, so a stop's questions come back as one turn once all
 are answered, and a later run of the skill is a group of its own
-([decisions](../decisions.md#skill-stop-points)). The console's Decisions page titles
+([decisions](../decisions.md#skill-stop-points)). The cousin's chat titles
 the group "skill <name>, stop <stop>", and the fleet says "waiting on you at
 <skill>:<stop>".
 

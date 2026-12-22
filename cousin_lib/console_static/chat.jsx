@@ -262,7 +262,7 @@ function ChatView({ activeCousin, cousins, embedUser, embed, sessionUser }) {
               draft state reset to empty. Without this React reuses the instance
               and the previous cousin's messages render until the new fetch lands
               -- a cross-cousin content leak between private chats. */}
-          <ChatBody key={c.slug + "|" + chatUser} cousin={c} search={search} setSearch={setSearch} chatUser={chatUser} showArchived={showArchived} mediaShown={mediaShown} />
+          <ChatBody key={c.slug + "|" + chatUser} cousin={c} search={search} setSearch={setSearch} chatUser={chatUser} sessionUser={me} showArchived={showArchived} mediaShown={mediaShown} />
           {toast && <div className="chat-toast">{toast}</div>}
         </div>
         {paneShown && !chatHidden && (
@@ -594,8 +594,63 @@ function mergeChanged(prev, rows, gone, showArchived) {
   return [...kept, ...back].sort((a, b) => a.id - b.id);
 }
 
-function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShown }) {
+// A cousin counts as stopped here once its row has said so this long: a
+// restart is over sooner, and must not take the message box from under
+// somebody typing. A chat opened on a stopped cousin says so at once.
+const CHAT_DOWN_AFTER_MS = 10000;
+function useChatDown(status) {
+  const up = status === "running";
+  const [down, setDown] = React.useState(!up);
+  React.useEffect(() => {
+    if (up) { setDown(false); return; }
+    const id = setTimeout(() => setDown(true), CHAT_DOWN_AFTER_MS);
+    return () => clearTimeout(id);
+  }, [up]);
+  return down && !up;
+}
+
+// In place of the message box while the cousin is stopped: what it is, and
+// the button that starts it. The bar goes when the fleet row says running;
+// until then it says "starting", and after START_WAIT_MS that it is not up.
+const START_WAIT_MS = 60000;
+function ChatStopped({ cousin }) {
+  const [starting, setStarting] = React.useState(false);
+  const [err, setErr] = React.useState(null);
+  const start = async () => {
+    setStarting(true); setErr(null);
+    try {
+      const { r, d } = await apiSend("POST", `/api/cousins/${cousin.slug}/start`);
+      if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
+    } catch (e) {
+      setStarting(false);
+      setErr("could not start: " + String(e.message || e));
+    }
+  };
+  React.useEffect(() => {
+    if (!starting) return;
+    const id = setTimeout(() => {
+      setStarting(false);
+      setErr("not up after a minute: System, supervisor says why");
+    }, START_WAIT_MS);
+    return () => clearTimeout(id);
+  }, [starting]);
+  return (
+    <div className="chat-stopped" data-chat-stopped={cousin.slug}>
+      {cousin.remote
+        ? <span>@{cousin.slug} is offline. It runs on another machine: start it there.</span>
+        : <>
+            <span>@{cousin.slug} is stopped.</span>
+            <button className="btn primary" disabled={starting} onClick={start}>
+              {starting ? "starting..." : "start " + (cousin.name || cousin.slug)}</button>
+          </>}
+      {err && <span className="chat-stopped-err">{err}</span>}
+    </div>
+  );
+}
+
+function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchived, mediaShown }) {
   const c = cousin;
+  const down = useChatDown(c.status);
   const [messages, setMessages] = React.useState([]);
   const [draft, setDraft] = React.useState("");
   const [sending, setSending] = React.useState(false);
@@ -911,6 +966,8 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
   const [voice, setVoice] = React.useState(null);          // {dataUrl, url, seconds}
   const recorderRef = React.useRef(null);                  // {recorder, stream, chunks, started, timers}
   const startingRef = React.useRef(false);                 // the browser is asking for the microphone
+  const downRef = React.useRef(down);
+  downRef.current = down;
   const mountedRef = React.useRef(true);
   const voiceSupported = typeof window.MediaRecorder !== "undefined"
     && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
@@ -944,7 +1001,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
     } finally {
       startingRef.current = false;
     }
-    if (!mountedRef.current) { stream.getTracks().forEach(t => t.stop()); return; }
+    if (!mountedRef.current || downRef.current) { stream.getTracks().forEach(t => t.stop()); return; }
     const mime = voiceMimeType(window.MediaRecorder);
     const recorder = new window.MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
     const rec = { recorder, stream, chunks: [], started: Date.now(), timers: [], tick: null };
@@ -971,6 +1028,9 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
     rec.timers.push(setTimeout(stopRecording, MAX_VOICE_SECONDS * 1000));
   };
   const toggleRecording = () => (recording ? stopRecording() : startRecording());
+  // The stop button goes with the box when the cousin stops: the recording ends
+  // there, and waits in the box like one stopped by hand.
+  React.useEffect(() => { if (down) stopRecording(); }, [down]);
   // Leaving the chat closes the microphone; a recording in progress is dropped.
   React.useEffect(() => () => {
     mountedRef.current = false;
@@ -1073,7 +1133,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
       )}
       <div
         ref={scrollerRef}
-        className="chat-scroller"
+        className={"chat-scroller" + (down ? " off" : "")}
         onScroll={onScroll}
         style={{
           flex: 1, overflowY: "auto", overflowX: "hidden", padding: "18px 24px 10px",
@@ -1109,12 +1169,15 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
         <div ref={chatAnchorRef} style={{ height: 1 }} />
       </div>
       {viewer && <MediaViewer items={viewer.items} start={viewer.start} onClose={closeViewer} />}
+      {/* a line of no height under the list, so the button stays over it
+          whatever is pinned below */}
       {!atBottom && (
+        <div style={{ position: "relative", height: 0 }}>
         <button
           onClick={jumpToBottom}
           title="jump to latest"
           style={{
-            position: "absolute", bottom: 76, right: 18,
+            position: "absolute", bottom: 14, right: 18,
             width: 36, height: 36, borderRadius: "50%",
             background: "var(--bg-2)", color: "var(--fg-0)",
             border: "1px solid var(--line)",
@@ -1125,13 +1188,19 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
             zIndex: 5,
           }}
         >&darr;</button>
+        </div>
       )}
+      <Slot name="chat.pinned" cousin={c} chatUser={chatUser} sessionUser={sessionUser} />
+      {down && <ChatStopped cousin={c} />}
+      {/* hidden, never unmounted, while the cousin is stopped: the draft and
+          the box's own listeners stay */}
       <div
         onDragOver={onDragOver}
         onDragLeave={onDragLeave}
         onDrop={onDrop}
         className="chat-composer"
         style={{
+        display: down ? "none" : undefined,
         background: dragOver ? "oklch(from var(--accent) l c h / 0.18)" : "var(--bg-0)",
         outline: dragOver ? "2px dashed var(--accent)" : "none",
         outlineOffset: -4,

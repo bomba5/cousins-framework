@@ -359,6 +359,67 @@ class PaneScrollsTheProgram(unittest.TestCase):
                         body.index("mouseTrackingMode"))
 
 
+class StoppedCousin(unittest.TestCase):
+    """A stopped cousin's chat opens greyed out, with a start button where the
+    message box was; a restart leaves the box alone."""
+
+    def setUp(self):
+        self.chat = (_STATIC / "chat.jsx").read_text(encoding="utf-8")
+
+    def test_the_sidebar_and_the_overview_open_it(self):
+        app = (_STATIC / "app.jsx").read_text(encoding="utf-8")
+        row = app[app.index("const renderCousin = (c) => {"):]
+        self.assertIn("onClick={() => onPick(c.slug)}", row)
+        views = (_STATIC / "views.jsx").read_text(encoding="utf-8")
+        self.assertIn('const openable = onOpen && c.type !== "worker" && !c.remote;', views)
+
+    def test_the_box_is_hidden_never_unmounted(self):
+        # unmounted, it would lose the draft and its beforeinput listener,
+        # which is attached once
+        body = _function_body(self.chat, "ChatBody")
+        self.assertIn('display: down ? "none" : undefined', body)
+        self.assertIn("{down && <ChatStopped cousin={c} />}", body)
+        # the stop button is hidden with the box: no microphone stays open there
+        self.assertIn("React.useEffect(() => { if (down) stopRecording(); }, [down]);", body)
+        self.assertIn("if (!mountedRef.current || downRef.current) { stream", body)
+        self.assertIn('"chat-scroller" + (down ? " off" : "")', body)
+        stopped = _function_body(self.chat, "ChatStopped")
+        self.assertIn('apiSend("POST", `/api/cousins/${cousin.slug}/start`)', stopped)
+        self.assertIn("cousin.remote", stopped)
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_restart_is_over_before_the_chat_counts_as_stopped(self):
+        start = self.chat.index("const CHAT_DOWN_AFTER_MS")
+        hook = self.chat[start:self.chat.index("\n}\n", start) + 3]
+        probe = """
+let clock = 0, timers = [], ids = 0;
+globalThis.setTimeout = (f, ms) => { timers.push({id: ++ids, at: clock + ms, f}); return ids; };
+globalThis.clearTimeout = (id) => { timers = timers.filter(t => t.id !== id); };
+const pass = (ms) => { clock += ms; const due = timers.filter(t => t.at <= clock);
+                       timers = timers.filter(t => t.at > clock); due.forEach(t => t.f()); };
+let slots, at;
+const React = {
+  useState: v => { const k = at++; if (!(k in slots)) slots[k] = v; return [slots[k], x => { slots[k] = x; }]; },
+  useEffect: (f, deps) => { const k = at++, was = slots[k];
+    if (was && was.deps.every((d, i) => d === deps[i])) return;
+    if (was && was.stop) was.stop();
+    slots[k] = {deps, stop: f()}; },
+};
+""" + hook + """
+const seen = (status) => { at = 0; useChatDown(status); at = 0; return useChatDown(status); };
+const out = [];
+slots = []; out.push(seen("stopped"));                       // opened on a stopped cousin
+out.push(seen("running"));                                   // and started
+out.push(seen("stopping")); pass(9000); out.push(seen("stopped"));
+out.push(seen("running")); pass(60000); out.push(seen("running"));   // a restart: never down
+seen("stopped"); pass(4000); seen("starting"); pass(7000); out.push(seen("starting"));  // stays down
+process.stdout.write(JSON.stringify(out));
+"""
+        out = subprocess.run(["node", "-e", probe], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(json.loads(out.stdout), [True, False, False, False, False, False, True])
+
+
 class ChatBesideThePane(unittest.TestCase):
     """The chat and the pane side by side: the
     runner's reasoning stream or the tmux terminal sits beside the chat,
@@ -577,7 +638,7 @@ process.stdout.write(JSON.stringify(cases));
         self.assertIn('closest(".chat-scroller")', preview)
         self.assertIn("rootMargin", preview)
         self.assertIn("visible.current", preview, "a clip already on screen plays once loaded")
-        self.assertIn('className="chat-scroller"', self.chat)
+        self.assertIn('className={"chat-scroller" +', self.chat)
         inline = _function_body(self.media, "InlineMedia")
         self.assertIn("[{media.kind} hidden]", inline)
         self.assertRegex(inline, r"<audio[^>]*controls")

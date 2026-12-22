@@ -837,7 +837,7 @@ function PolicyPanel({ cousin }) {
       items: draft.ask,
       disabled: busy,
       check: noHandoff,
-      hint: data.lane === "sdk" ? "each call waits for your answer on the Decisions page" : "a deny on this lane: approvals need the sdk runner",
+      hint: data.lane === "sdk" ? "each call waits for your answer in this cousin's chat" : "a deny on this lane: approvals need the sdk runner",
       onChange: (v) => set({ ask: v })
     }
   ), numberField("ask_timeout_s", "ask_timeout_s", "seconds an ask waits before it is denied"), numberField("standing_approval_days", "standing_approval_days", 'days an "approve and remember" holds'), /* @__PURE__ */ React.createElement("label", { style: { ...mcpMono, display: "flex", gap: 6, alignItems: "center" } }, /* @__PURE__ */ React.createElement(

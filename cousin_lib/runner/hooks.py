@@ -82,7 +82,7 @@ NO_APPROVER = " (this session has no approval surface: ask is enforced as deny)"
 # for an approval is elsewhere: the console answers one only under a
 # logged-in user, and the CLI never does (decisions.APPROVAL_AUTH_REFUSAL).
 APPROVAL_SELF_ANSWER_REASON = ("framework: answering a decision or an approval is the"
-                               " operator's act (the console's Decisions page), and the"
+                               " operator's act (the cousin's chat in the console), and the"
                                " register's database is not the cousin's to write")
 OWN_PREFIX = "mcp__cousin__"
 # what may stand before the command a segment runs

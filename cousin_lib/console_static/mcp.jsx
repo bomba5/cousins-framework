@@ -896,7 +896,7 @@ function PolicyPanel({ cousin }) {
         <PolicyPatterns items={draft.deny_bash_patterns} disabled={busy} lane={data.lane} problems={problems}
                         onChange={v => set({ deny_bash_patterns: v })} />
         <PolicyChips label="ask" items={draft.ask} disabled={busy} check={noHandoff}
-                     hint={data.lane === "sdk" ? "each call waits for your answer on the Decisions page"
+                     hint={data.lane === "sdk" ? "each call waits for your answer in this cousin's chat"
                            : "a deny on this lane: approvals need the sdk runner"}
                      onChange={v => set({ ask: v })} />
         {numberField("ask_timeout_s", "ask_timeout_s", "seconds an ask waits before it is denied")}

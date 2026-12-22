@@ -228,7 +228,7 @@ function ChatView({ activeCousin, cousins, embedUser, embed, sessionUser }) {
       title: "exit fullscreen"
     },
     "x exit"
-  ), chatStrips.length > 0 && window.PluginChatStrips && /* @__PURE__ */ React.createElement(PluginChatStrips, { slug: c.slug, tabs: chatStrips }), /* @__PURE__ */ React.createElement(ChatBody, { key: c.slug + "|" + chatUser, cousin: c, search, setSearch, chatUser, showArchived, mediaShown }), toast && /* @__PURE__ */ React.createElement("div", { className: "chat-toast" }, toast)), paneShown && !chatHidden && /* @__PURE__ */ React.createElement(
+  ), chatStrips.length > 0 && window.PluginChatStrips && /* @__PURE__ */ React.createElement(PluginChatStrips, { slug: c.slug, tabs: chatStrips }), /* @__PURE__ */ React.createElement(ChatBody, { key: c.slug + "|" + chatUser, cousin: c, search, setSearch, chatUser, sessionUser: me, showArchived, mediaShown }), toast && /* @__PURE__ */ React.createElement("div", { className: "chat-toast" }, toast)), paneShown && !chatHidden && /* @__PURE__ */ React.createElement(
     "div",
     {
       className: "split-div",
@@ -527,8 +527,48 @@ function mergeChanged(prev, rows, gone, showArchived) {
   const back = rows.filter((m) => (m.archived ? 1 : 0) === want && (first == null || m.id >= first));
   return [...kept, ...back].sort((a, b) => a.id - b.id);
 }
-function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShown }) {
+const CHAT_DOWN_AFTER_MS = 1e4;
+function useChatDown(status) {
+  const up = status === "running";
+  const [down, setDown] = React.useState(!up);
+  React.useEffect(() => {
+    if (up) {
+      setDown(false);
+      return;
+    }
+    const id = setTimeout(() => setDown(true), CHAT_DOWN_AFTER_MS);
+    return () => clearTimeout(id);
+  }, [up]);
+  return down && !up;
+}
+const START_WAIT_MS = 6e4;
+function ChatStopped({ cousin }) {
+  const [starting, setStarting] = React.useState(false);
+  const [err, setErr] = React.useState(null);
+  const start = async () => {
+    setStarting(true);
+    setErr(null);
+    try {
+      const { r, d } = await apiSend("POST", `/api/cousins/${cousin.slug}/start`);
+      if (!r.ok || !d.ok) throw new Error(d.error || `HTTP ${r.status}`);
+    } catch (e) {
+      setStarting(false);
+      setErr("could not start: " + String(e.message || e));
+    }
+  };
+  React.useEffect(() => {
+    if (!starting) return;
+    const id = setTimeout(() => {
+      setStarting(false);
+      setErr("not up after a minute: System, supervisor says why");
+    }, START_WAIT_MS);
+    return () => clearTimeout(id);
+  }, [starting]);
+  return /* @__PURE__ */ React.createElement("div", { className: "chat-stopped", "data-chat-stopped": cousin.slug }, cousin.remote ? /* @__PURE__ */ React.createElement("span", null, "@", cousin.slug, " is offline. It runs on another machine: start it there.") : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", null, "@", cousin.slug, " is stopped."), /* @__PURE__ */ React.createElement("button", { className: "btn primary", disabled: starting, onClick: start }, starting ? "starting..." : "start " + (cousin.name || cousin.slug))), err && /* @__PURE__ */ React.createElement("span", { className: "chat-stopped-err" }, err));
+}
+function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchived, mediaShown }) {
   const c = cousin;
+  const down = useChatDown(c.status);
   const [messages, setMessages] = React.useState([]);
   const [draft, setDraft] = React.useState("");
   const [sending, setSending] = React.useState(false);
@@ -803,6 +843,8 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
   const [voice, setVoice] = React.useState(null);
   const recorderRef = React.useRef(null);
   const startingRef = React.useRef(false);
+  const downRef = React.useRef(down);
+  downRef.current = down;
   const mountedRef = React.useRef(true);
   const voiceSupported = typeof window.MediaRecorder !== "undefined" && !!(navigator.mediaDevices && navigator.mediaDevices.getUserMedia);
   const stopRecording = () => {
@@ -835,7 +877,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
     } finally {
       startingRef.current = false;
     }
-    if (!mountedRef.current) {
+    if (!mountedRef.current || downRef.current) {
       stream.getTracks().forEach((t) => t.stop());
       return;
     }
@@ -870,6 +912,9 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
     rec.timers.push(setTimeout(stopRecording, MAX_VOICE_SECONDS * 1e3));
   };
   const toggleRecording = () => recording ? stopRecording() : startRecording();
+  React.useEffect(() => {
+    if (down) stopRecording();
+  }, [down]);
   React.useEffect(() => () => {
     mountedRef.current = false;
     const rec = recorderRef.current;
@@ -950,7 +995,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
     "div",
     {
       ref: scrollerRef,
-      className: "chat-scroller",
+      className: "chat-scroller" + (down ? " off" : ""),
       onScroll,
       style: {
         flex: 1,
@@ -986,14 +1031,14 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
       }
     )),
     /* @__PURE__ */ React.createElement("div", { ref: chatAnchorRef, style: { height: 1 } })
-  ), viewer && /* @__PURE__ */ React.createElement(MediaViewer, { items: viewer.items, start: viewer.start, onClose: closeViewer }), !atBottom && /* @__PURE__ */ React.createElement(
+  ), viewer && /* @__PURE__ */ React.createElement(MediaViewer, { items: viewer.items, start: viewer.start, onClose: closeViewer }), !atBottom && /* @__PURE__ */ React.createElement("div", { style: { position: "relative", height: 0 } }, /* @__PURE__ */ React.createElement(
     "button",
     {
       onClick: jumpToBottom,
       title: "jump to latest",
       style: {
         position: "absolute",
-        bottom: 76,
+        bottom: 14,
         right: 18,
         width: 36,
         height: 36,
@@ -1012,7 +1057,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
       }
     },
     "↓"
-  ), /* @__PURE__ */ React.createElement(
+  )), /* @__PURE__ */ React.createElement(Slot, { name: "chat.pinned", cousin: c, chatUser, sessionUser }), down && /* @__PURE__ */ React.createElement(ChatStopped, { cousin: c }), /* @__PURE__ */ React.createElement(
     "div",
     {
       onDragOver,
@@ -1020,6 +1065,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, showArchived, mediaShow
       onDrop,
       className: "chat-composer",
       style: {
+        display: down ? "none" : void 0,
         background: dragOver ? "oklch(from var(--accent) l c h / 0.18)" : "var(--bg-0)",
         outline: dragOver ? "2px dashed var(--accent)" : "none",
         outlineOffset: -4

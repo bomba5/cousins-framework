@@ -5,7 +5,8 @@
 A [cousin](glossary.md#cousin) often reaches a choice that is yours to make:
 which option to take, whether to go ahead, what to keep. Asked only in chat,
 such a question scrolls away. The decision register keeps it until you
-answer: one list for the whole install, in the console's **Decisions** page.
+answer: pinned in that cousin's chat while it is open, and in one history for
+the whole install afterwards.
 
 ## How a decision goes
 
@@ -15,8 +16,9 @@ answer: one list for the whole install, in the console's **Decisions** page.
 2. The question waits in the register. The console's fleet shows the cousin
    as **needs you** while it has an open decision and is not working on
    something else, with "N decisions open" on its dot.
-3. You answer on the **Decisions** page: click an option (the recommended
-   one is marked), add a note, or write an answer of your own.
+3. You answer in the cousin's chat, where the question is pinned above the
+   message box: click an option (the recommended one is marked), add a note,
+   or write an answer of your own.
 4. The answer is recorded first. Then the cousin gets it twice:
    - an operator-level memory in its home, topic `decision #<id>: <the
      question>`, with the question, your answer and the recommendation it
@@ -27,10 +29,10 @@ answer: one list for the whole install, in the console's **Decisions** page.
      `Decision #<id> answered: <question> -> <answer>`.
 
 If the turn cannot be delivered for now (a write that failed, say), the
-answer is kept and marked undelivered; the Decisions page shows "turn not
-delivered" (or "memory not written") beside it. The console retries what is
+answer is kept and marked undelivered; the history (System, decisions tab)
+shows "turn not delivered" (or "memory not written") beside it. The console retries what is
 owed every few seconds, once an answer is 30 seconds old (until then it is the
-answering request's own), and **retry now** on the page and `cousin-decision
+answering request's own), and **retry now** in the tab and `cousin-decision
 redeliver` retry at once. An answer that can never reach its cousin (its
 home is gone, or its delivery is refused: a [worker](glossary.md#worker), or a cousin with no
 [runner](glossary.md#runner) kind) is marked undeliverable instead, with
@@ -38,6 +40,24 @@ the reason, and nothing retries it on its own; **retry now** and
 `cousin-decision redeliver` clear the mark and try it again. Each memory and each turn is claimed by one process before it is
 written, so a retry that overlaps an answer never writes it twice, and a
 claim left by a process that died is taken over after five minutes.
+
+## Where you see them
+
+- **In the chat.** A cousin's open decisions are a strip above its message
+  box, at most half the chat's height. Click its title to close it while you
+  read; a new question opens it again. When a question comes or goes, the
+  others move: the buttons take no click for a second, so you never answer
+  the one that slid under the pointer. The strip is in the
+  operator's own chat with the cousin only: another person's chat with it
+  never shows your questions.
+- **In the sidebar.** An amber `? 2` beside a cousin's name counts its open
+  decisions, whatever else it is doing. A closed group counts those of the
+  cousins in it.
+- **In System, decisions tab.** The history: search every decision by the
+  words of its question, reasons, options or answer, or by `#id`, and filter
+  by cousin and by how it ended. Open ones are links to their chats. A cousin
+  that has no chat (a worker, or one that was removed) has its open ones
+  answered there.
 
 ## Groups
 
@@ -61,7 +81,7 @@ the ask time to the minute. The run is not the asking turn's id, because
 the terminal [lane](glossary.md#lane) has none; both lanes use this rule, and a stop the skill
 reaches again in a later run is a new group. The stop's answers come back
 as one turn that starts `Decisions answered at skill <skill>, stop <stop>`. The
-Decisions page titles the group "skill <skill>, stop <stop>", and the fleet's
+chat titles the group "skill <skill>, stop <stop>", and the fleet's
 tooltip says "waiting on you at <skill>:<stop>".
 
 ## The tool
@@ -107,7 +127,7 @@ names tools that need your approval. On the `sdk`
 1. The runner checks the [standing approvals](#standing-approvals) first.
    One that matches lets the call run at once.
 2. Otherwise it opens an approval: a decision of kind `approval`, in the
-   same register and on the same Decisions page, counted on the fleet's
+   same register, pinned in the same chat, counted on the fleet's
    **needs you** dot. The runner's state is `waiting_permission` while it
    waits.
 3. The card shows what you need to judge the call: the cousin, the tool,
@@ -215,7 +235,7 @@ It also keeps who added it, the reason, when it was made and when it
 expires: `standing_approval_days` after (30 by default). A matching call
 runs without asking, and its use is counted.
 
-The Decisions page lists them under **standing approvals**, the active ones
+System's decisions tab lists them under **standing approvals**, the active ones
 first (**show expired and revoked** shows the rest), each with a **revoke**
 button. A revoked or expired one no longer matches: the next call asks
 again. They live in the register's database, outside the cousin's home.
@@ -230,8 +250,8 @@ Every approval event is recorded in the register's database (table
 `approval_audit`): `request`, `answer` (with the option, who, the note and
 any standing approval it added), `timeout`, `cancelled` (with why),
 `standing_used` and `standing_revoked`. Each event is saved together with
-the change it records, so the log is in the order things happened. The
-Decisions page shows the newest events across the install under
+the change it records, so the log is in the order things happened. System's
+decisions tab shows the newest events across the install under
 **approvals audit**, read from there. A copy of each line goes to the
 cousin's `data/approvals.jsonl` for reading by hand; the cousin can write
 that file, so it is a convenience, not the record. The copy is written

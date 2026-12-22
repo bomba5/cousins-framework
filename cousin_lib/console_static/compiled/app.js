@@ -8,7 +8,12 @@ const NAV = [
   { id: "tracker", label: "Tracker", icon: I.tracker, kbd: "7" },
   { id: "meetings", label: "Meetings", icon: I.meetings, kbd: "8" }
 ];
-const SYSTEM_TAB_OF = { loops: "loops", settings: "settings", accounts: "accounts" };
+const SYSTEM_TAB_OF = {
+  loops: "loops",
+  settings: "settings",
+  accounts: "accounts",
+  decisions: "decisions"
+};
 const SYSTEM_TAB_KEYS = { "5": "loops", "0": "settings" };
 function startView() {
   const p = new URLSearchParams(window.location.search);
@@ -163,11 +168,12 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
     const stopped = c.status !== "running";
     const viewing = activeCousin === c.slug && view === "chat";
     const n = viewing ? 0 : (unread || {})[c.slug] || 0;
+    const asks = c.decisions_open || 0;
     return /* @__PURE__ */ React.createElement(
       "div",
       {
         key: c.slug,
-        className: `navitem ${activeCousin === c.slug && view === "chat" ? "active" : ""} ${stopped ? "disabled" : ""}`,
+        className: `navitem ${activeCousin === c.slug && view === "chat" ? "active" : ""} ${stopped ? "off" : ""}`,
         draggable: true,
         onDragStart: (e) => {
           setDraggingSlug(c.slug);
@@ -178,18 +184,20 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
           e.preventDefault();
           setContextMenu({ slug: c.slug, x: e.clientX, y: e.clientY });
         },
-        onClick: stopped ? void 0 : () => onPick(c.slug),
-        title: stopped ? `@${c.slug} is stopped - start it from the Cousins view first` : `open chat with @${c.slug}` + (n ? ` (${n} unread)` : "") + " (right-click to move)",
-        style: stopped || c.hidden ? { opacity: stopped ? 0.5 : 0.7, cursor: stopped ? "not-allowed" : "grab" } : { cursor: "grab" }
+        onClick: () => onPick(c.slug),
+        title: (stopped ? `@${c.slug} is stopped: open its chat to read it or start it` : `open chat with @${c.slug}`) + (n ? ` (${n} unread)` : "") + " (right-click to move)",
+        style: stopped || c.hidden ? { opacity: stopped ? 0.5 : 0.7, cursor: "grab" } : { cursor: "grab" }
       },
       /* @__PURE__ */ React.createElement(CousinLed, { c }),
       /* @__PURE__ */ React.createElement("span", { style: { fontWeight: n ? 600 : 400 } }, (c.name || c.slug).toLowerCase()),
       n > 0 && /* @__PURE__ */ React.createElement("span", { className: "unread-count", title: `${n} unread repl${n === 1 ? "y" : "ies"}` }, n > 9 ? "9+" : n),
+      asks > 0 && /* @__PURE__ */ React.createElement("span", { className: "asks-count", title: `${asks} open decision${asks === 1 ? "" : "s"}: answer in the chat` }, "? ", asks),
       c.hidden && /* @__PURE__ */ React.createElement("span", { className: "badge", title: "hidden (revealed by Settings: show hidden)", style: { background: "oklch(from var(--fg-3) l c h / 0.25)" } }, "hidden")
     );
   };
   return /* @__PURE__ */ React.createElement(React.Fragment, null, groups.map((g) => {
     const list = cousinsByGroup[g.id] || [];
+    const asks = g.collapsed ? list.reduce((n, c) => n + (c.decisions_open || 0), 0) : 0;
     return /* @__PURE__ */ React.createElement(React.Fragment, { key: g.id }, /* @__PURE__ */ React.createElement(
       "div",
       {
@@ -229,6 +237,7 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
       },
       /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--mono)", fontSize: 9 } }, g.collapsed ? "▸" : "▾"),
       /* @__PURE__ */ React.createElement("span", null, g.name.toLowerCase()),
+      asks > 0 && /* @__PURE__ */ React.createElement("span", { className: "asks-count", title: `${asks} open decision${asks === 1 ? "" : "s"} in this group` }, "? ", asks),
       list.length > 0 && /* @__PURE__ */ React.createElement("span", { style: { marginLeft: "auto", color: "var(--fg-3)", fontFamily: "var(--mono)", fontSize: 10 } }, list.length)
     ), !g.collapsed && list.map(renderCousin));
   }), groupMenu && /* @__PURE__ */ React.createElement(

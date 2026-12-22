@@ -163,8 +163,9 @@ the loops and settings tabs of [System](#system)) and below them your cousins. T
 waiting on a person, and the foot of the sidebar shows the next daily [flip](glossary.md#flip):
 the earliest `flip_at` among the running cousins, how far away it is, and
 who flips then. Click a cousin to open its chat. A stopped cousin is
-greyed out and can't be clicked; start it from Cousins first. A pink number
-next to a name counts its replies since you last had its chat on screen (9+
+greyed out, and so is its chat: you can read it, and a start button stands
+where the message box was. An amber `? 2` counts the
+[decisions](decisions.md) a cousin waits on. A pink number next to a name counts its replies since you last had its chat on screen (9+
 above nine). What you have read is kept on the server per console user, so
 reading a chat on one device clears its number on every other device logged
 in as you, the phone included. A cousin on another machine shows none. You
@@ -953,18 +954,24 @@ The plain-language check ([plain language](plain-language.md)), in tabs:
 ## Decisions
 
 The questions cousins asked you with their `decision` tool, kept until you
-answer. The header says how many are open. Open decisions are grouped by
-cousin, then by group; each shows its question, why it was asked, its
-options as buttons (the recommended one marked) and a box for a note or an
-answer of your own. A group's answers go back to the cousin together, once
-the whole group is answered. Answered decisions are below, collapsed, with
-who answered and when; one whose memory or turn is still owed says "memory
-not written" or "turn not delivered". The console retries those on its
-own; **retry now** does it at once. See [decisions](decisions.md).
+answer. Open ones are pinned in the chat of the cousin that asked, in a strip
+above the message box: each shows its question, why it was asked, its options
+as buttons (the recommended one marked) and a box for a note or an answer of
+your own. A group's answers go back to the cousin together, once the whole
+group is answered. A click on the strip's title closes it; a new question
+opens it again.
+
+The history is System's **decisions** tab: a search over questions, reasons,
+options, answers and `#id`, with a cousin and a status to filter by, newest
+first. An answer whose memory or turn is still owed says "memory not written"
+or "turn not delivered". The console retries those on its own; **retry now**
+does it at once. Open decisions are links there, one per cousin, to the chat;
+those of a cousin with no chat are answered in the tab. An old
+`?view=decisions` address opens the tab. See [decisions](decisions.md).
 
 An [approval](glossary.md#approval) (a tool call an `sdk` cousin's
 `policy.toml` `ask` holds for you) is a card with an amber edge among the
-open decisions: the cousin, the tool, the rule, the call's target, the whole
+pinned decisions: the cousin, the tool, the rule, the call's target, the whole
 input under **the whole input**, and the time left before it is denied. Its
 buttons are **approve once**, **deny** and **approve and remember**, and the
 note is your reason. Left empty, the **remember pattern** box remembers
@@ -972,7 +979,7 @@ exactly this call, its whole input; a glob written there (**use the target**
 fills in this call's target to edit) widens it to any call with a matching
 target. Only a logged-in user can answer an approval: in a console with no
 users the card says so and its buttons are off. Below
-the lists, **standing approvals** shows the active ones (**show expired and
+the history, **standing approvals** shows the active ones (**show expired and
 revoked** for the rest), each with **revoke**, and **approvals audit** the
 newest audit lines across the install. See
 [approvals](decisions.md#approvals).

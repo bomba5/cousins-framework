@@ -3,6 +3,32 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.27.0 - 2026-12-22
+
+### Added
+
+- **Open decisions are pinned in the chat of the cousin that asked.** They
+  sit in a strip above the message box and are answered there, held tool
+  calls included. A click closes the strip while you read, and a new question
+  opens it again. It shows in the operator's own chat with the cousin, never in
+  another person's. When a question comes or goes, the buttons take no click
+  for a second, so an answer never lands on the card that slid under the
+  pointer. An amber `? 2` beside a cousin's name in the sidebar counts what it
+  waits on, also while it works on something else.
+- **Decisions have a history you can search.** System has a decisions tab:
+  a search over questions, reasons, options, answers and `#id`, with a
+  cousin and a status to filter by. `GET /api/decisions` takes `cousin`,
+  `q`, `owed`, `limit` and `offset`, and answers `total` and `owed` too.
+- **A stopped cousin's chat opens.** It is greyed out, with its history to
+  read and a start button in place of the message box. From the sidebar and
+  from Overview. A short restart leaves the message box where it is.
+
+### Changed
+
+- **The Decisions page is gone from the sidebar.** Its old address opens
+  System's decisions tab. There, open decisions are links to their chats;
+  only those of a cousin with no chat are answered in the tab.
+
 ## 4.26.0 - 2026-12-22
 
 ### Added

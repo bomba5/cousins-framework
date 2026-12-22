@@ -2077,7 +2077,8 @@ body.chat-fullscreen .plugin-strips { display: none; }
   border-top: 1px solid var(--hair); padding: 12px 24px 14px; min-height: 36px;
   font-size: 13px; color: var(--fg-2);
 }
-.chat-stopped .btn { height: 36px; padding: 0 14px; }
+/* at the right edge, where the send button and the toolbar end; on a line of its own too, when the name is long */
+.chat-stopped .btn { height: 36px; padding: 0 14px; margin-left: auto; }
 .chat-stopped-err { color: var(--red); font-family: var(--mono); font-size: 11px; flex: 1 1 100%; }
 /* Open decisions, pinned over the message box (decisions.jsx): at most half
    the column, scrolling inside, so the chat they talk about stays readable. */

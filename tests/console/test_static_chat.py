@@ -387,6 +387,11 @@ class StoppedCousin(unittest.TestCase):
         self.assertIn('apiSend("POST", `/api/cousins/${cousin.slug}/start`)', stopped)
         self.assertIn("cousin.remote", stopped)
 
+    def test_the_start_button_stands_at_the_right_edge(self):
+        # it followed the text, in line with nothing above it
+        css = (_STATIC / "styles.css").read_text(encoding="utf-8")
+        self.assertIn("margin-left: auto;", _css_block(css, ".chat-stopped .btn"))
+
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_a_restart_is_over_before_the_chat_counts_as_stopped(self):
         start = self.chat.index("const CHAT_DOWN_AFTER_MS")

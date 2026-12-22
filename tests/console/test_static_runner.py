@@ -807,6 +807,7 @@ const m = rpModel([
   S(26, {subtype: "model_refusal_no_fallback", original_model: "m-own"}),
   S(27, {subtype: "fallback_held", model: "m-other", seconds: 1230}),
   S(28, {subtype: "model_restored", model: "m-own"}), S(29, {subtype: "model_restored", model: null}),
+  S(30, {subtype: "fallback_held", model: null, seconds: 60}),
 ]);
 process.stdout.write(JSON.stringify(m.rows.map(r => r.t === "line" ? [r.cls, r.text] : [r.t])));""")
         self.assertEqual(got, [
@@ -833,6 +834,7 @@ process.stdout.write(JSON.stringify(m.rows.map(r => r.t === "line" ? [r.cls, r.t
             ["rp-warn", "session stays on m-other · next new session in 21 min at the earliest"],
             ["rp-dim", "back on m-own for the handoff"],
             ["rp-dim", "back on the own model for the handoff"],
+            ["rp-warn", "session kept · next new session in 1 min at the earliest"],
         ])
 
     def test_one_start_is_one_boot_group_around_its_warnings(self):

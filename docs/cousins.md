@@ -306,7 +306,10 @@ Ways to trigger one:
 - A fallback model: when the safety filter stops a reply, the agent CLI
   moves the whole session to another model. The runner then rolls over on
   its own, so the cousin is back on its own model (the `sdk` kind;
-  [ceremony](ceremony.md#rollover-and-the-daily-flip)).
+  [ceremony](ceremony.md#rollover-and-the-daily-flip)). With no fallback
+  model the session answers nothing more, so the runner rolls over too. When
+  a turn ends without an answer for this reason, a line in the chat tells
+  each person who wrote in it: their messages are not sent again.
 
 The runner's system prompt includes the committed self-portrait: a description of the
 cousin drafted from its real sources and reviewed by a person before it

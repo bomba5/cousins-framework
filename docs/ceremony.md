@@ -149,6 +149,12 @@ session's state digest. A rollover happens:
   fallback model, and a turn after the hour asks again. A usage limit of the
   fallback model alone does not hold this rollover back, one of the whole
   account does;
+- when the safety filter stops a reply and no fallback model takes over
+  (`sdk` runner only): every later turn of that session would be stopped too,
+  so the runner asks for a new one, within the same limit of two an hour. Past
+  the limit, the first message after the hour waits for the new session. The
+  handoff turn may be stopped as well; the new session then starts from the
+  emergency handoff;
 - once a day at the cousin's flip time (the daily flip), unless its session
   started after that time that day, or the generation was idle: nothing
   but upkeep since it started (heartbeats, its boot, a flip, memory

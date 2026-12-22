@@ -2149,7 +2149,7 @@ const RP_SYSTEM_LINES = {
   model_refusal_fallback: p => ["rp-warn", "safety filter stopped a reply · " + (p.scope === "local" ? "a subagent answered on " : "session moved to ")
                                 + (p.fallback_model || "another model")],
   model_refusal_no_fallback: p => ["rp-warn", "safety filter stopped a reply" + (p.original_model ? " · " + p.original_model : "")],
-  fallback_held: p => ["rp-warn", "session stays on " + (p.model || "the fallback model")
+  fallback_held: p => ["rp-warn", (p.model ? "session stays on " + p.model : "session kept")
                        + (p.seconds != null ? " · next new session in " + Math.ceil(p.seconds / 60) + " min at the earliest" : "")],
   model_restored: p => ["rp-dim", "back on " + (p.model || "the own model") + " for the handoff"],
   store_busy: p => [p.ongoing ? "rp-warn" : "rp-dim", "store busy" + (p.seconds != null ? " " + Math.round(p.seconds) + " s" : "")

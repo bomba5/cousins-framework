@@ -382,6 +382,7 @@ class Sessions:
                                  exclude_kinds=self.kinds, **kw)
         self.sides = {kind: self._build_side(kind) for kind in self.kinds}
         # main.py's conveniences read these off the runner it serves
+        self.root = self.primary.root
         self.inbox = self.primary.inbox
         self.stream = self.primary.stream
         self.policy = self.primary.policy

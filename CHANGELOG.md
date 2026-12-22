@@ -3,6 +3,32 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.26.0 - 2026-12-22
+
+### Added
+
+- **A session can start without what the agent CLI brings along.** Three
+  new `[agent]` keys for cousins on the `sdk` runner: `connectors` (the
+  claude.ai connectors of the login), `bundled_skills` (the skills the CLI
+  ships with) and `tools_off` (tools left out by name). Each is set for the
+  whole install in `config/harness.toml` or for one cousin in its
+  `cousin.toml`, and the console has both: system, agent defaults, and the
+  cousin's agent settings. With all of it off a bare session starts at
+  about 10,400 tokens instead of 21,000, and every call reads that part
+  again. Nothing changes until you set one. The runner's head stream event
+  says what a running cousin started without.
+
+### Fixed
+
+- **A cousin with a session of its own for some threads starts again.** With
+  `[agent.sessions]` set, the runner died at start: it looked for the
+  install's directory on an object that did not have it.
+- **A wrong value no longer takes the cousin's agent panel down.** A plain
+  string where a list belongs (`env_allow`, `env_secrets`) left an error in
+  place of the whole panel, with the reason and the unset button gone too.
+- **Unset shows what you go back to.** After a click on unset, a checkbox
+  and a list show the default, not "false" or an empty list.
+
 ## 4.25.0 - 2026-12-22
 
 ### Added

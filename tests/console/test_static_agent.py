@@ -209,6 +209,49 @@ console.log(JSON.stringify([agentEnvList("A, B  C"), agentEnvProblem("EDITOR", d
         self.assertIn("hard deny", got[2])
         self.assertIn("not a variable name", got[3])
 
+    def test_a_string_where_a_list_belongs_still_shows(self):
+        """The runner refuses tools_off = "Workflow": the panel has to render,
+        or the reason and the unset button are gone with it."""
+        built = (_STATIC / "compiled" / "agent.js").read_text(encoding="utf-8")
+        def cut(name):
+            start = built.index("function %s(" % name)
+            return built[start:built.index("\nfunction ", start + 1)]
+        got = self.run_node("""
+const React = {useState: v => [v, () => {}], Fragment: "f",
+               createElement: (t, p, ...c) => typeof t === "function" ? t(p || {}) : {t, c}};
+const agentSmall = {}, agentHint = {}, agentErr = {}, agentMono = {}, SecretField = () => null;
+""" + cut("AgentEnvList") + cut("AgentEnvSecrets") + """
+const text = n => n === null || n === undefined || n === false ? "" : Array.isArray(n) ? n.map(text).join(" ")
+  : typeof n === "object" ? text(n.c) : String(n);
+console.log(JSON.stringify([text(AgentEnvList({value: "Workflow"})), text(AgentEnvList({value: null})),
+  text(AgentEnvSecrets({slug: "a", names: "TOKEN", onChanged: () => {}}))]));
+""")
+        self.assertIn("Workflow", got[0])
+        self.assertNotIn("Workflow", got[1])
+        self.assertIn("TOKEN", got[2])
+
+    def test_an_unset_shows_the_default_it_goes_back_to(self):
+        got = self.run_node("""
+const list = {type: "tool_list", value: ["Bash"], default: ["Workflow"]};
+const bool = {type: "bool", value: false, default: true};
+const pct = {type: "percent", value: 25, default: 80};
+console.log(JSON.stringify([
+  agentShown(list, {}, "k"), agentShown(list, {k: null}, "k"), agentShown(list, {k: []}, "k"),
+  agentShown(bool, {k: null}, "k"), agentShown(bool, {}, "k"),
+  agentShown(pct, {k: null}, "k"), agentShown(undefined, {}, "k") === undefined]));
+""")
+        self.assertEqual(got, [["Bash"], ["Workflow"], [], True, False, None, True])
+
+    def test_tool_names_are_checked_as_the_server_checks_them(self):
+        got = self.run_node("""
+console.log(JSON.stringify(["Workflow", "mcp__gpu-hub", "Bash(git *)", "mcp__cousin__reply",
+  "mcp__cousin", "mcp__cousins"].map(agentToolProblem)));
+""")
+        self.assertEqual([got[0], got[1], got[5]], [None, None, None])
+        self.assertIn("not a tool name", got[2])
+        self.assertIn("the framework's own", got[3])
+        self.assertIn("the framework's own", got[4])
+
     def test_cousin_setting_changes_and_flip_at(self):
         got = self.run_node("""
 const f = {"cousin.name": {value: "Wren", set: true},

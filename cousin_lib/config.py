@@ -393,6 +393,63 @@ def thinking_display(root, agent_table=None):
     return THINKING_DISPLAYS[0]
 
 
+# What the agent CLI brings into a session of its own accord, as [agent]
+# keys (cli_extras): each one's built-in default is the CLI's stock.
+CLI_EXTRAS = {"connectors": True, "bundled_skills": True, "tools_off": []}
+_TOOL_NAME = re.compile(r"[A-Za-z][A-Za-z0-9_-]*")
+# The framework's own server: without its tools a cousin cannot reply.
+_OWN_TOOLS = "mcp__cousin"
+
+
+def cli_extras(root, agent_table=None):
+    """{"connectors", "bundled_skills", "tools_off"}: what the agent CLI
+    brings into an sdk cousin's session beside the framework's own part,
+    each read again on every call of that session.
+
+    connectors: the claude.ai connectors of the login (mail, calendar,
+    drive). bundled_skills: the skills the CLI ships with; the cousin's own
+    load either way. tools_off: tools left out of the session by name.
+    Each key alone: the cousin's own cousin.toml [agent] value, else
+    config/harness.toml [agent]'s, else CLI_EXTRAS. A bad value at either
+    level is loud (MissingConfigError), as commit_attribution's is."""
+    own = agent_table or {}
+    install = {}
+    if not all(key in own for key in CLI_EXTRAS):   # a cousin that sets all three needs no file
+        install = (_read_harness_toml(root) or {}).get("agent") or {}
+    if not isinstance(install, dict):
+        raise MissingConfigError("config/harness.toml [agent] must be a table")
+    out = {}
+    for key, default in CLI_EXTRAS.items():
+        if key in own:
+            out[key] = check_cli_extra(key, own[key], "cousin.toml [agent] " + key)
+        elif key in install:
+            out[key] = check_cli_extra(key, install[key], "config/harness.toml [agent] " + key)
+        else:
+            out[key] = list(default) if isinstance(default, list) else default
+    return out
+
+
+def check_cli_extra(key, value, where):
+    """One of cli_extras' values, or MissingConfigError naming `where`.
+    tools_off comes back sorted with each name once, so the CLI is started
+    the same way however the list was written. A permission rule
+    ("Bash(git *)") is no name: policy.toml denies calls, this list leaves
+    a tool out."""
+    if key != "tools_off":
+        if not isinstance(value, bool):
+            raise MissingConfigError("%s must be true or false, got %r" % (where, value))
+        return value
+    if not isinstance(value, list) or not all(isinstance(n, str) for n in value):
+        raise MissingConfigError("%s must be a list of tool names, got %r" % (where, value))
+    for name in value:
+        if not _TOOL_NAME.fullmatch(name):
+            raise MissingConfigError("%s: %r is not a tool name" % (where, name))
+        if name == _OWN_TOOLS or name.startswith(_OWN_TOOLS + "__"):
+            raise MissingConfigError("%s: %s is the framework's own, and a cousin needs it"
+                                     % (where, name))
+    return sorted(set(value))
+
+
 def _check_thinking_display(value, where):
     if value not in THINKING_DISPLAYS:
         raise MissingConfigError("%s must be one of %s, got %r"

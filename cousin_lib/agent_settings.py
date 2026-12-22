@@ -33,6 +33,7 @@ import tomllib
 from pathlib import Path
 
 from cousin_lib import accounts, delivery
+from cousin_lib.config import CLI_EXTRAS, MissingConfigError, check_cli_extra, cli_extras
 
 TMUX_LEGACY = "tmux-legacy"
 # The lane whose model change is checked with one smallest model turn before
@@ -86,6 +87,19 @@ SCHEMA = {
     "thinking_display": {"type": "choice", "lanes": ("sdk",), "default": None,
                          "hint": "summarized shows a summary of the reasoning, omitted only"
                                  " the notes between tool calls; unset is the install default"},
+    # config.cli_extras: what the agent CLI brings into a session of its
+    # own accord; unset is config/harness.toml [agent]'s install default
+    # (_default reads it)
+    "connectors": {"type": "bool", "lanes": ("sdk",),
+                   "hint": "the claude.ai connectors of the login (mail, calendar, drive);"
+                           " unset is the install default"},
+    "bundled_skills": {"type": "bool", "lanes": ("sdk",),
+                       "hint": "the skills the agent CLI ships with; the cousin's own load"
+                               " either way. Off while the Workflow tool is on costs more,"
+                               " not less. Unset is the install default"},
+    "tools_off": {"type": "tool_list", "lanes": ("sdk",),
+                  "hint": "tools of the agent CLI this cousin's sessions start without,"
+                          " by name; unset is the install default"},
     # runner/main.harness_at_start: a harness that is not
     # config/harness.lock.toml's refuses the start instead of warning
     "strict_harness": {"type": "bool", "lanes": ("sdk", "opencode", "tmux"), "default": False,
@@ -228,6 +242,11 @@ def _check_value(key, value, lane, home):
     account) are _cross's."""
     from cousin_lib.runner.base import RunnerError
     kind = SCHEMA[key]["type"]
+    if key in CLI_EXTRAS:
+        try:
+            return check_cli_extra(key, value, key)
+        except MissingConfigError as err:
+            raise ValueError(str(err).removeprefix(key).lstrip(": "))
     if kind == "bool":
         if not isinstance(value, bool):
             raise ValueError("must be true or false")
@@ -455,7 +474,7 @@ def _suggestions(key, lane, root, agent):
             return found, "account"
     if lane == "opencode":
         return (account_models(account) if account is not None else []), "providers"
-    from cousin_lib.config import DEFAULT_MODELS, MissingConfigError, agent_config
+    from cousin_lib.config import DEFAULT_MODELS, agent_config
     try:
         return list(agent_config(root)["models"]), "catalogue"
     except MissingConfigError:
@@ -478,7 +497,12 @@ def model_rule(lane):
             "hint": "a model name; blank is the runner's default"}
 
 
-def _default(key, agent):
+def _default(key, agent, root):
+    if key in CLI_EXTRAS:
+        try:
+            return cli_extras(root)[key]
+        except MissingConfigError:       # the install's file is wrong: its own editor says so
+            return CLI_EXTRAS[key]
     if key == "rollover_at_percent":
         from cousin_lib.runner.rollover import ROLLOVER_AT_PERCENT
         return float(ROLLOVER_AT_PERCENT)
@@ -505,7 +529,7 @@ def describe(home, root):
         spec = SCHEMA[key]
         if spec.get("only_when_set") and key not in agent:
             continue
-        default = _default(key, agent)
+        default = _default(key, agent, root)
         value = agent.get(key, default)
         if key == "sessions":
             from cousin_lib.runner import sessions

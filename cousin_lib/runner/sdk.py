@@ -108,6 +108,21 @@ STREAM_BUFFER_BYTES = 32 * 1024 * 1024
 
 def _attribution_settings(commit_attribution):
     return None if commit_attribution else ATTRIBUTION_OFF_SETTINGS
+
+
+def _session_settings(commit_attribution, extras):
+    """options.settings for a cousin's session: the attribution above, and
+    the CLI's own switches for what config.cli_extras turns off. They are
+    settings, not the CLI's environment variables for the same thing, which
+    every command the cousin runs would inherit. None when nothing is off."""
+    settings = {} if commit_attribution else json.loads(ATTRIBUTION_OFF_SETTINGS)
+    if not extras["connectors"]:
+        settings["disableClaudeAiConnectors"] = True
+    if not extras["bundled_skills"]:
+        settings["disableBundledSkills"] = True
+    return json.dumps(settings) if settings else None
+
+
 # The session a runner is (runner/sessions.py): the primary holds
 # the generation; a side session is named by the thread kind it answers.
 PRIMARY = "primary"
@@ -457,7 +472,8 @@ class SdkRunner:
                  effort=None, cwd=None, idle_timeout_s=600.0, turn_timeout_s=None,
                  drain_timeout_s=30.0, policy=None, registry=None, handoff_deadline_s=None,
                  session=PRIMARY, claim_kinds=None, exclude_kinds=(), memory_reviewer=None,
-                 commit_attribution=None, thinking_display=None, secret_env=None):
+                 commit_attribution=None, thinking_display=None, secret_env=None,
+                 cli_extras=None):
         self.home = Path(home)
         # [agent] env_secrets (env_secrets.load, read by runner_for): added
         # to the CLI's environment and to the one .mcp.json is checked and
@@ -606,6 +622,9 @@ class SdkRunner:
         # [agent] thinking_display: the same, and fixed for the session, since
         # a change to the thinking configuration starts the prompt cache over
         self.thinking_display = thinking_display or self._thinking_display()
+        # [agent] connectors, bundled_skills, tools_off: the same, since each
+        # of them is part of the cached prefix
+        self.cli_extras = cli_extras or self._cli_extras()
         self.tool_context = tools.ToolContext(home=self.home, slug=slug, name=name,
                                               root=self.root, turn=self.turn,
                                               policy=self.policy, stream=self.stream,
@@ -706,6 +725,12 @@ class SdkRunner:
         from cousin_lib.config import thinking_display as resolve_thinking_display
         return resolve_thinking_display(self.root, self._agent_table())
 
+    def _cli_extras(self):
+        """config.cli_extras, resolved for this cousin as
+        _commit_attribution is."""
+        from cousin_lib.config import cli_extras as resolve_cli_extras
+        return resolve_cli_extras(self.root, self._agent_table())
+
     def _commit_attribution(self):
         """config.commit_attribution, resolved for this cousin: its own
         cousin.toml [agent] commit_attribution wins, else the install's
@@ -773,7 +798,9 @@ class SdkRunner:
                                       thinking=self._thinking(),
                                       permission_mode="bypassPermissions",
                                       setting_sources=[], resume=store_resume,
-                                      settings=_attribution_settings(self.commit_attribution),
+                                      settings=_session_settings(self.commit_attribution,
+                                                                 self.cli_extras),
+                                      disallowed_tools=list(self.cli_extras["tools_off"]),
                                       system_prompt=system_prompt, session_store=self.session_store,
                                       mcp_servers=mcp_servers,
                                       hooks=hook_table,

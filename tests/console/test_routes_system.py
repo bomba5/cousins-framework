@@ -886,6 +886,34 @@ class AgentDefaults(ConsoleCase):
         status, _ = self.post("/api/system/agent-defaults", {"thinking_display": "raw"})
         self.assertEqual(status, 400)
 
+    def test_the_cli_extras_are_the_clis_stock_until_set(self):
+        path = self.root / "config" / "harness.toml"
+        path.write_text("[agent]\n")
+        self.serve()
+        _, body = self.get("/api/system/agent-defaults")
+        self.assertEqual({k: body["values"][k]["value"] for k in
+                          ("connectors", "bundled_skills", "tools_off")},
+                         {"connectors": True, "bundled_skills": True, "tools_off": []})
+        self.assertIn("built-in", body["values"]["connectors"]["source"])
+        status, body = self.post("/api/system/agent-defaults", {
+            "connectors": False, "bundled_skills": False,
+            "tools_off": ["Workflow", "ReportFindings"]})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(tomllib.loads(path.read_text())["agent"],
+                         {"connectors": False, "bundled_skills": False,
+                          "tools_off": ["ReportFindings", "Workflow"]})
+        self.assertEqual(body["values"]["connectors"],
+                         {"value": False, "source": "config/harness.toml [agent]"})
+        for bad in ({"connectors": "false"}, {"tools_off": "Workflow"},
+                    {"tools_off": ["mcp__cousin__reply"]}):
+            status, body = self.post("/api/system/agent-defaults", bad)
+            self.assertEqual(status, 400, bad)
+            self.assertIn(next(iter(bad)), body["error"])
+        status, body = self.post("/api/system/agent-defaults",
+                                 {"remove": ["connectors", "bundled_skills", "tools_off"]})
+        self.assertEqual(status, 200, body)
+        self.assertIs(body["values"]["connectors"]["value"], True)
+
     def test_set_and_unset_keep_the_rest_of_the_file(self):
         path = self.root / "config" / "harness.toml"
         path.write_text(self.HARNESS)

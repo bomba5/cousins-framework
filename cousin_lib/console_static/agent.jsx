@@ -55,6 +55,15 @@ function agentChanges(settings, draft) {
   return out;
 }
 
+// What a field shows: the draft's value, else the file's. Where the draft
+// unsets it, a checkbox or a list (neither can be blank) shows the default it
+// goes back to; a text or a number stays blank, to be typed into.
+function agentShown(row, draft, key) {
+  if (!(key in draft)) return (row || {}).value;
+  if (draft[key] !== null || !row) return draft[key];
+  return ["bool", "env_list", "tool_list"].includes(row.type) ? row.default : null;
+}
+
 // A variable name list typed as text: split on commas and white space.
 function agentEnvList(text) {
   return String(text || "").split(/[\s,]+/).filter(Boolean);
@@ -66,6 +75,13 @@ function agentEnvProblem(name, denyPrefixes) {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return name + " is not a variable name";
   const hit = (denyPrefixes || []).find(p => name.startsWith(p));
   if (hit) return name + ": " + hit + "* never reaches the pane (the hard deny)";
+  return null;
+}
+
+// A tool's name as config.check_cli_extra takes it; the server checks again.
+function agentToolProblem(name) {
+  if (!/^[A-Za-z][A-Za-z0-9_-]*$/.test(name)) return name + " is not a tool name";
+  if (name === "mcp__cousin" || name.startsWith("mcp__cousin__")) return name + " is the framework's own, and a cousin needs it";
   return null;
 }
 
@@ -124,7 +140,7 @@ const agentErr = { fontFamily: "var(--mono)", fontSize: 10, color: "var(--red)",
 function AgentEnvSecrets({ slug, names, secrets, disabled, onChanged }) {
   const [msg, setMsg] = React.useState(null);
   const known = secrets || {};
-  const listed = names || [];
+  const listed = [].concat(names || []);
   const extra = Object.keys(known).filter(n => !listed.includes(n));
   const save = async (name, value) => {
     setMsg(null);
@@ -210,15 +226,17 @@ function AgentRestartOffer({ cousin, note }) {
   );
 }
 
-// A list of variable names: chips, an add box, and the client-side check.
-function AgentEnvList({ value, onChange, disabled, denyPrefixes }) {
+// A list of names (variables, tools): one pill each and an add box; `problem`
+// says why a name is refused. A file can hold a plain string where the list
+// belongs: it shows as one name, beside the server's reason.
+function AgentEnvList({ value, onChange, disabled, denyPrefixes, problem }) {
   const [draft, setDraft] = React.useState("");
   const [err, setErr] = React.useState(null);
-  const items = value || [];
+  const items = [].concat(value || []);
   const add = () => {
     const names = agentEnvList(draft);
     for (const n of names) {
-      const why = agentEnvProblem(n, denyPrefixes);
+      const why = problem ? problem(n) : agentEnvProblem(n, denyPrefixes);
       if (why) { setErr(why); return; }
     }
     setErr(null); setDraft("");
@@ -228,7 +246,8 @@ function AgentEnvList({ value, onChange, disabled, denyPrefixes }) {
     <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
       <div style={{ display: "flex", gap: 4, flexWrap: "wrap" }}>
         {items.map(n => (
-          <span key={n} className="pill gray" style={{ display: "inline-flex", gap: 4, alignItems: "center" }}>
+          <span key={n} className="pill gray"
+                style={{ display: "inline-flex", gap: 4, alignItems: "center", textTransform: "none" }}>
             {n}
             <button className="btn ghost" style={{ ...agentSmall, padding: "0 4px" }} disabled={disabled}
                     onClick={() => onChange(items.filter(x => x !== n))}>×</button>
@@ -328,6 +347,8 @@ function AgentField({ name, row, rule, value, onChange, disabled }) {
       );
     case "env_list":
       return <AgentEnvList value={value} onChange={onChange} disabled={disabled} denyPrefixes={row.deny_prefixes} />;
+    case "tool_list":
+      return <AgentEnvList value={value} onChange={onChange} disabled={disabled} problem={agentToolProblem} />;
     default:
       return (
         <input className="txt" value={value ?? ""} disabled={disabled} style={{ width: "100%" }}
@@ -402,7 +423,7 @@ function AgentSettingsPanel({ cousin }) {
 
   const s = data.settings || {};
   const legacy = data.lane === data.tmux_lane;
-  const valueOf = (key) => (key in draft ? draft[key] : (s[key] || {}).value);
+  const valueOf = (key) => agentShown(s[key], draft, key);
   const set = (key, v) => { setDraft(d => Object.assign({}, d, { [key]: v })); setSaved(false); setMsg(null); };
   const changes = agentChanges(s, draft);
   const dirty = Object.keys(changes).length > 0;

@@ -463,6 +463,17 @@ ASCII letter or digit becomes `-`, so `/a/b` is `-a-b` and `/tmp/x_/w.v2` is
 | `models` | a built-in list | the models the console's spawn dialog offers. Leave it unset to get the built-in list (`DEFAULT_MODELS` in `cousin_lib/config.py`, its first entry the fallback default), which follows code updates. |
 | `commit_attribution` | `true` | whether a commit or pull request a cousin makes carries the harness's own injected attribution (a Co-Authored-By trailer, a "Generated with Claude Code" line). A cousin's own `cousin.toml` `[agent] commit_attribution` overrides this. `true` keeps the harness's stock behaviour, since the framework is public and does not impose one operator's policy on every install; `false` turns it off for the SDK runner (`options.settings`, composed with anything else `options()` passes) and for the tmux kind (`includeCoAuthoredBy: false` and an empty `attribution` object written into `<home>/.claude/settings.json` by `apply_project_settings`, idempotently and without touching an operator's own keys in that file). The resolved value also rides the SDK runner's head `runner` [stream](glossary.md#stream) event, so it is observable without reading either toml file. |
 | `thinking_display` | `summarized` | what an `sdk` cousin's thinking blocks show in the reasoning pane: `summarized`, a summary of its reasoning, or `omitted`, only the short notes between tool calls. Anthropic bills the same for both, and no value returns the raw reasoning. A cousin's own `[agent] thinking_display` overrides it. The value is fixed when a session starts, because a thinking configuration change starts the prompt cache over |
+| `connectors` | `true` | whether an `sdk` cousin's session gets the claude.ai connectors of its login (mail, calendar, drive). `false` passes the CLI's own `disableClaudeAiConnectors` setting. A login with no connectors has none either way |
+| `bundled_skills` | `true` | whether the skills the agent CLI ships with load in an `sdk` cousin's session. The cousin's own [skills](reference/skills.md) load either way. `false` passes the CLI's `disableBundledSkills` setting. Turn it off together with the `Workflow` tool (`tools_off`): without its skill, that tool carries its whole manual itself |
+| `tools_off` | `[]` | tools of the agent CLI an `sdk` cousin's session starts without, by name: `["ReportFindings", "ScheduleWakeup", "Workflow"]`. This saves the tool's description; to refuse calls, use `policy.toml`. The framework's own tools (`mcp__cousin`) cannot be listed |
+
+Those last three are what the CLI brings into a session of its own accord,
+and every call of the session reads it again. A cousin's own `[agent]` key of
+the same name overrides each one alone. Measured on CLI 2.1.354 with a login
+that has four connectors, before anything of the framework's: 20,985 tokens
+as it comes, 17,528 without connectors, 16,371 without those three tools,
+24,992 without the bundled skills alone (the `Workflow` manual), and 10,362
+without all of it.
 
 ## console-users.json
 
@@ -1028,6 +1039,14 @@ thinking_display` for this cousin alone (see the table above). It reaches a
 foreground subagent's thinking too, and a cousin on an `openrouter` account
 keeps the CLI's own display whatever it says.
 
+`connectors`, `bundled_skills` (`true` or `false`) and `tools_off` (a list of
+tool names) override the same keys of `config/harness.toml [agent]` for this
+cousin alone, `sdk` lane only (see the table above). An empty `tools_off`
+gives a cousin back every tool the install leaves out. They are read when the
+runner starts and stay as they are until it restarts, since each is part of
+the cached prompt; the runner's head `runner` stream event says what they are
+(`cli_extras`). A bad value is refused at runner start, exit 2.
+
 `rollover_at_percent` (number, default 80) applies to the `sdk` and `opencode`
 lanes only; the `tmux` kind has no automatic context-pressure rollover (only
 an explicit flip or the daily cadence moves it).
@@ -1441,7 +1460,7 @@ the account) before the first start, or the runner refuses it.
 ### .mcp.json (the runner's MCP servers)
 
 A runner cousin gets its own tools from the in-process `cousin` server, and
-the claude.ai connectors from its login. Any other MCP server (a local
+the claude.ai connectors from its login unless `[agent] connectors` is off. Any other MCP server (a local
 stdio server, an HTTP one such as Home Assistant's) goes in `<home>/.mcp.json`,
 in the format Claude Code uses:
 

@@ -418,6 +418,49 @@ class TestSdkRunner(HermeticCase):
         r, _ = self._runner([])
         self.assertIsNone(r.options().settings)
 
+    def _cousin_agent(self, text):
+        (self.home / "cousin.toml").write_text((self.home / "cousin.toml").read_text() + text)
+
+    def test_the_clis_own_extras_go_when_the_cousin_turns_them_off(self):
+        self._cousin_agent('connectors = false\nbundled_skills = false\n'
+                           'tools_off = ["Workflow", "ReportFindings"]\n')
+        r, _ = self._runner([])
+        o = r.options()
+        self.assertEqual(json.loads(o.settings), {"disableClaudeAiConnectors": True,
+                                                  "disableBundledSkills": True})
+        self.assertEqual(o.disallowed_tools, ["ReportFindings", "Workflow"])
+        # settings, never the CLI's variables: every command it runs would inherit those
+        self.assertNotIn("ENABLE_CLAUDEAI_MCP_SERVERS", o.env)
+        self.assertNotIn("CLAUDE_CODE_DISABLE_BUNDLED_SKILLS", o.env)
+
+    def test_one_extra_off_leaves_the_others_and_the_attribution_alone(self):
+        self._cousin_agent("connectors = false\ncommit_attribution = false\n")
+        r, _ = self._runner([])
+        o = r.options()
+        self.assertEqual(json.loads(o.settings),
+                         {"includeCoAuthoredBy": False, "attribution": {"commit": "", "pr": ""},
+                          "disableClaudeAiConnectors": True})
+        self.assertEqual(o.disallowed_tools, [])
+
+    def test_the_extras_stay_put_when_cousin_toml_changes_mid_session(self):
+        # they are part of the cached prefix: a reconnect must not move it
+        r, _ = self._runner([])
+        self._cousin_agent('connectors = false\ntools_off = ["Workflow"]\n')
+        o = r.options()
+        self.assertIsNone(o.settings)
+        self.assertEqual(o.disallowed_tools, [])
+
+    def test_the_real_transport_puts_the_extras_on_the_cli_argv(self):
+        from claude_agent_sdk._internal.transport.subprocess_cli import SubprocessCLITransport
+        self._cousin_agent('connectors = false\ntools_off = ["Workflow", "ReportFindings"]\n')
+        r, _ = self._runner([])
+        transport = SubprocessCLITransport("hi", r.options())
+        transport._cli_path = "/bin/true"
+        argv = transport._build_command()
+        self.assertEqual(json.loads(_flag_value(argv, "--settings")),
+                         {"disableClaudeAiConnectors": True})
+        self.assertEqual(_flag_value(argv, "--disallowedTools"), "ReportFindings,Workflow")
+
     def test_the_real_transport_puts_it_on_the_cli_argv(self):
         # Not the SDK's own dataclass, the actual argv SubprocessCLITransport
         # would exec: options.settings is a free-form field several SDK

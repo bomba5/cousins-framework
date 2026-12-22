@@ -9,8 +9,9 @@ import unittest
 
 try:
     from claude_agent_sdk import (AssistantMessage, CLIConnectionError, HookEventMessage,
-                                  ResultMessage, SystemMessage, TextBlock, ThinkingBlock,
-                                  ToolResultBlock, ToolUseBlock, UserMessage)
+                                  RateLimitEvent, RateLimitInfo, ResultMessage, SystemMessage,
+                                  TextBlock, ThinkingBlock, ToolResultBlock, ToolUseBlock,
+                                  UserMessage)
 except ImportError:  # the `sdk` extra is optional; discovery skips, never errors
     raise unittest.SkipTest("claude-agent-sdk not installed")
 
@@ -2271,6 +2272,111 @@ class TestIdlePump(HermeticCase):
         self._assert_last_moves(r, ("idle", "running", "background turn"),
                                 ("running", "idle", "background turn done"))
         self.assertEqual(r.machine.state, "idle")
+
+    def test_a_limit_met_by_a_cli_turn_of_its_own_says_rate_limited(self):
+        """The refusal comes before the turn's first message, so the turn
+        starts and ends beside it: the runner read `idle` for as long as it
+        held the inbox. A second refused turn changes nothing about that."""
+        r, made = self._runner([[init_msg(), assistant(text="ok"), result()],
+                                [init_msg(), assistant(text="yes"), result()]])
+        self._idle_after_one_turn(r)
+        until = int(time.time()) + 6
+        for _ in range(2):
+            made["client"].stream.extend([
+                RateLimitEvent(rate_limit_info=RateLimitInfo(
+                    status="rejected", resets_at=until, rate_limit_type="five_hour"),
+                    uuid="rl-1", session_id="s-1"),
+                echo("<task-notification>done</task-notification>"),
+                assistant(text="You're out of usage credits."), result(is_error=True)])
+            n = len(_results(r))
+            self.assertTrue(self._wait(lambda: len(_results(r)) > n))
+            self.assertTrue(self._wait(lambda: r.machine.state == "rate_limited"))
+        rec = r.enqueue(Item("operator:priya", "chat", "are you there", sender="Priya"))
+        time.sleep(0.5)
+        self.assertEqual((r.machine.state, r.inbox.get(rec.inbox_id)["state"]),
+                         ("rate_limited", "queued"))
+        self.assertTrue(self._wait(lambda: r.inbox.get(rec.inbox_id)["outcome"] == "delivered"))
+        self.assertGreaterEqual(r.inbox.get(rec.inbox_id)["claimed_at"], until)
+        self.assertTrue(self._wait(lambda: r.machine.state == "idle"))
+
+    def test_a_cli_turn_that_works_during_a_limit_is_running(self):
+        """A window can be one model's own, and a turn of the CLI's own on
+        another goes through: `running`, so the stop button and a
+        permission reach it, then `rate_limited` again."""
+        r, made = self._runner([[init_msg(), assistant(text="ok"), result()]])
+        self._idle_after_one_turn(r)
+        until = int(time.time()) + 600
+        held = ("idle", "rate_limited", time.strftime("resets at %H:%M:%S UTC", time.gmtime(until)))
+        made["client"].stream.extend(_compile([
+            RateLimitEvent(rate_limit_info=RateLimitInfo(
+                status="rejected", resets_at=until, rate_limit_type="seven_day_opus"),
+                uuid="rl-1", session_id="s-1")]))
+        self._assert_last_moves(r, held)
+        made["client"].stream.extend(_compile([assistant(text="on it"), "PAUSE",
+                                               assistant(text="done"), result()]))
+        self._assert_last_moves(r, ("rate_limited", "running", "background turn"))
+        made["client"].resume()
+        self._assert_last_moves(r, ("rate_limited", "running", "background turn"),
+                                ("running", "idle", "background turn done"), held)
+
+    def _limit(self, until, window="seven_day_opus"):
+        return RateLimitEvent(rate_limit_info=RateLimitInfo(
+            status="rejected", resets_at=until, rate_limit_type=window),
+            uuid="rl-1", session_id="s-1")
+
+    def _stop_during_a_limit(self, r, client):
+        """The wait claims no message, but it takes the stop: the CLI's own
+        turn is interrupted, once. The row used to stay queued until the
+        reset, and then stopped whatever ran by then."""
+        self.assertTrue(self._wait(lambda: r.machine.state == "rate_limited"))
+        client.stream.extend(_compile([assistant(text="on it"), "WAIT_FOR_INTERRUPT"]))
+        self.assertTrue(self._wait(lambda: r.machine.state == "running"))
+        chat = r.enqueue(Item("operator:priya", "chat", "are you there", sender="Priya"))
+        ends = []
+        for _ in range(2):      # the second press finds no turn
+            stop = r.enqueue(Item("system", "interrupt", "stop", sender="Priya"))
+            self.assertTrue(self._wait(lambda: r.inbox.get(stop.inbox_id)["state"] == "done"))
+            self.assertTrue(self._wait(lambda: r.machine.state == "rate_limited"))
+            row = r.inbox.get(stop.inbox_id)
+            ends.append((row["outcome"], row["detail"]))
+        self.assertEqual(ends, [("delivered", "interrupted the CLI's own turn"),
+                                ("failed", "no turn was running")])
+        self.assertEqual(client.interrupts, 1)
+        self.assertTrue(_results(r)[-1]["interrupted"])
+        self.assertEqual(r.inbox.get(chat.inbox_id)["state"], "queued")
+
+    def test_the_stop_button_works_during_a_limit_met_between_turns(self):
+        r, made = self._runner([[init_msg(), assistant(text="ok"), result()]])
+        self._idle_after_one_turn(r)
+        made["client"].stream.append(self._limit(int(time.time()) + 600))
+        self._stop_during_a_limit(r, made["client"])
+
+    def test_the_stop_button_works_during_a_limit_a_turn_met(self):
+        """The turn had stopped the pump, and only an empty inbox started it
+        again: nothing read the CLI for the whole wait."""
+        r, made = self._runner([[init_msg(), self._limit(int(time.time()) + 600),
+                                 assistant(text="You're out of usage."), result(is_error=True)]])
+        r.start(); self.addCleanup(r.stop)
+        r.enqueue(Item("operator:priya", "chat", "go", sender="Priya"))
+        self.assertTrue(self._wait(lambda: _results(r)))
+        self._stop_during_a_limit(r, made["client"])
+
+    def test_a_reset_time_no_calendar_holds_is_as_none(self):
+        """Milliseconds where the SDK says seconds: the worker ended on it,
+        and before that it would have waited some 50,000 years. The wait is
+        a minute, and the operator is told of the limit all the same."""
+        from unittest import mock
+        r, made = self._runner([[init_msg(), assistant(text="ok"), result()]])
+        self._idle_after_one_turn(r)
+        told = []
+        with mock.patch("cousin_lib.limits.observe", lambda *a, **kw: told.append(kw)):
+            made["client"].stream.append(self._limit(int(time.time() * 1000)))
+            self.assertTrue(self._wait(lambda: r.machine.state == "rate_limited" and told))
+        self.assertLessEqual(r._limited_until, time.time() + 60)
+        self.assertEqual([kw["resets_at"] for kw in told], [None])
+        for odd in (None, float("nan"), float("inf"), "soon"):
+            self.assertIsNone(r._reset_time(odd), odd)
+        self.assertEqual(r._reset_time(1790733600), 1790733600)
 
     def test_the_stop_button_interrupts_a_cli_turn_of_its_own(self):
         """An interrupt row (the console's stop button) during a CLI turn

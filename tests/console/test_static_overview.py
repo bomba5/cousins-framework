@@ -186,6 +186,7 @@ process.stdout.write(JSON.stringify({
   text: fleetLimitText(fleetLimitStops(rows)[0]),
   quiet: fleetLimitText(fleetLimitStops([rows[1]])[0]),
   att: [rows[0], row("g", "x", "rate_limited", [])].map(r => fleetAttention(r).why),
+  asks: fleetAttention({...rows[0], decisions_open: 1}),
 }));""")
         self.assertEqual(got["stops"], [["host", ["a", "c"]]])
         self.assertRegex(got["text"], r"^account host is at its 7-day usage limit until \w{3}"
@@ -193,6 +194,8 @@ process.stdout.write(JSON.stringify({
         self.assertTrue(got["quiet"].endswith("no cousin waits"), got["quiet"])
         self.assertRegex(got["att"][0], r"^rate limited, resets \w{3} \d\d:\d\d$")
         self.assertEqual(got["att"][1], "rate limited")
+        # an open decision waits on the operator during a limit too
+        self.assertEqual(got["asks"], {"level": "needs", "why": "1 decision open"})
 
     def test_a_failing_runner_needs_you_and_says_why(self):
         """A runner the supervisor left down `failing` is not an

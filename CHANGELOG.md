@@ -3,6 +3,27 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.28.1 - 2026-12-22
+
+### Fixed
+
+- **A cousin held by a usage limit no longer reads as idle.** When background
+  work or a handoff met the limit, the runner held every message until the
+  reset, for up to 23 hours, and its state said `idle`: the overview showed it
+  as fine and left it out of the cousins that wait. It now says `rate_limited`
+  with the reset time.
+- **Background work goes on during a usage limit, and the stop button reaches
+  it.** When a turn had met the limit, nothing read the agent CLI until the
+  reset. The stop button did nothing to background work, and then stopped
+  whatever ran by then.
+- **A reset time that makes no sense no longer holds a cousin for good.** One in
+  milliseconds meant a wait of some 50,000 years, and no message about the
+  limit. The cousin now tries again after a minute, and you are told.
+- **An open decision shows during a usage limit.** The overview said only "rate
+  limited", and not that the cousin waits on you.
+- **A test gives a loaded host more time.** The test of a message folded into a
+  stopped turn gave up after 10 s, and names what it saw when it fails.
+
 ## 4.28.0 - 2026-12-22
 
 ### Added

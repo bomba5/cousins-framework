@@ -1533,7 +1533,7 @@ function fleetAttention(c) {
   if (r && r.alive) {
     if (r.state === "waiting_permission") return { level: "needs", why: "waiting for a permission" };
     if (r.state === "errored") return { level: "needs", why: "the runner errored" };
-    if (r.state === "rate_limited") {
+    if (r.state === "rate_limited" && !(c.decisions_open > 0)) {
       const stop = (c.limits || []).find((l) => l.stopped && l.resets_at);
       return { level: "warn", why: "rate limited" + (stop ? ", resets " + rpDayTime(stop.resets_at) : "") };
     }

@@ -24,6 +24,11 @@ class TestStateMachine(HermeticCase):
                 continue
             self.assertIn("errored", st.TRANSITIONS[s], s)
 
+    def test_a_limit_can_hold_a_runner_between_turns(self):
+        m = st.StateMachine()
+        m.to("rate_limited", "resets at 02:00:00 UTC"); m.to("running"); m.to("idle")
+        self.assertEqual(m.state, "idle")
+
     def test_stopped_is_terminal(self):
         m = st.StateMachine()
         m.to("stopped")

@@ -1784,6 +1784,8 @@ class SdkRunner:
                         await self._await_login()     # no claim, no turn while it holds
                         continue
                     await self._backoff()
+                    if self._limited_until is not None:
+                        self._pump_start()            # hours, maybe: the CLI goes on
                     await self._wait_rate_limit()
                     if self._stop.is_set():
                         break
@@ -1919,19 +1921,35 @@ class SdkRunner:
         self.stream.append("rate_limit", {"status": info.status, "resets_at": info.resets_at,
                                           "type": info.rate_limit_type,
                                           "utilization": info.utilization, "overage": overage})
+        resets_at = self._reset_time(info.resets_at)
         # a file under a lock, and maybe a chat row: never on the reader's path
         asyncio.get_running_loop().run_in_executor(None, self._share_limit, dict(
-            window=info.rate_limit_type, status=info.status, resets_at=info.resets_at,
+            window=info.rate_limit_type, status=info.status, resets_at=resets_at,
             utilization=info.utilization, overage=overage,
             model=self.refusal.model or self.model, at=time.time()))
         if info.status != "rejected" or overage:
             return          # a warning, or a rejection the overage absorbs
-        self._limited_until = float(info.resets_at or (time.time() + 60))
+        self._limited_until = float(resets_at or (time.time() + 60))
         self._limited_type = info.rate_limit_type
         with self._lock:
             if self.machine.state == "running":
-                self.machine.to("rate_limited", "resets at %s" % datetime.fromtimestamp(
-                    self._limited_until, timezone.utc).strftime("%H:%M:%S UTC"))
+                self._say_limited()
+
+    @staticmethod
+    def _reset_time(resets_at):
+        """The reset time the CLI names, None when it names none or one no
+        calendar holds (milliseconds): a wait for that would hold the inbox
+        for good, and no notice could say it."""
+        try:
+            datetime.fromtimestamp(resets_at, timezone.utc)
+        except (TypeError, ValueError, OverflowError, OSError):
+            return None
+        return resets_at
+
+    def _say_limited(self):
+        """`rate_limited`, with the time the window reopens. Under `_lock`."""
+        self.machine.to("rate_limited", "resets at %s" % datetime.fromtimestamp(
+            self._limited_until, timezone.utc).strftime("%H:%M:%S UTC"))
 
     def _share_limit(self, seen):
         """The window for every cousin on the account (limits.py), and the
@@ -1963,7 +1981,11 @@ class SdkRunner:
         A limit of the fallback model's alone does not hold the rollover off
         that model (RefusalFallback.wait_s). Every pass reads both again: the
         CLI's own turns go on meanwhile (the pump), and one of them can meet
-        a later limit, or ask for that rollover."""
+        a later limit, or ask for that rollover. The state says
+        `rate_limited` while it waits, also when no turn of the inbox met
+        the limit: one of the CLI's own, or a rollover's handoff, ends in
+        `idle`, and an idle runner is one that takes the next message. The
+        stop button is no claim to hold: every pass takes it."""
         if self._limited_until is None:
             return
         while not self._stop.is_set():
@@ -1974,7 +1996,11 @@ class SdkRunner:
                     left, detail = sooner, "the limit is the fallback model's"
             if left <= 0:
                 break
+            with self._lock:
+                if self.machine.state == "idle":
+                    self._say_limited()
             await self._settle_owed()
+            await self._interrupt_in_wait()
             await asyncio.sleep(min(1.0, max(0.05, left)))
         if self._stop.is_set():
             return
@@ -1982,6 +2008,26 @@ class SdkRunner:
         with self._lock:
             if self.machine.state == "rate_limited":
                 self.machine.to("idle", detail)
+
+    async def _interrupt_in_wait(self):
+        """The interrupt rows of a wait that claims nothing else: one stops
+        the CLI's own turn that runs meanwhile, and with none running it is
+        closed NO_TURN. Left queued, the stop did nothing until the reset
+        and then met whatever ran by then. Never raises: the wait goes on."""
+        if not self.takes_interrupts or self._store_busy.pausing():
+            return
+        try:
+            for row in await asyncio.to_thread(self.inbox.claim, limit=1, source=INTERRUPT,
+                                               claimant=self.session_id, wait_s=LOOK_WAIT_S):
+                self._store_busy.claimed()
+                if self._pump_turn_open:
+                    await self._interrupt_background_row(row)
+                else:
+                    self.inbox.done(row["id"], FAILED, NO_TURN)
+        except Exception as exc:  # noqa: BLE001 - outside the loop's per-row try
+            if not self._store_busy.failed(exc):
+                self.stream.append("error", {"error": "interrupt: %s: %s"
+                                             % (type(exc).__name__, exc)})
 
     async def _connect(self, *, resume=None, why=None, fatal=True, event="connect_failed"):
         """A new client, connected. On failure the runner gives up: the
@@ -2607,7 +2653,7 @@ class SdkRunner:
         """A CLI turn of its own is over (done, handed over, cut off): back
         to idle from where it left the state (`running`, or a permission it
         waited on). `rate_limited` stays: the claim loop ends it when the
-        window reopens."""
+        window reopens, and says it again after a turn that ran meanwhile."""
         with self._lock:
             if self.machine.state in LIVE_STATES:
                 self.machine.to("idle", detail)
@@ -2665,7 +2711,7 @@ class SdkRunner:
                             self.stream.append("system", {"subtype": "background_turn",
                                                           "phase": "start"})
                             with self._lock:
-                                if self.machine.state == "idle":
+                                if self.machine.state in ("idle", "rate_limited"):
                                     self.machine.to("running", "background turn")
                         # a message means the permission was settled, as in a
                         # turn; a hook's own event is not one

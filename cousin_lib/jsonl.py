@@ -14,7 +14,12 @@ loss: only a caller that asks (`fsync=True`) gets an fsync.
 
 A short write (the disk filled partway, a signal) raises OSError rather
 than passing for a landed line; the torn tail it leaves is closed by the
-next append's guard."""
+next append's guard.
+
+Opening never waits: a path that is a FIFO nobody reads raises OSError
+at once (O_NONBLOCK, which changes nothing for a regular file). Some
+callers append to a file a cousin owns while they hold a lock others
+wait on."""
 import os
 
 
@@ -22,11 +27,12 @@ def append_line(path, line, *, fsync=False):
     """Append `line` (str, no trailing newline needed) to `path` as one
     line of its own: a newline first when the file is not empty and does
     not end with one, then the line and its newline in one write. OSError
-    on a short write; `fsync` syncs the file before returning."""
+    on a short write or a path that would block; `fsync` syncs the file
+    before returning."""
     data = line.encode("utf-8") if isinstance(line, str) else bytes(line)
     if not data.endswith(b"\n"):
         data += b"\n"
-    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o644)
+    fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NONBLOCK, 0o644)
     try:
         size = os.fstat(fd).st_size
         if size:

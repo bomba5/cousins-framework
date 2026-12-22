@@ -650,6 +650,59 @@ class TestRestartAndSweep(ApprovalCase):
         [answer] = [e for e in approvals.read_audit(self.root) if e["event"] == "answer"]
         self.assertEqual((answer["id"], answer["option"], answer["by"]), (row["id"], "deny", "ana"))
 
+    def test_the_audit_keeps_the_order_things_happened_in(self):
+        """Each thing happens the moment the one before it is committed: the
+        record and the home's copy both still read in that order."""
+        real = decisions._write
+        call = {"command": "make deploy"}
+        next_up = [
+            lambda row: decisions.answer(row["id"], option="remember", user="ana",
+                                         via="the console", authenticated=True, root=self.root),
+            lambda _: approvals.match_standing(self.root, "wren", rule="Bash", tool_name="Bash",
+                                               target="make deploy", target_kind="command",
+                                               sha=approvals.input_sha256(call, "Bash"),
+                                               home=self.home),
+            lambda standing: approvals.revoke(self.root, standing["id"], by="ana"),
+            lambda _: self._request(),
+            lambda row: approvals.close(self.root, row, event="timeout", why="no answer",
+                                        home=self.home),
+            lambda _: self._request()]
+
+        def then_the_next(root, work):
+            out = real(root, work)
+            if next_up:
+                next_up.pop(0)(out)
+            return out
+        with mock.patch.object(decisions, "_write", side_effect=then_the_next):
+            self._request()
+        order = ["request", "answer", "standing_used", "standing_revoked", "request",
+                 "timeout", "request"]
+        self.assertEqual([e["event"] for e in reversed(approvals.read_audit(self.root))], order)
+        self.assertEqual([e["event"] for e in _audit(self.home)], order)
+
+    def test_a_request_whose_audit_event_fails_is_not_opened(self):
+        with mock.patch.object(approvals, "audit_row", side_effect=sqlite3.OperationalError("full")):
+            with self.assertRaises(sqlite3.OperationalError):
+                self._request()
+        self.assertEqual(decisions.list_decisions(root=self.root), [])
+
+    def test_a_copy_that_would_block_holds_up_nobody(self):
+        """The copy is the cousin's own file, written under the register's
+        lock: a FIFO nobody reads in its place must not keep that lock."""
+        copy = approvals.audit_path(self.home)
+        copy.parent.mkdir(parents=True, exist_ok=True)
+        os.mkfifo(copy)
+        asking = threading.Thread(target=self._request, daemon=True)
+        asking.start()
+        asking.join(10)
+        held = asking.is_alive()
+        if held:        # let the thread go before the home is deleted
+            reader = os.open(copy, os.O_RDONLY | os.O_NONBLOCK)
+            asking.join(10)
+            os.close(reader)
+        self.assertFalse(held, "the request waits on the copy")
+        self.assertEqual([e["event"] for e in approvals.read_audit(self.root)], ["request"])
+
     def test_the_audit_view_reads_the_register_not_the_homes_copy(self):
         self._request()
         with approvals.audit_path(self.home).open("a") as fh:      # the cousin forges a line

@@ -5,6 +5,7 @@ import json
 import os
 import pathlib
 import tempfile
+import threading
 from datetime import datetime
 from unittest import mock
 
@@ -43,6 +44,24 @@ class TestAppendLine(HermeticCase):
                 jsonl.append_line(self.path, json.dumps({"a": 1}))
         jsonl.append_line(self.path, json.dumps({"b": 2}))
         self.assertEqual(self.path.read_text().splitlines()[-1], '{"b": 2}')
+
+    def test_a_fifo_nobody_reads_raises_at_once(self):
+        os.mkfifo(self.path)
+        raised = []
+
+        def append():
+            try:
+                jsonl.append_line(self.path, "{}")
+            except OSError as err:
+                raised.append(err)
+        writer = threading.Thread(target=append, daemon=True)
+        writer.start()
+        writer.join(10)
+        if writer.is_alive():       # let it go before the folder is deleted
+            reader = os.open(self.path, os.O_RDONLY | os.O_NONBLOCK)
+            writer.join(10)
+            os.close(reader)
+        self.assertEqual(len(raised), 1)
 
 
 class TestRawMemoryAfterATornLine(HermeticCase):

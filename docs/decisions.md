@@ -229,11 +229,14 @@ keeps a `category` field, empty for now, for them.
 Every approval event is recorded in the register's database (table
 `approval_audit`): `request`, `answer` (with the option, who, the note and
 any standing approval it added), `timeout`, `cancelled` (with why),
-`standing_used` and `standing_revoked`. The Decisions page shows the newest
-events across the install under **approvals audit**, read from there. A copy
-of each line goes to the cousin's `data/approvals.jsonl` for reading by
-hand; the cousin can write that file, so it is a convenience, not the
-record.
+`standing_used` and `standing_revoked`. Each event is saved together with
+the change it records, so the log is in the order things happened. The
+Decisions page shows the newest events across the install under
+**approvals audit**, read from there. A copy of each line goes to the
+cousin's `data/approvals.jsonl` for reading by hand; the cousin can write
+that file, so it is a convenience, not the record. The copy is written
+just before the save: when a save fails, the copy can hold an event the
+record does not, and the next request can carry the same id.
 
 ### Other lanes
 

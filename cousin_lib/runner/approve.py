@@ -131,13 +131,8 @@ class Approver:
         sha = approvals.input_sha256(tool_input, tool_name)
         standing = await asyncio.to_thread(approvals.match_standing, self.root, self.slug,
                                            rule=rule, tool_name=tool_name, target=target,
-                                           sha=sha)
+                                           sha=sha, target_kind=kind, home=self.home)
         if standing is not None:
-            await asyncio.to_thread(approvals.audit, self.root, self.slug, "standing_used",
-                                    home=self.home, standing=standing["id"], tool=tool_name,
-                                    rule=rule, target_kind=kind,
-                                    target=approvals._cut(target, 320),
-                                    match=standing["match"], pattern=standing["pattern"] or None)
             self.stream.append("approval", {"phase": "standing", "tool": tool_name,
                                             "rule": rule, "standing": standing["id"]})
             return "allow", ""

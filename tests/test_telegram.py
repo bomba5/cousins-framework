@@ -565,6 +565,15 @@ class TestInboundVoice(_BridgeFixture):
         self.assertEqual(heard, [(b"OGG", "voice/file_7.oga", {})])
         self.assertEqual(sent, [{"user": "Sam", "message": "[voice note 0:42] hello wren"}])
 
+    def test_the_senders_own_languages_go_along(self):
+        from cousin_lib import transcribe as speech
+        heard = []
+        with mock.patch.object(speech, "languages_of_thread",
+                               lambda name: ["it", "en"] if name == "Sam" else []):
+            self._relay({"voice": {"file_id": "v"}},
+                        transcribe=lambda payload, name, **kw: heard.append(kw) or "ciao")
+        self.assertEqual(heard, [{"languages": ["it", "en"]}])
+
     def test_audio_and_video_notes_are_heard_too(self):
         for field, label in (("audio", "audio"), ("video_note", "video note")):
             sent = self._relay({field: {"file_id": "a", "duration": 125}},

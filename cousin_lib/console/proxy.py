@@ -39,6 +39,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+from cousin_lib import transcribe
 from cousin_lib.config import FrameworkConfig
 from cousin_lib.console import router
 from cousin_lib.server import chat_api
@@ -433,9 +434,12 @@ def register():
             if b.get(key) is not None:
                 forward[key] = b[key]
         if serves_locally(cousin):
+            # who speaks is who is logged in, whatever thread they write on
+            spoken = (transcribe.languages_of(framework(req).root, getattr(req, "user", None))
+                      if "audio" in forward else None)
             # no recall context: a runner recalls in its own prompt hook
             return _local(chat_api.send, cousin, forward,
-                          deliver=chat_api.make_deliver(cousin))
+                          deliver=chat_api.make_deliver(cousin), languages=spoken)
         import uuid
         forward["msg_id"] = "console-" + uuid.uuid4().hex
         timeout = _SEND_AUDIO_TIMEOUT if "audio" in forward else _SEND_TIMEOUT

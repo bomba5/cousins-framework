@@ -665,7 +665,7 @@ One table per kind, `[image]`, `[voice]`, `[video]`, `[transcribe]`:
 | `model` | `""` | sent with the prompt (for `[transcribe]`, sent with the audio and only when set) |
 | `key_file` | none | a file under the root holding a bearer token |
 | `timeout_s` | 120 (300 for `[transcribe]`) | seconds per request |
-| `language` | none | `[transcribe]` only: the spoken language (e.g. `da`); unset lets the provider detect it |
+| `language` | none | `[transcribe]` only: the spoken language (e.g. `da`); unset lets the provider detect it. A speaker who set [their own languages](media.md#each-speakers-languages) in the console is heard in those instead |
 | `prompt` | none | `[transcribe]` only: words the speaker is likely to use, such as names |
 
 `[transcribe]` turns a Telegram voice note into text for the cousin

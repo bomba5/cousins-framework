@@ -1821,6 +1821,72 @@ function AccountPanel({ auth, setAuth }) {
 }
 
 
+// The languages this user speaks in a voice message, kept on the server
+// (/api/prefs/speech) so the phone and every browser send the same set.
+// The codes a Whisper model knows; the browser names them.
+const SPEECH_LANGUAGES = ("af am ar as az ba be bg bn bo br bs ca cs cy da de el en es et eu fa fi"
+  + " fo fr gl gu ha haw he hi hr ht hu hy id is it ja jw ka kk km kn ko la lb ln lo lt lv mg mi mk"
+  + " ml mn mr ms mt my ne nl nn no oc pa pl ps pt ro ru sa sd si sk sl sn so sq sr su sv sw ta te"
+  + " tg th tk tl tr tt uk ur uz vi yi yo yue zh").split(" ");
+
+function languageName(code) {
+  try { return new Intl.DisplayNames(["en"], { type: "language" }).of(code) || code; }
+  catch (_e) { return code; }
+}
+
+function SpeechPanel() {
+  const [langs, setLangs] = React.useState(null);     // null: not loaded, nothing to change yet
+  const [busy, setBusy] = React.useState(false);
+  const [err, setErr] = React.useState(null);
+  React.useEffect(() => {
+    let alive = true;
+    apiGet("/api/prefs/speech").then(d => {
+      if (!alive) return;
+      if (d && Array.isArray(d.languages)) setLangs(d.languages);
+      else setErr("could not read your languages");
+    });
+    return () => { alive = false; };
+  }, []);
+  const save = async (next) => {
+    setBusy(true); setErr(null);
+    try {
+      const { r, d } = await apiSend("POST", "/api/prefs/speech", { languages: next });
+      if (r.ok && d.ok) setLangs(d.languages);
+      else setErr(d.error || `HTTP ${r.status}`);
+    } catch (e) {
+      setErr(String(e.message || e));
+    } finally {
+      setBusy(false);
+    }
+  };
+  const left = SPEECH_LANGUAGES.filter(c => !(langs || []).includes(c))
+    .map(c => [c, languageName(c)]).sort((a, b) => a[1].localeCompare(b[1]));
+  return (
+    <div className="panel" style={{ marginTop: 14 }}>
+      <div className="panel-hdr"><span className="title">voice messages</span></div>
+      <div className="panel-body" style={{ padding: 18, display: "flex", flexDirection: "column", gap: 12 }}>
+        <div style={{ fontSize: 12, color: "var(--fg-3)" }}>
+          The languages you speak. A voice message of yours is written down in one of these.
+          With none set, any language is tried.
+        </div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center" }}>
+          {(langs || []).map(c => (
+            <button key={c} className="btn" disabled={busy} title={`remove ${languageName(c)}`}
+              onClick={() => save(langs.filter(x => x !== c))}>{languageName(c)} x</button>
+          ))}
+          <select className="sel" value="" disabled={busy || !langs} aria-label="add a language"
+            onChange={e => e.target.value && save([...langs, e.target.value])}>
+            <option value="">add a language...</option>
+            {left.map(([c, name]) => <option key={c} value={c}>{name}</option>)}
+          </select>
+        </div>
+        {err && <div style={{ fontSize: 12, color: "var(--err, #ef4444)" }}>{err}</div>}
+      </div>
+    </div>
+  );
+}
+
+
 function SettingsView({ auth, setAuth }) {
   const [s, setS] = React.useState(loadSettings);
   const update = (patch) => {
@@ -1927,6 +1993,8 @@ function SettingsView({ auth, setAuth }) {
       <div style={{ marginTop: 12, fontFamily: "var(--mono)", fontSize: 10, color: "var(--fg-3)" }}>
         Settings persist in this browser's local storage. Applied live via CSS variables.
       </div>
+
+      <SpeechPanel />
 
       <RestartPanel auth={auth} setAuth={setAuth} />
 

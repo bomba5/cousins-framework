@@ -1067,6 +1067,11 @@ A tab of [System](#system).
   means stop. Cousins are restarted from their inspector.
 - **mcp tool registry**: the install default registry, see
   [MCP and policy](#mcp-and-policy).
+- **voice messages**: the languages you speak. A voice message of yours is
+  written down in one of them; with none set, any language is tried. Kept
+  on the server for your login, so it holds on every device and for
+  [Telegram](telegram.md#voice-notes) too
+  ([media](media.md#each-speakers-languages)).
 - **account**: who you're logged in as, change password, log out. Without a
   users file it shows the `cousin-console adduser` line instead.
 

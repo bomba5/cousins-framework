@@ -221,12 +221,13 @@ def decode_audio(audio):
     return data, ext
 
 
-def _voice_line(config, data, ext):
+def _voice_line(config, data, ext, languages):
     """The line a voice message is delivered and stored as: its
     transcript, or why there is none. Never nothing: the message goes
     through either way, its audio file attached."""
+    spoken = {"languages": languages} if languages else {}
     try:
-        text = speech.transcribe(data, "voice.%s" % ext, slug=config.slug).strip()
+        text = speech.transcribe(data, "voice.%s" % ext, slug=config.slug, **spoken).strip()
         if not text:
             raise speech.MediaError("nothing was heard")
     except speech.NoProviderConfigured:
@@ -327,7 +328,7 @@ def redeliver_pending(config, *, older_than_s=REDELIVER_AFTER_S, now=None, faile
     return done
 
 
-def send(config, body, *, deliver=None, key=None):
+def send(config, body, *, deliver=None, key=None, languages=None):
     """One inbound chat message: divert a login code, store the row,
     deliver it (`deliver(user=, message=, message_id=, attachments=)`),
     then fire the chat hooks. A delivery that failed removes the row again, fires
@@ -342,7 +343,8 @@ def send(config, body, *, deliver=None, key=None):
     Pictures come as `image` (one) or `images` (a list), a voice message
     as `audio`. The voice is transcribed before the row is stored: the
     row and the delivered message are the typed text, if any, then
-    `[voice message] <transcript>` (or why it was not transcribed)."""
+    `[voice message] <transcript>` (or why it was not transcribed).
+    `languages` are the ones the sender speaks, when they set any."""
     user = body.get("user")
     message = body.get("message") or ""
     pictures = _pictures(body)
@@ -371,7 +373,7 @@ def send(config, body, *, deliver=None, key=None):
         if row:
             message = row["message"]
         else:
-            line = _voice_line(config, *voice)
+            line = _voice_line(config, *voice, languages)
             message = "%s\n%s" % (message, line) if message else line
     if not row:
         row = _with_store(home, lambda store: store.add_message(

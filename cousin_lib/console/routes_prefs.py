@@ -1,44 +1,34 @@
 """Per-user console preferences (docs/reference/console-api.md,
-"Preferences"). Two today: the sidebar groups, {groups, assignments},
-and the chat read marks routes_unread keeps under `chat_read`. They
-were browser state in local storage, so another browser or the phone's
-home-screen app never saw them; here they live on the server, one file
-per console user under data/console-prefs/, and every browser that
-user logs in from reads the same.
+"Preferences"). Three today: the sidebar groups, {groups, assignments},
+the chat read marks routes_unread keeps under `chat_read`, and the
+languages this user speaks in a voice message, `speech_languages`. They
+live on the server, one file per console user under data/console-prefs/
+(console_prefs.py), and every browser that user logs in from reads the
+same.
 
 Open mode (no users file) stores under one shared name."""
 from __future__ import annotations
 
 import json
 import os
-import re
 import tempfile
 import threading
 
+from cousin_lib import console_prefs, transcribe
 from cousin_lib.console import router
 from cousin_lib.console.app import HttpError
 
-OPEN_USER = "_open"
 MAX_BYTES = 64 * 1024
-_SAFE_USER = re.compile(r"^[A-Za-z0-9_.@-]{1,64}$")
 # One console process writes these files; the lock keeps two writers of
 # one user's file (a sidebar save, a read mark) from dropping a change.
 _LOCK = threading.Lock()
 
 
 def _path(server, user):
-    name = user or OPEN_USER
-    if not _SAFE_USER.match(name) or name.startswith("."):
-        raise HttpError(400, "user name cannot name a preferences file")
-    return server.root / "data" / "console-prefs" / ("%s.json" % name)
-
-
-def _read(path):
     try:
-        data = json.loads(path.read_text())
-    except (OSError, ValueError):
-        return {}
-    return data if isinstance(data, dict) else {}
+        return console_prefs.path(server.root, user)
+    except ValueError as err:
+        raise HttpError(400, str(err))
 
 
 def _write(path, data):
@@ -59,7 +49,7 @@ def _write(path, data):
 
 def read(server, user):
     """This user's preferences, {} before the first save."""
-    return _read(_path(server, user))
+    return console_prefs.read_file(_path(server, user))
 
 
 def update(server, user, fn):
@@ -67,7 +57,7 @@ def update(server, user, fn):
     written only when fn changed them. Returns what fn returns."""
     path = _path(server, user)
     with _LOCK:
-        prefs = _read(path)
+        prefs = console_prefs.read_file(path)
         before = json.dumps(prefs, sort_keys=True)
         result = fn(prefs)
         if json.dumps(prefs, sort_keys=True) != before:
@@ -115,6 +105,25 @@ def register():
             prefs["sidebar"] = sidebar
         update(req.server, req.user, put)
         return 200, {"ok": True, "sidebar": sidebar}
+
+    @router.route("GET", "/api/prefs/speech")
+    def get_speech(req):
+        prefs = read(req.server, req.user)
+        return 200, {"languages": transcribe.languages_in(prefs)}
+
+    @router.route("POST", "/api/prefs/speech")
+    def set_speech(req):
+        try:
+            languages = transcribe.check_languages(req.json().get("languages"))
+        except ValueError as err:
+            raise HttpError(400, str(err))
+        def put(prefs):
+            if languages:
+                prefs[transcribe.PREF] = languages
+            else:
+                prefs.pop(transcribe.PREF, None)
+        update(req.server, req.user, put)
+        return 200, {"ok": True, "languages": languages}
 
 
 register()

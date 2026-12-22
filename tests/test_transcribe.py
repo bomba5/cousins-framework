@@ -17,7 +17,7 @@ import unittest
 from unittest import mock
 
 from cousin_lib.media import MediaError, NoProviderConfigured
-from cousin_lib.transcribe import transcribe
+from cousin_lib.transcribe import check_languages, languages_of, languages_of_thread, transcribe
 
 
 class _FakeWhisper(http.server.BaseHTTPRequestHandler):
@@ -90,6 +90,21 @@ class TestTheWire(TranscribeCase):
         transcribe(b"OGG", "voice/file_7.oga")
         self.assertNotIn("language", _FakeWhisper.last["parts"])
 
+    def test_a_speakers_languages_replace_the_configs_one(self):
+        self._config('language = "da"\n')
+        transcribe(b"OGG", "a.oga", languages=["it", "en"])
+        parts = _FakeWhisper.last["parts"]
+        self.assertEqual(parts["languages"][1], b"it,en")
+        self.assertNotIn("language", parts)     # a single one would win over the list
+        # one language is the field every provider knows
+        transcribe(b"OGG", "a.oga", languages=["it"])
+        parts = _FakeWhisper.last["parts"]
+        self.assertEqual(parts["language"][1], b"it")
+        self.assertNotIn("languages", parts)
+        # none set: the config's, as before
+        transcribe(b"OGG", "a.oga", languages=[])
+        self.assertEqual(_FakeWhisper.last["parts"]["language"][1], b"da")
+
     def test_a_prompt_rides_along(self):
         self._config('prompt = "Sam, wren"\n')
         transcribe(b"OGG", "a.oga")
@@ -105,6 +120,58 @@ class TestTheWire(TranscribeCase):
         self._config()
         _FakeWhisper.answer = (200, "text/plain", b"hello there\n")
         self.assertEqual(transcribe(b"OGG", "a.oga"), "hello there")
+
+
+class TestASpeakersLanguages(TranscribeCase):
+    def _prefs(self, name, text):
+        folder = self.root / "data" / "console-prefs"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / (name + ".json")).write_text(text)
+
+    def test_codes_are_lower_cased_and_kept_once_in_order(self):
+        self.assertEqual(check_languages(["IT", " en", "it", "haw"]), ["it", "en", "haw"])
+        self.assertEqual(check_languages([]), [])
+        for bad in (None, "it", {"it": 1}, ["it", 3], ["italian"], ["i"], [""], ["it,en"],
+                    ["a" + chr(97 + n) for n in range(9)]):
+            with self.assertRaises(ValueError, msg=bad):
+                check_languages(bad)
+
+    def test_a_broken_file_or_name_is_no_languages(self):
+        self._prefs("ana", '{"speech_languages": ["it", "en"]}')
+        self._prefs("bo", '{"speech_languages": "it"}')
+        self._prefs("cy", "{")
+        self.assertEqual(languages_of(self.root, "ana"), ["it", "en"])
+        for name in ("bo", "cy", "nobody", "../ana", "Zo\u00eb"):
+            self.assertEqual(languages_of(self.root, name), [], name)
+
+    def _users(self, text):
+        (self.root / "config" / "console-users.json").write_text(text)
+
+    def test_a_threads_languages_are_its_users_or_the_shared_ones(self):
+        self._prefs("ana", '{"speech_languages": ["it"]}')
+        self._prefs("_open", '{"speech_languages": ["en"]}')
+        self.assertEqual(languages_of_thread("ana"), ["en"])     # no users file: one for all
+        self._users('{"ana": {}}')
+        self.assertEqual(languages_of_thread("ana"), ["it"])
+        self.assertEqual(languages_of_thread("Ana"), ["it"])     # the same thread
+        self.assertEqual(languages_of_thread("operator"), [])
+
+    def test_a_login_that_is_gone_speaks_for_nobody(self):
+        self._prefs("Ana", '{"speech_languages": ["da"]}')
+        self._users('{"ana": {}}')
+        self.assertEqual(languages_of_thread("ana"), [])
+        self._prefs("ana", '{"speech_languages": ["it"]}')
+        self.assertEqual(languages_of_thread("ana"), ["it"])
+        for broken in ('{"bo": {}}', "{}", "[]", "{"):
+            self._users(broken)
+            self.assertEqual(languages_of_thread("ana"), [], broken)
+
+    def test_of_two_logins_the_one_spelled_like_the_thread_comes_first(self):
+        self._prefs("Ana", '{"speech_languages": ["da"]}')
+        self._prefs("ana", '{"speech_languages": ["it"]}')
+        self._users('{"Ana": {}, "ana": {}}')
+        self.assertEqual(languages_of_thread("ana"), ["it"])
+        self.assertEqual(languages_of_thread("Ana"), ["da"])
 
 
 class TestFailures(TranscribeCase):

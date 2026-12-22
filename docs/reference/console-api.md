@@ -392,7 +392,7 @@ Closes the meeting, or, with a facilitator, moves it to `closing` and asks the f
 
 ## Preferences
 
-Per-user console settings kept on the server, so every browser and the phone's home-screen app show the same thing. One file per console user in `data/console-prefs/<user>.json` (mode 0600); with no users file (open mode) they are shared under `_open`. The same file keeps the user's chat read marks under `chat_read` (see [Unread](#unread)).
+Per-user console settings kept on the server, so every browser and the phone's home-screen app show the same thing. One file per console user in `data/console-prefs/<user>.json` (mode 0600); with no users file (open mode) they are shared under `_open`. The same file keeps the user's chat read marks under `chat_read` (see [Unread](#unread)) and the languages they speak under `speech_languages`.
 
 ### `GET /api/prefs/sidebar`
 
@@ -401,6 +401,14 @@ Per-user console settings kept on the server, so every browser and the phone's h
 ### `POST /api/prefs/sidebar`
 
 Body `{"sidebar": {...}}` in the shape above: at least one group, unique string ids, string names, assignments mapping a slug to a group id. `400` for any other shape, `413` over 64 KB. Answers `{"ok": true, "sidebar": {...}}` with the stored value.
+
+### `GET /api/prefs/speech`
+
+`{"languages": ["it", "en"]}`: the languages this user speaks in a voice message, `[]` when none are set. `POST /api/chat/send` with `audio` transcribes with the languages of the user who is logged in, whatever `user` the body names ([media](../media.md#each-speakers-languages)).
+
+### `POST /api/prefs/speech`
+
+Body `{"languages": [...]}`: up to 8 language codes of 2 or 3 letters (ISO 639). They are stored lower-cased, each once, in the order given; `[]` clears them. `400` for anything else. Answers `{"ok": true, "languages": [...]}` with the stored value.
 
 ## Fleet (the cousin list and the inspector)
 

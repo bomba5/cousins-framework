@@ -338,7 +338,7 @@ def _relay_one(cfg, message, *, chat_send, user, tg_fetch, log, transcribe=None)
     for field, label in _SOUND:
         if message.get(field):
             chat_send(user=user, message=_sound_line(
-                cfg, message, field, label, tg_fetch=tg_fetch,
+                cfg, message, field, label, user=user, tg_fetch=tg_fetch,
                 transcribe=transcribe, log=log))
             return
     text = message.get("text") or ""
@@ -353,7 +353,7 @@ def _relay_one(cfg, message, *, chat_send, user, tg_fetch, log, transcribe=None)
 _SOUND = (("voice", "voice note"), ("audio", "audio"), ("video_note", "video note"))
 
 
-def _sound_line(cfg, message, field, label, *, tg_fetch, transcribe, log):
+def _sound_line(cfg, message, field, label, *, user, tg_fetch, transcribe, log):
     """The chat line for a voice note, audio file or video note: its
     transcript, or why there is none. Never nothing: a sender who spoke
     gets an answer either way."""
@@ -362,8 +362,8 @@ def _sound_line(cfg, message, field, label, *, tg_fetch, transcribe, log):
     head = "%s %d:%02d" % (label, seconds // 60, seconds % 60)
     caption = message.get("caption") or ""
     tg_fetch = tg_fetch or (lambda file_id: _tg_fetch(cfg, file_id))
-    if transcribe is None:
-        from cousin_lib.transcribe import transcribe
+    from cousin_lib import transcribe as speech
+    transcribe = transcribe or speech.transcribe
     # A failed download raises, as for a photo, and the update is retried;
     # a failed transcription is told to the cousin, so it never holds
     # the messages behind it.
@@ -371,7 +371,8 @@ def _sound_line(cfg, message, field, label, *, tg_fetch, transcribe, log):
     try:
         if fetched is None:
             raise _NoText("over %d bytes" % _MAX_INBOUND_BYTES)
-        text = transcribe(*fetched)
+        languages = speech.languages_of_thread(user)
+        text = transcribe(*fetched, **({"languages": languages} if languages else {}))
         if not text:
             raise _NoText("nothing was heard")
     except Exception as err:

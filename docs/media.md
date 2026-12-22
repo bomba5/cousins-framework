@@ -157,6 +157,24 @@ text. OpenAI's `/v1/audio/transcriptions` and whisper.cpp's
 `whisper-server` (`/inference`, started with `--convert` so it takes
 Ogg) both speak it, and so can a small shim in front of any engine.
 
+### Each speaker's languages
+
+A provider that has to guess the language of a short message guesses
+wrong at times. Each console user can set the languages they speak in
+Settings, under "voice messages"
+([console](console.md#settings)); it holds for their voice messages in
+the console's chat, and for Telegram voice notes on the
+[thread](glossary.md#thread) that carries their login name (`name` in
+the bridge's `operators`). With no users file the one set is everyone's.
+
+- None set: `language` from `config/media.toml`, or the provider guesses.
+- One: sent as `language`, in place of the config's.
+- Several: sent as `languages`, separated by commas (`it,en,da`), and
+  `language` is left out. The provider picks one of them. This field is
+  not part of the OpenAI request: a provider that does not know it
+  either ignores it, and guesses among all languages, or refuses the
+  request, and the chat line then says so.
+
 Point it at something local if the speaker's voice should not leave
 the house: the audio goes to `url` and nowhere else. A failure is a
 line in the chat that names the provider, never a reroute.
@@ -164,7 +182,7 @@ line in the chat that names the provider, never a reroute.
 ## Using it
 
 Each command has two subcommands: `gen` makes a file, `chat` makes a
-file and posts it to someone's chat [thread](glossary.md#thread).
+file and posts it to someone's chat thread.
 
 ```
 cousin-image gen "a violet sunrise over a ridge"

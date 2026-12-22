@@ -96,7 +96,9 @@ entry with no `name` lands in a thread called `operator`
 A voice note, an audio file or a round video note becomes text before
 it reaches the cousin. The bridge downloads it (up to 10 MB) and sends
 it to the `[transcribe]` provider in `config/media.toml`
-([media](media.md#transcription)), then relays the transcript with its
+([media](media.md#transcription)), in the languages the sender set in the
+console, if any ([each speaker's
+languages](media.md#each-speakers-languages)), then relays the transcript with its
 length: `[voice note 0:42] what was said`. The cousin answers in text,
 as for any message.
 

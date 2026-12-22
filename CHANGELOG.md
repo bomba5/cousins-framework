@@ -3,6 +3,17 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.23.0 - 2026-12-22
+
+### Added
+
+- **Each user sets the languages they speak.** Settings has a "voice
+  messages" panel, kept per login (`GET` and `POST /api/prefs/speech`). A
+  voice message, in the console's chat or as a Telegram voice note, is
+  then transcribed in one of those languages instead of any: one is sent
+  as `language`, several as `languages` (`it,en,da`), which the provider
+  has to know. With none set nothing changes.
+
 ## 4.22.0 - 2026-12-22
 
 ### Added

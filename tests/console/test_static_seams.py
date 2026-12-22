@@ -77,6 +77,13 @@ class JsxSeam(unittest.TestCase):
         settings = _component(_read("views.jsx"), "SettingsView")
         self.assertIn('<Slot name="settings.panels"', settings)
 
+    def test_settings_has_the_languages_of_a_voice_message(self):
+        views = _read("views.jsx")
+        self.assertIn("<SpeechPanel />", _component(views, "SettingsView"))
+        panel = _component(views, "SpeechPanel")
+        self.assertIn('apiGet("/api/prefs/speech")', panel)
+        self.assertIn('apiSend("POST", "/api/prefs/speech", { languages: next })', panel)
+
     def test_nav_takes_the_registered_views(self):
         app = _read("app.jsx")
         self.assertIn("registeredViews()", app)

@@ -80,6 +80,124 @@ class TestHysteresis(HermeticCase):
         self.assertTrue(h.allow({"percentage": 69.0}, 80.0))
 
 
+class TestRefusalFallback(HermeticCase):
+    OWN, OTHER = "claude-own-1", "claude-other-1"
+
+    def setUp(self):
+        super().setUp()
+        self.now = 0.0
+        self.f = rollover.RefusalFallback(clock=lambda: self.now)
+        self.f.init(self.OWN)
+
+    def moved(self, **data):
+        self.f.noticed(dict({"scope": "session", "direction": "retry",
+                             "original_model": self.OWN, "fallback_model": self.OTHER}, **data))
+
+    def test_a_session_on_its_own_model_asks_for_nothing(self):
+        self.assertEqual(self.f.turn_done(True), (None, None))
+
+    def test_a_moved_session_asks_once_and_names_the_model(self):
+        self.moved()
+        why, held = self.f.turn_done(False)
+        self.assertIn(self.OTHER, why)
+        self.assertFalse(rollover.is_bequest(why))     # it joins a pending rollover
+        self.assertIsNone(held)
+        self.assertEqual(self.f.turn_done(False), (None, None))     # asked for already
+
+    def test_a_long_or_missing_model_name_keeps_the_reason_plain(self):
+        for name in ("m" * 300, "two\nlines", None):
+            with self.subTest(name=name):
+                self.f.rolled_over()
+                self.now += rollover.REFUSAL_WINDOW_S
+                self.moved(fallback_model=name)
+                self.assertFalse(rollover.is_bequest(self.f.turn_done(False)[0]))
+
+    def test_one_answer_of_a_subagent_moves_nothing(self):
+        self.moved(scope="local")
+        self.assertEqual(self.f.turn_done(False), (None, None))
+
+    def test_a_notice_without_a_scope_is_the_sessions(self):
+        self.f.noticed({"original_model": self.OWN, "fallback_model": self.OTHER})
+        self.assertTrue(self.f.turn_done(False)[0])
+
+    def test_an_init_on_the_own_model_ends_the_watch(self):
+        self.moved()
+        self.f.init(self.OTHER)
+        self.assertEqual(self.f.model, self.OTHER)
+        self.f.init(self.OWN)
+        self.assertIsNone(self.f.model)
+        self.assertEqual(self.f.turn_done(True), (None, None))
+
+    def test_failing_is_the_last_turn_on_the_fallback_model(self):
+        self.moved()
+        self.f.turn_done(True)
+        self.assertTrue(self.f.failing)
+        self.f.turn_done(False)
+        self.assertFalse(self.f.failing)
+
+    def test_a_turn_that_says_nothing_leaves_failing_alone(self):
+        for before in (True, False):
+            with self.subTest(before=before):
+                self.moved()
+                self.f.turn_done(before)
+                self.f.turn_done(None)
+                self.assertEqual(self.f.failing, before)
+
+    def test_a_digest_that_trips_the_filter_again_cannot_roll_over_without_end(self):
+        asked = 0
+        for _ in range(6):                      # every new session is stopped again
+            self.now += 60
+            self.moved()
+            asked += bool(self.f.turn_done(False)[0])
+            if self.f.model and not self.f._pending:
+                continue                        # held: the session stays
+            self.f.rolled_over()
+        self.assertEqual(asked, rollover.REFUSAL_ROLLOVERS)
+
+    def test_a_held_session_says_so_once_and_asks_again_after_the_window(self):
+        for _ in range(rollover.REFUSAL_ROLLOVERS):
+            self.moved()
+            self.f.turn_done(False)
+            self.f.rolled_over()
+        self.moved()
+        self.now = 600.0
+        self.assertEqual(self.f.turn_done(True), (None, rollover.REFUSAL_WINDOW_S - 600.0))
+        self.assertEqual(self.f.turn_done(True), (None, None))
+        self.now = rollover.REFUSAL_WINDOW_S
+        self.assertTrue(self.f.turn_done(True)[0])
+
+    def test_a_rollover_that_kept_the_old_session_is_asked_for_again(self):
+        self.moved()
+        self.f.turn_done(True)
+        self.f.rolled_over(kept=True)
+        self.assertTrue(self.f.turn_done(True)[0])
+
+    def test_a_request_that_was_not_stored_takes_no_slot(self):
+        self.moved()
+        for _ in range(rollover.REFUSAL_ROLLOVERS + 2):     # a store held for some turns
+            self.now += 60
+            self.assertTrue(self.f.turn_done(True)[0])
+            self.f.unasked()
+        self.assertTrue(self.f.turn_done(True)[0])
+
+    def test_the_fallback_models_limit_lets_each_request_past_once(self):
+        self.assertEqual(self.f.wait_s(), float("inf"))     # the own model's limit
+        self.moved()
+        self.f.turn_done(True)
+        self.assertEqual(self.f.wait_s(), 0.0)
+        self.assertEqual(self.f.wait_s(), float("inf"))
+
+    def test_a_held_session_waits_for_the_next_slot_not_for_the_limit(self):
+        for _ in range(rollover.REFUSAL_ROLLOVERS):
+            self.moved()
+            self.f.turn_done(True)
+            self.f.rolled_over()
+        self.moved()
+        self.now = 600.0
+        self.f.turn_done(True)
+        self.assertEqual(self.f.wait_s(), rollover.REFUSAL_WINDOW_S - 600.0)
+
+
 class TestHandoffBox(HermeticCase):
     def test_set_from_another_thread_wakes_the_waiter(self):
         box = rollover.HandoffBox()

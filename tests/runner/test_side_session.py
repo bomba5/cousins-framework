@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 try:
-    import claude_agent_sdk  # noqa: F401
+    from claude_agent_sdk import RateLimitEvent, RateLimitInfo
 except ImportError:  # the `sdk` extra is optional; discovery skips, never errors
     raise unittest.SkipTest("claude-agent-sdk not installed")
 
@@ -21,7 +21,7 @@ from cousin_lib.runner.base import INTERRUPT
 from tests._hermetic import HermeticCase
 from tests.runner._home import temp_home
 from tests.runner.test_sdk import (WAIT_S, ScriptedClient, _wait, asked_resume, assistant, init_msg,
-                                   result)
+                                   result, system_msg)
 
 BUSY = {"state": "running", "thread_kinds": ["operator"], "since": time.time() - 120}
 
@@ -196,6 +196,40 @@ class TestReset(SideCase):
             (self.home / "data" / "runner-session-peer.json").read_text())["session_id"] == "s-2"))
         phases = [e["payload"]["phase"] for e in r.events() if e["kind"] == "rollover"]
         self.assertEqual(phases, ["requested", "start", "done"])
+
+    def test_a_fallback_model_resets_the_side_session_not_the_generation(self):
+        moved = [init_msg(session="s-1", model="claude-own-1"),
+                 system_msg("model_refusal_fallback", scope="session", direction="retry",
+                            original_model="claude-own-1", fallback_model="claude-other-1"),
+                 assistant(text="answered"), result(session="s-1")]
+        r = self.side([[moved], [_turn("s-2")]])
+        r.start()
+        self.assertTrue(self.done(r, r.enqueue(_peer("one"))))
+        self.assertEqual(r.refusal.model, "claude-other-1")
+        self.assertTrue(self.done(r, r.enqueue(_peer("two"))))
+        self.assertEqual(len(self.clients), 2)
+        self.assertIsNone(asked_resume(self.clients[1].options))
+        self.assertIsNone(r.refusal.model)
+        self.assertEqual(boot.read_generation(self.home), 0)
+        self.assertEqual(r.inbox.open_rows("flip"), [])
+
+    def test_a_limit_of_the_fallback_models_alone_does_not_hold_the_reset(self):
+        refused = RateLimitEvent(rate_limit_info=RateLimitInfo(
+            status="rejected", resets_at=int(time.time()) + 3600,
+            rate_limit_type="seven_day_opus"), uuid="rl-1", session_id="s-1")
+        moved = [init_msg(session="s-1", model="claude-own-1"),
+                 system_msg("model_refusal_fallback", scope="session", direction="retry",
+                            original_model="claude-own-1", fallback_model="claude-other-1"),
+                 refused, result(session="s-1", is_error=True)]
+        r = self.side([[moved], [_turn("s-2")]])
+        r.start()
+        one, two = r.enqueue(_peer("one")), None
+        self.assertTrue(_wait(lambda: r.inbox.get(one.inbox_id)["state"] == "done"))
+        two = r.enqueue(_peer("two"))
+        self.assertTrue(self.done(r, two))
+        self.assertEqual([r.inbox.get(x.inbox_id)["outcome"] for x in (one, two)],
+                         ["failed", "delivered"])
+        self.assertEqual(len(self.clients), 2)
 
     def test_the_primarys_rollover_resets_it_at_its_next_turn(self):
         r = self.side([[_turn("s-1")], [_turn("s-2")]])

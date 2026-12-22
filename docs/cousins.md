@@ -303,6 +303,10 @@ Ways to trigger one:
 - Context pressure: the runner rolls over on its own at
   `[agent] rollover_at_percent` of the model's context (the `sdk` and
   `opencode` kinds; [configuration](configuration.md#agent-runner)).
+- A fallback model: when the safety filter stops a reply, the agent CLI
+  moves the whole session to another model. The runner then rolls over on
+  its own, so the cousin is back on its own model (the `sdk` kind;
+  [ceremony](ceremony.md#rollover-and-the-daily-flip)).
 
 The runner's system prompt includes the committed self-portrait: a description of the
 cousin drafted from its real sources and reviewed by a person before it

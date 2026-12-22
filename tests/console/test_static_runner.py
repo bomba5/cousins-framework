@@ -801,6 +801,12 @@ const m = rpModel([
   E(19, "runner", {kind: "sdk"}), E(20, "policy", {describe: "policy.toml: 2 rules"}),
   S(21, {subtype: "session", session_id: "ses_a"}),
   S(22, {subtype: "retry", attempt: 1}), S(23, {subtype: "session", session_id: "ses_b"}),
+  S(24, {subtype: "model_refusal_fallback", scope: "session", direction: "retry",
+         original_model: "m-own", fallback_model: "m-other", api_refusal_category: "cyber"}),
+  S(25, {subtype: "model_refusal_fallback", scope: "local", fallback_model: "m-other"}),
+  S(26, {subtype: "model_refusal_no_fallback", original_model: "m-own"}),
+  S(27, {subtype: "fallback_held", model: "m-other", seconds: 1230}),
+  S(28, {subtype: "model_restored", model: "m-own"}), S(29, {subtype: "model_restored", model: null}),
 ]);
 process.stdout.write(JSON.stringify(m.rows.map(r => r.t === "line" ? [r.cls, r.text] : [r.t])));""")
         self.assertEqual(got, [
@@ -821,6 +827,12 @@ process.stdout.write(JSON.stringify(m.rows.map(r => r.t === "line" ? [r.cls, r.t
             ["boot"],
             ["rp-warn", "retry 1"],
             ["rp-dim", "new session · ses_b"],
+            ["rp-warn", "safety filter stopped a reply · session moved to m-other"],
+            ["rp-warn", "safety filter stopped a reply · a subagent answered on m-other"],
+            ["rp-warn", "safety filter stopped a reply · m-own"],
+            ["rp-warn", "session stays on m-other · next new session in 21 min at the earliest"],
+            ["rp-dim", "back on m-own for the handoff"],
+            ["rp-dim", "back on the own model for the handoff"],
         ])
 
     def test_one_start_is_one_boot_group_around_its_warnings(self):
@@ -861,13 +873,15 @@ process.stdout.write(JSON.stringify([shape(oc), shape(sdk)]));""")
         is named in the pane, so none of them is a raw-JSON row: the
         list is read from the sources, so a new one fails here first."""
         import re
+        from cousin_lib.runner.sdk import REFUSAL_SUBTYPES
         runner = pathlib.Path(__file__).resolve().parents[2] / "cousin_lib"
         src = "".join(p.read_text() for p in runner.rglob("*.py"))
         # literal subtypes and the kwarg form; the variable forms are
         # sdk.py's connect event (connect_failed, resume_failed) and the
         # SDK's own subtypes passed through, which the pane names by hand
         subtypes = set(re.findall(r'"subtype": "([a-z_]+)"', src)) \
-            | set(re.findall(r'subtype="([a-z_]+)"', src)) | {"connect_failed"}
+            | set(re.findall(r'subtype="([a-z_]+)"', src)) | {"connect_failed"} \
+            | set(REFUSAL_SUBTYPES)
         kinds = set(re.findall(r'stream\.append\("([a-z_]+)"', src))
         missing = sorted(n for n in subtypes | kinds
                          if not re.search(r'(\b%s:|"%s"|case "%s")' % (n, n, n), self.chat))

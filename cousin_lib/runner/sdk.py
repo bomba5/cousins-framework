@@ -403,6 +403,12 @@ STALL_CHECK_S = 5.0
 # of five lines of a stream file. The first of a run is recorded (the pane's
 # "thinking" starts there), then one this often, the sign it still thinks.
 THINKING_TICK_S = 10.0
+# The CLI's notices of a reply its safety filter stopped, and what the stream
+# keeps of one (_record).
+REFUSAL_SUBTYPES = ("model_refusal_fallback", "model_refusal_no_fallback")
+REFUSAL_FIELDS = ("scope", "direction", "original_model", "fallback_model",
+                  "api_refusal_category")
+SET_MODEL_S = 5.0       # the switch back to the own model, before a handoff turn
 
 class SdkRunner:
     kind = "sdk"          # what runner/status.py reports (the `runner` event)
@@ -544,8 +550,8 @@ class SdkRunner:
         self._unwritten = []      # folds whose write wrote nothing: requeued by the failure path
         self._drop_writes = False  # set by _close's login branch: close the writer at once
         # A rejected rate limit (epoch seconds): nothing is claimed before it
-        # (_wait_rate_limit); None when no limit holds.
-        self._limited_until = None
+        # (_wait_rate_limit); None when no limit holds. And its window's name.
+        self._limited_until = self._limited_type = None
         self.fatal = None        # why the worker gave up (a connect failure), else None
         # A dying login (auth.py): the runner waits for the
         # operator's fix, claims nothing meanwhile, and never sets `fatal`.
@@ -627,6 +633,8 @@ class SdkRunner:
                                                            rollover.ROLLOVER_AT_PERCENT))
         self.handoff_box = rollover.HandoffBox()
         self.hysteresis = rollover.Hysteresis()
+        self.refusal = rollover.RefusalFallback()
+        self._result_cut = False        # the last result ended an interrupted turn
         self.tool_context.on_handoff = self.handoff_box.set
         # The review gate (review_gate.py): after every turn, and once at
         # start, entries over [memory] review_batch are held; a second model
@@ -1883,10 +1891,12 @@ class SdkRunner:
         # a file under a lock, and maybe a chat row: never on the reader's path
         asyncio.get_running_loop().run_in_executor(None, self._share_limit, dict(
             window=info.rate_limit_type, status=info.status, resets_at=info.resets_at,
-            utilization=info.utilization, overage=overage, model=self.model, at=time.time()))
+            utilization=info.utilization, overage=overage,
+            model=self.refusal.model or self.model, at=time.time()))
         if info.status != "rejected" or overage:
             return          # a warning, or a rejection the overage absorbs
         self._limited_until = float(info.resets_at or (time.time() + 60))
+        self._limited_type = info.rate_limit_type
         with self._lock:
             if self.machine.state == "running":
                 self.machine.to("rate_limited", "resets at %s" % datetime.fromtimestamp(
@@ -1908,21 +1918,39 @@ class SdkRunner:
             self.stream.append("error", {"error": "usage limit notice: %s: %s"
                                          % (type(exc).__name__, exc)})
 
+    def _limit_is_fallbacks(self):
+        """The limit that holds is the fallback model's alone: the session is
+        on one (rollover.RefusalFallback), and the window is not one that
+        holds every model of the account."""
+        return self._limited_until is not None and self.refusal.model is not None \
+            and self._limited_type not in limits.WHOLE_ACCOUNT
+
     async def _wait_rate_limit(self):
         """Claim nothing until the window reopens. Every claim waits here:
         the loop's, and the two claims by id (a fresh start's digest, the
-        rollover's). A stop ends the wait and leaves the state to stop()."""
+        rollover's). A stop ends the wait and leaves the state to stop().
+        A limit of the fallback model's alone does not hold the rollover off
+        that model (RefusalFallback.wait_s). Every pass reads both again: the
+        CLI's own turns go on meanwhile (the pump), and one of them can meet
+        a later limit, or ask for that rollover."""
         if self._limited_until is None:
             return
-        while not self._stop.is_set() and time.time() < self._limited_until:
+        while not self._stop.is_set():
+            left, detail = self._limited_until - time.time(), "window reopened"
+            if left > 0 and self._limit_is_fallbacks():
+                sooner = self.refusal.wait_s()
+                if sooner < left:
+                    left, detail = sooner, "the limit is the fallback model's"
+            if left <= 0:
+                break
             await self._settle_owed()
-            await asyncio.sleep(min(1.0, max(0.05, self._limited_until - time.time())))
+            await asyncio.sleep(min(1.0, max(0.05, left)))
         if self._stop.is_set():
             return
         self._limited_until = None
         with self._lock:
             if self.machine.state == "rate_limited":
-                self.machine.to("idle", "window reopened")
+                self.machine.to("idle", detail)
 
     async def _connect(self, *, resume=None, why=None, fatal=True, event="connect_failed"):
         """A new client, connected. On failure the runner gives up: the
@@ -2626,7 +2654,7 @@ class SdkRunner:
                                 "is_error": bool(msg.is_error), "num_turns": msg.num_turns,
                                 "total_cost_usd": msg.total_cost_usd,
                                 "session_id": msg.session_id, "usage": msg.usage})
-                            self._pump_interrupted = False
+                            self._result_cut, self._pump_interrupted = self._pump_interrupted, False
                             try:
                                 await self._after_turn(msg)
                             finally:
@@ -2754,7 +2782,7 @@ class SdkRunner:
                     await self._fold(sdk, open_rows)
 
             while open_rows:
-                echoed = set()
+                echoed, stopped = set(), set()
                 responses = self._client.receive_response()
                 it = responses.__aiter__()
                 try:
@@ -2798,6 +2826,10 @@ class SdkRunner:
                                     self.machine.to("running", "message")
                         self._record(sdk, msg, echo_of=echo_of,
                                      echoes=[r["id"] for r in echoes] if len(echoes) > 1 else None)
+                        if isinstance(msg, sdk.SystemMessage) \
+                                and msg.subtype == "model_refusal_fallback" \
+                                and rollover.moves_session(msg.data or {}):
+                            stopped |= echoed       # what the stopped reply had read
                         if self._pending_save is not None and not self._resume_lost \
                                 and isinstance(msg, sdk.SystemMessage) and msg.subtype == "init":
                             # The id an init named goes on file now, not at the
@@ -2816,7 +2848,7 @@ class SdkRunner:
                             self._carrying, self._carry_until = False, None
                             self._carry_seen = self._carry_taken = False
                             cut = self._interrupt_sent      # _close clears it
-                            ok = self._close(msg, open_rows, echoed, closing) and ok
+                            ok = self._close(msg, open_rows, echoed, closing, stopped) and ok
                             self._interrupt_idle = self._reinterrupting = False
                             # rows written, their echo not come when the result
                             # did: carried from here, not from the next read, so
@@ -2888,13 +2920,14 @@ class SdkRunner:
                 self.machine.to("idle", "turn done")
         return ok
 
-    def _close(self, msg, open_rows, echoed, closing):
+    def _close(self, msg, open_rows, echoed, closing, stopped):
         """Close every row echoed since the last result with this one;
-        rows written but not echoed stay open for the next CLI turn."""
+        rows written but not echoed stay open for the next CLI turn.
+        `stopped`: the ids echoed before the safety filter stopped a reply."""
         # sent, not asked: one still queued behind a fold when the result
         # came never reached the CLI, and this turn was not interrupted; nor
         # was it when the only one reached the CLI between turns
-        interrupted = self._interrupt_sent and not self._interrupt_idle
+        interrupted = self._result_cut = self._interrupt_sent and not self._interrupt_idle
         is_error = bool(msg.is_error)
         closing[:] = [row for row, _ in open_rows if row["id"] in echoed]
         open_rows[:] = [(row, text) for row, text in open_rows if row["id"] not in echoed]
@@ -2931,29 +2964,36 @@ class SdkRunner:
             return True     # the failure counter must not back off on top of the wait
         if not is_error:
             self._note_good_result()        # a good RESULT, never an init
+        outcome = FAILED if (is_error and not interrupted) else DELIVERED
         if is_error and self._limited_until is not None:
             # A rejected request is not the item's fault: back to the queue,
             # claimed again when the window reopens. The result closing it
             # returns True: the failure counter must not back off on top.
-            ids = [row["id"] for row in closing]
+            # Only a message the safety filter stopped is never sent again,
+            # whatever the fallback model met after it: its row closes here.
+            back = [row for row in closing if row["id"] not in stopped]
+            kept = [row for row in closing if row["id"] in stopped]
             # The row's text is in the transcript once already; its rerun
             # writes it a second time. Said here, so the repeat surprises nobody.
             # The result first, then the rows it names go back, even
             # when the append raises.
             try:
-                self.stream.append("result", {"inbox_ids": [], "requeued": ids,
+                self.stream.append("result", {"inbox_ids": [row["id"] for row in kept],
+                                              "requeued": [row["id"] for row in back],
                                               "interrupted": interrupted, "is_error": True,
                                               "num_turns": msg.num_turns,
                                               "total_cost_usd": msg.total_cost_usd,
                                               "session_id": msg.session_id, "usage": msg.usage,
-                                              "repeat_in_transcript": True})
+                                              "repeat_in_transcript": bool(back)})
             finally:
-                for row in closing:
+                for row in back:
                     self.inbox.requeue(row["id"])
+                for row in kept:
+                    self.inbox.done(row["id"], outcome,
+                                    "turn %s" % (msg.session_id or self.session_id))
                 closing[:] = []
                 self._interrupt_requested = self._interrupt_sent = False
             return True
-        outcome = FAILED if (is_error and not interrupted) else DELIVERED
         ids = [row["id"] for row in closing]
         # the result first: whoever reads a row closed finds the result
         # that closed it. The rows close even when the append raises; a row
@@ -2999,6 +3039,8 @@ class SdkRunner:
             await self._mine(self._resume_id)
         with self._waiting_at("after the result: propose"):
             await self._propose(self._resume_id)
+        # a turn somebody interrupted says nothing about its model
+        self._leave_fallback(None if self._result_cut else bool(msg.is_error))
         try:
             with self._waiting_at("after the result: context usage"):
                 usage_now = await self._context_usage()
@@ -3008,6 +3050,39 @@ class SdkRunner:
         except Exception as exc:  # noqa: BLE001 - the trigger must never fail a turn
             self.stream.append("error", {"error": "rollover trigger: %s: %s"
                                          % (type(exc).__name__, exc)})
+
+    def _leave_fallback(self, failed):
+        """The rollover off a model the safety filter moved this session to
+        (rollover.RefusalFallback). A failure is an `error` event, as the
+        pressure trigger's."""
+        try:
+            why, held = self.refusal.turn_done(failed)
+            if why:
+                self._request_rollover(why)
+            elif held is not None:
+                self.stream.append("system", {"subtype": "fallback_held",
+                                              "model": self.refusal.model,
+                                              "seconds": round(held)})
+        except Exception as exc:  # noqa: BLE001 - the trigger must never fail a turn
+            self.refusal.unasked()
+            self.stream.append("error", {"error": "refusal fallback: %s: %s"
+                                         % (type(exc).__name__, exc)})
+
+    async def _own_model_again(self):
+        """Before the handoff turn: a session whose fallback model fails its
+        turns goes back to the cousin's own model, or it could write no
+        handoff at all. One whose fallback model answers stays on it: the own
+        model would only be stopped again by the same context. A switch that
+        fails is an `error` event, and the handoff is asked for all the same."""
+        if not self.refusal.failing:
+            return
+        try:
+            await asyncio.wait_for(self._client.set_model(self.model), SET_MODEL_S)
+        except Exception as exc:  # noqa: BLE001 - the emergency handoff is the way out
+            self.stream.append("error", {"error": "back to the own model: %s: %s"
+                                         % (type(exc).__name__, exc)})
+        else:
+            self.stream.append("system", {"subtype": "model_restored", "model": self.model})
 
     async def _record_usage(self, msg):
         """The usage record of one ResultMessage, off the loop; a failure is
@@ -3202,6 +3277,7 @@ class SdkRunner:
         self._sent = []
         self._auth_turn = None
         open_rows, echoed = [], set()
+        await self._own_model_again()
         await self._send(sdk, row, open_rows)
         deadline = time.monotonic() + self.handoff_deadline_s
         while True:
@@ -3236,7 +3312,8 @@ class SdkRunner:
         """'clean' when the handoff tool answered in time; 'emergency' when
         it did not (the file is then written from the store's tail);
         'stopped' when the runner was stopped while waiting; 'rate_limited'
-        when a rejected limit held the handoff turn and no summary came;
+        when a rejected limit held the handoff turn and no summary came
+        (not the fallback model's own: the new session runs on another);
         'login_required' when the account's login (or billing) failed it."""
         sdk = _sdk()
         self.handoff_box.arm(asyncio.get_running_loop())
@@ -3257,6 +3334,11 @@ class SdkRunner:
         failure = None
         if exchange in done and not exchange.cancelled():
             failure = exchange.exception()   # read on every path: never "never retrieved"
+        limit = ""
+        if self._limit_is_fallbacks():
+            limit = "; %s is at its usage limit (%s)" % (self.refusal.model,
+                                                         self._limited_type or "no window named")
+            self._limited_until = None      # it must not hold the new session's digest either
         if self._limited_until is not None and self.handoff_box.summary is None:
             return "rate_limited"      # a limit is not a refusal: postpone, never an emergency
         if self._auth_turn is not None and self.handoff_box.summary is None:
@@ -3272,6 +3354,7 @@ class SdkRunner:
             why = "handoff turn failed: %s: %s" % (type(failure).__name__, failure)
         else:
             why = "the model finished its turn without calling handoff"
+        why += limit
         try:
             await asyncio.wait_for(self._client.interrupt(), 5.0)
         except BaseException:  # noqa: BLE001 - a dying client; the file is what matters
@@ -3400,6 +3483,7 @@ class SdkRunner:
         except Exception as exc:  # noqa: BLE001 - a failed rollover must not wedge the runner
             message = "%s: %s" % (type(exc).__name__, exc)
             self.hysteresis.rolled_over()      # no re-request every turn over the threshold
+            self.refusal.rolled_over(kept=True)
             # No new session was established: the old one is still the session,
             # so a later reconnect (this fallback, or _resync) resumes it and
             # never starts an unbumped, digest-less fresh one.
@@ -3452,6 +3536,7 @@ class SdkRunner:
         if journal is not None:
             generation = journal.get("new_generation") or boot.read_generation(self.home)
         self.hysteresis.rolled_over()
+        self.refusal.rolled_over()
         try:
             await asyncio.to_thread(session.run_phase, self.home, "start")
         except Exception as exc:  # noqa: BLE001 - degraded, named in the detail
@@ -3566,6 +3651,7 @@ class SdkRunner:
                                                     "tools": list(d.get("tools") or []),
                                                     "mcp_servers": list(d.get("mcp_servers") or [])})
                 self._note_session(d.get("session_id"))   # after the lane: it is saved with it
+                self.refusal.init(d.get("model"))
                 # the account did not take effect: said, nothing more;
                 # it can only catch the key kind (a login, a token and a
                 # logged-out session all read "none")
@@ -3597,6 +3683,11 @@ class SdkRunner:
                         self._auth_turn = signal
                         if self.machine.state in LIVE_STATES:
                             self._interrupt_soon()      # a bad key fails in seconds
+                elif msg.subtype in REFUSAL_SUBTYPES:
+                    # the models and the category; never the explanation or the text
+                    payload.update({k: d[k] for k in REFUSAL_FIELDS if d.get(k)})
+                    if msg.subtype == "model_refusal_fallback":
+                        self.refusal.noticed(d)     # _after_turn asks for the rollover
                 self.stream.append("system", payload)
         elif isinstance(msg, sdk.AssistantMessage):
             signal = auth.assistant_signal(getattr(msg, "error", None), " ".join(

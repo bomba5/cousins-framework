@@ -31,6 +31,10 @@ def init_msg(source="none", model="claude-haiku-4-5-20251001", session="s-1",
     return SystemMessage(subtype="init", data=data)
 
 
+def system_msg(subtype, **data):
+    return SystemMessage(subtype=subtype, data=dict(data, type="system", subtype=subtype))
+
+
 def assistant(text=None, tool=None):
     content = []
     if tool:
@@ -145,6 +149,7 @@ class ScriptedClient:
         self.stream = []
         self.delay = delay
         self.queries = []
+        self.models = []        # set_model calls: (model, queries written before it)
         self.interrupts = 0
         self.connected = False
         self.ended = False
@@ -199,6 +204,11 @@ class ScriptedClient:
         if not self.connected or self.ended:
             raise CLIConnectionError("Not connected. Call connect() first.")
         self.interrupts += 1
+
+    async def set_model(self, model=None):
+        if not self.connected or self.ended:
+            raise CLIConnectionError("Not connected. Call connect() first.")
+        self.models.append((model, len(self.queries)))
 
     def _released(self, marker):
         if marker.kind == "PAUSE":

@@ -296,6 +296,7 @@ class SideSession(SdkRunner):
                 self.stream.append("error", {"error": "runner-session file: %s: %s"
                                              % (type(exc).__name__, exc)})
             self.hysteresis.rolled_over()
+            self.refusal.rolled_over()
         finally:
             with self._lock:
                 if self.machine.state == "rolling_over":

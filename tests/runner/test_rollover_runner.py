@@ -9,17 +9,26 @@ import unittest
 from unittest import mock
 
 try:
-    import claude_agent_sdk  # noqa: F401
+    from claude_agent_sdk import RateLimitEvent, RateLimitInfo
 except ImportError:
     raise unittest.SkipTest("claude-agent-sdk not installed")
 
-from cousin_lib import boot
+from cousin_lib import boot, limits
 from cousin_lib.delivery import Item
-from cousin_lib.runner import prompt, tools
+from cousin_lib.runner import prompt, rollover, tools
 from cousin_lib.runner.sdk import SdkRunner
 from tests._hermetic import HermeticCase
 from tests.runner._home import temp_home
-from tests.runner.test_sdk import ScriptedClient, asked_resume, assistant, init_msg, result
+from tests.runner.test_sdk import (ScriptedClient, _compile, asked_resume, assistant, init_msg,
+                                   result, system_msg)
+
+
+def limited(seconds, window="seven_day_opus"):
+    """A request the account's window refused."""
+    return RateLimitEvent(rate_limit_info=RateLimitInfo(
+        status="rejected", resets_at=int(time.time() + seconds) + 1, rate_limit_type=window),
+        uuid="rl-1", session_id="s-1")
+
 
 ARGS = {"position": "Mid-audit.", "next_action": "Reconcile March.",
         "status": "- audit: March open", "active_threads": ["audit - March"]}
@@ -434,6 +443,344 @@ class TestPressureTrigger(RolloverCase):
         events = [e["payload"] for e in r.events()
                   if e["kind"] == "rollover" and e["payload"].get("phase") == "start"]
         self.assertEqual([e["reason"] for e in events], ["context pressure 150000 tokens"])
+
+
+class TestRefusalFallback(RolloverCase):
+    """A turn in which the CLI moved the session to a fallback model."""
+    OWN, OTHER = "claude-own-1", "claude-other-1"
+
+    def moved(self, *extra, scope="session", failed=False):
+        """The first turn's script: stopped, retried on the other model."""
+        notice = system_msg("model_refusal_fallback", trigger="refusal", direction="retry",
+                            scope=scope, original_model=self.OWN, fallback_model=self.OTHER,
+                            api_refusal_category="cyber", api_refusal_explanation="long prose",
+                            content="the notice's own text")
+        return [init_msg(session="s-1", model=self.OWN), notice, *extra,
+                assistant(text="API Error: 429" if failed else "answered"),
+                result(session="s-1", is_error=failed)]
+
+    def start(self, first, **kw):
+        r = self.build(**kw)
+        make = r.client_factory
+
+        def factory(options):
+            client = make(options)
+            if len(self.clients) == 1:
+                client.turns[0] = _compile(first)
+            return client
+        r.client_factory = factory
+        r.start()
+        return r
+
+    def phases(self, r):
+        return [e["payload"] for e in r.events() if e["kind"] == "rollover"]
+
+    def names(self, r):
+        return [p["phase"] for p in self.phases(r)]
+
+    def sent(self, text):
+        """The clients a message was sent to (the digest may quote it)."""
+        return [n for n, c in enumerate(self.clients) for q in c.queries
+                if text in str(q["message"]["content"])
+                and "STATE DIGEST" not in str(q["message"]["content"])]
+
+    def subtypes(self, r, name):
+        return [e["payload"] for e in r.events()
+                if e["kind"] == "system" and e["payload"].get("subtype") == name]
+
+    def test_the_session_is_handed_off_and_a_new_one_starts(self):
+        r = self.start(self.moved()); rec = self.work(r)
+        self.assertEqual(r.inbox.get(rec.inbox_id)["outcome"], "delivered")
+        self.assertTrue(_wait(lambda: any(p.get("phase") == "done" for p in self.phases(r))))
+        done = [p for p in self.phases(r) if p.get("phase") == "done"][0]
+        self.assertEqual(done["handoff"], "clean")
+        self.assertIn(self.OTHER, done["reason"])
+        self.assertEqual(len(self.clients), 2)
+        self.assertIsNone(asked_resume(self.clients[1].options))
+        # the fallback model answers, so it writes the handoff itself
+        self.assertEqual(self.clients[0].models, [])
+
+    def test_the_stopped_message_is_not_sent_again(self):
+        r = self.start(self.moved(failed=True)); self.work(r, "the message that was stopped")
+        self.assertTrue(_wait(lambda: len(self.clients) == 2 and self.clients[1].queries))
+        self.assertTrue(_wait(lambda: r.state() == "idle"))
+        sent = [str(q["message"]["content"]) for c in self.clients for q in c.queries]
+        self.assertEqual(sum("the message that was stopped" in s and "STATE DIGEST" not in s
+                             for s in sent), 1)
+
+    def test_a_fallback_model_that_fails_gives_the_handoff_to_the_own_model(self):
+        r = self.start(self.moved(failed=True)); rec = self.work(r)
+        self.assertEqual(r.inbox.get(rec.inbox_id)["outcome"], "failed")
+        self.assertTrue(_wait(lambda: any(p.get("phase") == "done" for p in self.phases(r))))
+        # after the failed turn's query, before the handoff's
+        self.assertEqual(self.clients[0].models, [(r.model, 1)])
+        self.assertEqual(len(self.subtypes(r, "model_restored")), 1)
+        self.assertEqual([p["handoff"] for p in self.phases(r) if p.get("phase") == "done"],
+                         ["clean"])
+
+    def test_a_switch_back_that_fails_still_ends_the_generation(self):
+        r = self.start(self.moved(failed=True))
+
+        async def refuse(model=None):
+            raise RuntimeError("no such model")
+        self.assertTrue(_wait(lambda: self.clients))
+        self.clients[0].set_model = refuse
+        self.work(r)
+        self.assertTrue(_wait(lambda: any(p.get("phase") == "done" for p in self.phases(r))))
+        self.assertTrue(any("back to the own model" in str(e["payload"].get("error"))
+                            for e in r.events() if e["kind"] == "error"))
+
+    def test_a_request_that_could_not_be_stored_is_made_again(self):
+        r = self.start(self.moved())
+        real, calls = r._request_rollover, []
+
+        def flaky(why):
+            calls.append(why)
+            if len(calls) == 1:
+                raise OSError("database is locked")
+            real(why)
+        r._request_rollover = flaky
+        self.work(r)
+        self.assertTrue(_wait(lambda: len(calls) == 1 and r.state() == "idle"))
+        self.assertEqual(len(self.clients), 1)
+        self.clients[0].turns.insert(0, [init_msg(session="s-1", model=self.OTHER),
+                                         assistant(text="on the other model"),
+                                         result(session="s-1")])
+        self.work(r, "next")
+        self.assertTrue(_wait(lambda: any(p.get("phase") == "done" for p in self.phases(r))))
+        self.assertEqual(len(self.clients), 2)
+
+    def test_a_limit_of_the_fallback_models_alone_does_not_hold_the_rollover(self):
+        r = self.start(self.moved(limited(3600), failed=True))
+        rec = self.work(r, "the message that was stopped")
+        self.assertTrue(_wait(lambda: "done" in self.names(r)))
+        self.assertTrue(_wait(lambda: r.state() == "idle"))
+        self.assertEqual(self.clients[0].models, [(r.model, 1)])
+        self.assertEqual([p["handoff"] for p in self.phases(r) if p["phase"] == "done"], ["clean"])
+        self.assertEqual(r.inbox.get(rec.inbox_id)["outcome"], "failed")
+        self.assertEqual(self.sent("the message that was stopped"), [0])
+        # the account's record names the model that was refused
+        self.assertEqual([w["model"] for w in limits.view(r.root)["host"]], [self.OTHER])
+
+    def test_a_limit_of_the_whole_account_holds_it_and_the_message_stays_unsent(self):
+        r = self.start(self.moved(limited(1.0, "five_hour"), failed=True))
+        rec = self.work(r, "the message that was stopped")
+        self.assertTrue(_wait(lambda: r.state() == "rate_limited" and "requested" in self.names(r)))
+        time.sleep(0.4)
+        self.assertEqual(self.names(r), ["requested"])
+        self.assertTrue(_wait(lambda: "done" in self.names(r)))
+        self.assertEqual(r.inbox.get(rec.inbox_id)["outcome"], "failed")
+        self.assertEqual(self.sent("the message that was stopped"), [0])
+
+    def test_a_limit_the_own_model_meets_in_the_handoff_postpones_the_rollover(self):
+        r = self.build()
+        make = r.client_factory
+
+        def factory(options):
+            client = make(options)
+            if len(self.clients) == 1:
+                handoff = client.turns[1]
+                client.turns[:] = [self.moved(limited(3600), failed=True),
+                                   [init_msg(session="s-1", model=self.OWN), limited(1.0),
+                                    result(session="s-1", is_error=True)], handoff]
+            return client
+        r.client_factory = factory
+        r.start(); self.work(r)
+        self.assertTrue(_wait(lambda: "done" in self.names(r)))
+        self.assertEqual([n for n in self.names(r) if n in ("start", "postponed", "done")],
+                         ["start", "postponed", "start", "done"])
+        self.assertEqual([p["handoff"] for p in self.phases(r) if p["phase"] == "done"], ["clean"])
+
+    def test_a_limit_the_fallback_model_meets_in_the_handoff_ends_the_generation(self):
+        """The switch back failed: waiting could not help the new session,
+        and claiming the rollover again would only meet the limit again."""
+        r = self.start(self.moved(limited(3600), failed=True))
+
+        async def refuse(model=None):
+            raise RuntimeError("no such model")
+        self.assertTrue(_wait(lambda: self.clients))
+        self.clients[0].set_model = refuse
+        self.clients[0].turns[1] = [init_msg(session="s-1", model=self.OTHER), limited(3600),
+                                    result(session="s-1", is_error=True)]
+        self.work(r)
+        self.assertTrue(_wait(lambda: len(self.clients) == 2 and self.clients[1].queries))
+        self.assertTrue(_wait(lambda: r.state() == "idle"))
+        self.assertEqual(self.names(r).count("start"), 1)
+        self.assertEqual([p["handoff"] for p in self.phases(r) if p["phase"] == "done"],
+                         ["emergency"])
+        why = [p["why"] for p in self.phases(r) if p["phase"] == "handoff"][0]
+        self.assertIn("%s is at its usage limit (seven_day_opus)" % self.OTHER, why)
+
+    def background(self, r, *script):
+        """A turn the CLI runs on its own, read by the pump."""
+        self.clients[0].stream.extend(_compile(list(script)))
+
+    def started(self):
+        """A runner whose first turn went well."""
+        r = self.start([init_msg(session="s-1", model=self.OWN), assistant(text="hi"),
+                        result(session="s-1")])
+        self.work(r)
+        self.assertTrue(_wait(lambda: r.state() == "idle"))
+        return r
+
+    def limit_in_a_turn_of_its_own(self, gap):
+        r = self.started()
+        self.background(r, assistant(text="on my own"), self.moved()[1], limited(3600),
+                        ("SLOW", gap), assistant(text="API Error: 429"),
+                        result(session="s-1", is_error=True))
+        self.assertTrue(_wait(lambda: "done" in self.names(r)))
+        self.assertEqual(len(self.clients), 2)
+
+    def test_a_limit_met_in_a_turn_of_the_clis_own_does_not_hold_the_rollover(self):
+        self.limit_in_a_turn_of_its_own(0.0)
+
+    def test_nor_when_the_loop_waits_before_that_turn_ends_and_asks(self):
+        self.limit_in_a_turn_of_its_own(1.5)
+
+    def test_a_later_limit_met_during_the_wait_is_waited_out_too(self):
+        r = self.started()
+        passes, settle = [], r._settle_owed
+
+        async def counted():
+            passes.append(time.time())
+            await settle()
+        r._settle_owed = counted        # each pass of the wait calls it
+        first, second = limited(2.0, "five_hour"), limited(5.0, "seven_day")
+        for limit in (first, second):
+            self.background(r, assistant(text="on my own"), limit, assistant(text="API Error: 429"),
+                            result(session="s-1", is_error=True))
+            self.assertTrue(_wait(lambda: passes))      # the first: the wait has begun
+        self.assertLess(passes[0], first.rate_limit_info.resets_at)
+        self.op(r, "the waiting message")
+        self.assertTrue(_wait(lambda: self.sent("the waiting message")))
+        self.assertGreaterEqual(time.time(), second.rate_limit_info.resets_at)
+
+    def folded_after_the_stop(self, window):
+        r = self.start(self.moved(("SLOW", 1.5), limited(1.0, window), failed=True))
+        stopped = self.op(r, "the message that was stopped")
+        self.assertTrue(_wait(lambda: self.subtypes(r, "model_refusal_fallback")))
+        later = self.op(r, "a later message")
+        self.assertTrue(_wait(lambda: r.inbox.get(later.inbox_id)["outcome"] == "delivered"))
+        self.assertEqual(r.inbox.get(stopped.inbox_id)["outcome"], "failed")
+        self.assertEqual(self.sent("the message that was stopped"), [0])
+        self.assertEqual(self.sent("a later message"), [0, 1])
+        closed = [e["payload"] for e in r.events()
+                  if e["kind"] == "result" and e["payload"].get("requeued")]
+        self.assertEqual([(p["inbox_ids"], p["requeued"]) for p in closed],
+                         [([stopped.inbox_id], [later.inbox_id])])
+
+    def test_a_message_folded_in_after_the_stop_is_sent_again(self):
+        self.folded_after_the_stop("five_hour")
+
+    def test_so_is_one_the_fallback_models_own_limit_refused(self):
+        self.folded_after_the_stop("seven_day_opus")
+
+    def test_a_message_folded_in_before_the_stop_is_not_sent_again(self):
+        turn = self.moved(limited(1.0, "five_hour"), failed=True)
+        r = self.start(turn[:1] + [("SLOW", 1.5)] + turn[1:])
+        first = self.op(r, "the first message")
+        self.assertTrue(_wait(lambda: self.sent("the first message")))
+        second = self.op(r, "the second message")
+        self.assertTrue(_wait(lambda: "done" in self.names(r)))
+        for rec, text in ((first, "the first message"), (second, "the second message")):
+            self.assertEqual(r.inbox.get(rec.inbox_id)["outcome"], "failed")
+            self.assertEqual(self.sent(text), [0])
+
+    def test_a_message_folded_into_a_stopped_turn_of_the_clis_own_is_sent_again(self):
+        r = self.started()
+        self.background(r, assistant(text="on my own"), self.moved()[1], ("SLOW", 1.5),
+                        limited(1.0, "five_hour"), assistant(text="API Error: 429"),
+                        result(session="s-1", is_error=True))
+        self.assertTrue(_wait(lambda: self.subtypes(r, "model_refusal_fallback")))
+        rec = self.op(r, "a later message")
+        self.assertTrue(_wait(lambda: r.inbox.get(rec.inbox_id)["outcome"] == "delivered"))
+        self.assertEqual(self.sent("a later message"), [0, 1])
+
+    def test_a_held_session_under_the_fallback_models_limit_waits_for_the_next_slot(self):
+        window = mock.patch.object(rollover, "REFUSAL_WINDOW_S", 1.5)
+        window.start(); self.addCleanup(window.stop)
+        r = self.start(self.moved(limited(3600), failed=True))
+        self.assertTrue(_wait(lambda: self.clients))
+        # the turn after the wait: the fallback model is still refused
+        self.clients[0].turns.insert(1, [init_msg(session="s-1", model=self.OTHER), limited(3600),
+                                         result(session="s-1", is_error=True)])
+        r.refusal._asked.extend([time.monotonic()] * rollover.REFUSAL_ROLLOVERS)
+        self.work(r, "the message that was stopped")
+        self.assertTrue(_wait(lambda: self.subtypes(r, "fallback_held")))
+        self.assertEqual(self.names(r), [])
+        rec = self.work(r, "the next message")
+        # refused with the fallback model, so it goes to the new session
+        self.assertEqual(r.inbox.get(rec.inbox_id)["outcome"], "delivered")
+        self.assertEqual(self.sent("the next message"), [0, 1])
+        self.assertEqual(self.sent("the message that was stopped"), [0])
+
+    def test_two_requests_that_could_not_be_stored_hold_nothing_back(self):
+        r = self.start(self.moved())
+        real, calls = r._request_rollover, []
+
+        def flaky(why):
+            calls.append(why)
+            if len(calls) <= rollover.REFUSAL_ROLLOVERS:
+                raise OSError("database is locked")
+            real(why)
+        r._request_rollover = flaky
+        self.assertTrue(_wait(lambda: self.clients))
+        for _ in range(rollover.REFUSAL_ROLLOVERS):
+            self.clients[0].turns.insert(1, [init_msg(session="s-1", model=self.OTHER),
+                                             assistant(text="on the other model"),
+                                             result(session="s-1")])
+        for n in range(rollover.REFUSAL_ROLLOVERS + 1):
+            self.work(r, "message %d" % n)
+        self.assertTrue(_wait(lambda: "done" in self.names(r)))
+        self.assertEqual(self.subtypes(r, "fallback_held"), [])
+
+    def test_an_interrupted_turn_does_not_count_against_the_fallback_model(self):
+        r = self.start(self.moved(("SLOW", 20), failed=True))
+        rec = self.op(r, "a long one")
+        self.assertTrue(_wait(lambda: self.subtypes(r, "model_refusal_fallback")))
+        self.assertTrue(r.interrupt())
+        self.assertTrue(_wait(lambda: "done" in self.names(r)))
+        self.assertEqual(r.inbox.get(rec.inbox_id)["outcome"], "delivered")
+        self.assertEqual(self.clients[0].models, [])
+
+    def test_an_interrupted_turn_leaves_a_failing_model_failing(self):
+        r = self.start(self.moved(failed=True))
+        real, calls = r._request_rollover, []
+
+        def flaky(why):
+            calls.append(why)
+            if len(calls) == 1:
+                raise OSError("database is locked")
+            real(why)
+        r._request_rollover = flaky
+        self.work(r)
+        self.assertTrue(_wait(lambda: len(calls) == 1 and r.state() == "idle"))
+        self.clients[0].turns.insert(0, _compile([
+            init_msg(session="s-1", model=self.OTHER), ("SLOW", 20),
+            result(session="s-1", is_error=True)]))
+        rec = self.op(r, "a long one")
+        # its init, so its echo is read: before it the interrupt would cut nothing
+        self.assertTrue(_wait(
+            lambda: sum(e["kind"] == "session_init" for e in r.events()) == 2))
+        self.assertTrue(r.interrupt())
+        self.assertTrue(_wait(lambda: "done" in self.names(r)))
+        self.assertEqual([e["payload"]["interrupted"] for e in r.events()
+                          if e["kind"] == "result" and rec.inbox_id in e["payload"]["inbox_ids"]],
+                         [True])
+        self.assertEqual([m for m, _ in self.clients[0].models], [r.model])
+
+    def test_a_subagents_fallback_rolls_nothing_over(self):
+        r = self.start(self.moved(scope="local")); self.work(r)
+        self.assertTrue(_wait(lambda: r.state() == "idle"))
+        self.assertEqual(self.phases(r), [])
+        self.assertEqual(len(self.clients), 1)
+
+    def test_the_event_keeps_the_models_and_no_text(self):
+        r = self.start(self.moved(scope="local")); self.work(r)
+        self.assertEqual(self.subtypes(r, "model_refusal_fallback"), [
+            {"subtype": "model_refusal_fallback", "scope": "local", "direction": "retry",
+             "original_model": self.OWN, "fallback_model": self.OTHER,
+             "api_refusal_category": "cyber"}])
 
 
 class TestSnapshot(RolloverCase):

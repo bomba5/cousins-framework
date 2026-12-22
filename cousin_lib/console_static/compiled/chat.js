@@ -1892,6 +1892,11 @@ const RP_SYSTEM_LINES = {
   stall: (p) => ["rp-warn", "stall · " + (p.site || "?") + (p.seconds != null ? " " + Math.round(p.seconds) + " s" : "") + (p.ongoing ? ", ongoing" : "")],
   stacks: (p) => ["rp-dim", "stacks written · " + rpCut(p.path || "?", 140)],
   limit_told: (p) => ["rp-warn", "usage limit · told you once for account " + (p.account || "?")],
+  // the safety filter (rollover.py, RefusalFallback); scope local is one answer of a subagent
+  model_refusal_fallback: (p) => ["rp-warn", "safety filter stopped a reply · " + (p.scope === "local" ? "a subagent answered on " : "session moved to ") + (p.fallback_model || "another model")],
+  model_refusal_no_fallback: (p) => ["rp-warn", "safety filter stopped a reply" + (p.original_model ? " · " + p.original_model : "")],
+  fallback_held: (p) => ["rp-warn", "session stays on " + (p.model || "the fallback model") + (p.seconds != null ? " · next new session in " + Math.ceil(p.seconds / 60) + " min at the earliest" : "")],
+  model_restored: (p) => ["rp-dim", "back on " + (p.model || "the own model") + " for the handoff"],
   store_busy: (p) => [p.ongoing ? "rp-warn" : "rp-dim", "store busy" + (p.seconds != null ? " " + Math.round(p.seconds) + " s" : "") + (p.ongoing ? ", waiting" + (p.error ? " · " + rpCut(p.error, 140) : "") : ", claimed again")],
   permission_denied: (p) => ["rp-warn", "permission denied" + (p.tool_name ? " · " + p.tool_name : "")],
   resume_failed: (p) => ["rp-warn", "resume failed" + (p.error ? " · " + rpCut(p.error, 140) : "")],

@@ -14,7 +14,7 @@ import unicodedata
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from cousin_lib.sqlite_util import add_column
+from cousin_lib.sqlite_util import add_column, wal
 
 
 def normalize_chat_user(name):
@@ -173,7 +173,7 @@ class ChatStore:
         self.conn = sqlite3.connect(db_path)
         try:
             self.conn.row_factory = sqlite3.Row
-            self.conn.execute("PRAGMA journal_mode=WAL")
+            wal(self.conn)
             self.conn.execute("PRAGMA wal_autocheckpoint=200")
             self.conn.executescript(_SCHEMA)
             self._add_reserved_columns()

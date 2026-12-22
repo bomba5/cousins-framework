@@ -3,6 +3,16 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.28.3 - 2026-12-22
+
+### Fixed
+
+- **Two processes can create a cousin's chat file at the same moment.** One of
+  them failed at once with "database is locked", and what it was about to write
+  was lost. A test run lost a notice to the operator that way; no real cousin is
+  known to have lost one. The second one now waits. The log of tool calls and
+  the requests to the loops daemon had the same gap.
+
 ## 4.28.2 - 2026-12-22
 
 ### Fixed

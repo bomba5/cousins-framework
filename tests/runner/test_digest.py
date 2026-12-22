@@ -242,11 +242,34 @@ class TestTheNextSessionSeesWhatToDoFirst(DigestCase):
         text = self.handoff("P" * 1500, "Answer the open question.", loops=80)
         self.assertIn("more not shown (in STATUS.md)", text)
         self.assertIn("Answer the open question.", text)
+        self.assertIn("## Position\n\n" + "P" * 1500, text)    # and where the work stands
 
     def test_an_oversized_next_action_is_cut_with_a_note_never_dropped(self):
         text = self.handoff("here", "Start with this. " + "w" * 5000, loops=80)
         self.assertIn("## Next action\n\nStart with this. www", text)
         self.assertIn("[... cut here (in data/handoff.md)]", text)
+
+
+class TestEveryMemoryViewIsSeen(DigestCase):
+    def test_a_long_view_never_leaves_the_others_empty(self):
+        self.healthy()
+        raw = self.home / "memory" / "raw"; raw.mkdir()
+        # words the distiller files under each view, enough to fill the layer
+        kinds = ("prefers tea", "decided on", "failed with", "host runs")
+        with open(raw / "2026-09-01.jsonl", "w") as fh:
+            for i in range(400):
+                fh.write(json.dumps({
+                    "timestamp": "2026-09-01T%02d:%02d:00+00:00" % (i // 60, i % 60),
+                    "topic": "%s %03d" % (kinds[i % 4], i),
+                    "content": "%s %s" % (kinds[i % 4], "m" * 180),
+                    "source": "remember"}) + "\n")
+        with mock.patch.object(prompt, "DIGEST_MAX_CHARS", 12000):
+            text = self.digest()["text"]
+        layer = text[text.index("Retrieved Memories"):]
+        blocks = re.split(r"(?m)^(?=##+ )", layer)[1:]
+        self.assertGreaterEqual(len(blocks), 3, [b[:40] for b in blocks])
+        for block in blocks:
+            self.assertRegex(block, r"(?m)^- \[", block[:60])
 
 
 class TestCalibrationGivesWayByWholeEntries(DigestCase):
@@ -294,7 +317,10 @@ class TestCalibrationGivesWayByWholeEntries(DigestCase):
             text = self.digest()["text"]
         section = self.section(text)
         self.assertNotIn("calibration (overflow)", text)
-        self.assertLessEqual(len(section), prompt.DIGEST_BUDGETS["calibration"][0] + 100)
+        # it gave what the total was over by, not all it has above its floor
+        self.assertLessEqual(len(text), 9000 + prompt.DIGEST_HEADER_ALLOWANCE)
+        self.assertLess(len(section), prompt.DIGEST_BUDGETS["calibration"][1])
+        self.assertGreater(len(section), prompt.DIGEST_BUDGETS["calibration"][0] + 500)
         for line in self.shown(section):
             self.assertTrue(line.endswith(")"), line)
         self.assertIn("more not shown", section)

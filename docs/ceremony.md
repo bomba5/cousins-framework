@@ -94,7 +94,8 @@ characters kept for its header (`DIGEST_MAX_CHARS` in
 | memories | 4,000 | 16,000 |
 | shared reference | 1,600 | 8,000 |
 
-Over the total, layers are cut to their floor in this order until it fits:
+Over the total, layers give what it is over by, never below their floor, in
+this order until it fits:
 memories, trace summary, calibration, active state, shared reference. [lifecycle](reference/lifecycle.md#the-boot-packet) describes
 each layer.
 

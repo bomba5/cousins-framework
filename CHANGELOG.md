@@ -3,6 +3,22 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.23.3 - 2026-12-22
+
+### Fixed
+
+- **A new session sees every part of its memory.** The first parts of the
+  start packet's memory section used up its room, so the later ones were
+  an empty heading and "40 more not shown". The parts share the room now,
+  and the list of recent memories leaves out what a part above it already
+  shows.
+- **A long list of open loops no longer hides where the work stands.**
+  The handoff's position has its place beside the list, like its next
+  action already did.
+- **A start packet that is too long is cut by what it is over, not more.**
+  The memory section went down to its minimum even when a small cut was
+  enough, with up to a fifth of the packet left unused.
+
 ## 4.23.2 - 2026-12-22
 
 ### Fixed

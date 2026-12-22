@@ -800,7 +800,8 @@ The state digest, the session's first message, has a ceiling of about
 7. Tool trace summary.
 8. Retrieved memories: the other five distilled files, recent raw entries (newest first,
    from the newest 14 raw files, without the framework's own log:
-   `episode:`, `job:` and `framework:` topics) and the head of
+   `episode:`, `job:` and `framework:` topics, and without a topic whose
+   newest text one of those files already shows in the packet) and the head of
    `MEMORY.md`. Each distilled file's lines come in the order the budget
    should spare them: a line whose topic an open loop in `STATUS.md`
    names, then operator, framework and tool lines (L0-L2), then the rest
@@ -813,10 +814,12 @@ out from the end, and the block closes with "N more not shown" and
 where they are (`STATUS.md`, `data/handoff.md`, the activity log, the
 distilled file, `memory/raw/`, `MEMORY.md`, `cousin-shared list`). No
 layer is cut in the middle of an entry, so the next session knows what
-it didn't see and where to read it. The handoff always keeps its first
-paragraph beside a long list of open loops.
+it didn't see and where to read it. The parts of a layer share its room:
+each memory view shows its first entries, and the handoff has its place
+beside a long list of open loops.
 
-When the digest is too big, the memories are cut first. A
+When the digest is too big, the memories are cut first, and only by what
+it is over. A
 layer that's missing (no identity, no active
 state) is named at the top as degraded, so the cousin knows it's
 booting short. An empty memories layer is normal for a new cousin and

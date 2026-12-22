@@ -148,8 +148,8 @@ class HandoffBox:
 # model wrote no handoff). Newest first, one paragraph each, sized by
 # boot.handoff_room: when the digest gives the handoff block its full cap,
 # the newest quote is in it (cut with a note when it is long), and the
-# older ones follow while they fit. The file holds the same quotes; a
-# layer crowded by open loops can show less (boot.HANDOFF_RESERVE).
+# older ones follow while they fit. The file holds the same quotes; an
+# active-state layer cut in an overflow can show less.
 OPERATOR_MESSAGES = 3           # the newest operator chat messages quoted
 REASON_CHARS = 300              # the reason line, so a long error never crowds the quotes
 OPERATOR_SCAN = 50              # delivered operator-thread chat rows read to find them

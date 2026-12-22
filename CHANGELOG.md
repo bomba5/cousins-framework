@@ -3,6 +3,14 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.28.4 - 2026-12-22
+
+### Fixed
+
+- **A stopped cousin's start button is lined up.** It followed the text in the
+  bar under the chat. It now stands at the right edge, under the toolbar's
+  buttons, also when a long name puts it on a line of its own.
+
 ## 4.28.3 - 2026-12-22
 
 ### Fixed

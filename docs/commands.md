@@ -1096,7 +1096,8 @@ computes the plan, prints the switch and the restarts, and asks `switch <checkou
 to <version> and restart N processes? [y/N]` (`--yes` skips the question and is
 required without a terminal). Refused before anything moves (exit 2): tracked
 changes in the checkout; a dependency change without `--deps`; a venv whose
-python does not import `cousin_lib` from the checkout being upgraded. Then:
+python does not import `cousin_lib` from the checkout being upgraded; a venv
+without pip when there is no `uv` on `PATH` either. Then:
 
 1. `data/upgrade.json` (under the root) records where it started: the
    version, the commit and the branch HEAD was on.
@@ -1107,7 +1108,8 @@ python does not import `cousin_lib` from the checkout being upgraded. Then:
    as `-e <checkout>[<extras>]` with the extras the venv already has (of
    `mcp` and `sdk`; an extra counts as had when every requirement it names
    is installed, at any version), so a pin moved in an extra is installed as
-   well.
+   well. A venv made by uv has no pip: there it runs `uv pip install --python
+   <python>` with the same arguments.
 4. A fresh interpreter of that venv must import `cousin_lib` at the target
    version from the checkout. With `--deps`, every exact (`==`) pin of the
    dependencies and of those extras must match the installed version. Else

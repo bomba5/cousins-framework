@@ -8,6 +8,7 @@ import json
 import os
 import pathlib
 import re
+import shlex
 import subprocess
 import tempfile
 import tomllib
@@ -576,6 +577,7 @@ class _FakeOps:
         self.extras = []                    # the extras the venv has
         self.unmet = []                     # pins the probe finds missed
         self.pip_extras = None
+        self.installs = True                # a pip or a uv is there
         self.children = {"loops": {"state": "running", "pid": 101},
                          "console": {"state": "running", "pid": 102},
                          "runner:toki": {"state": "running", "pid": 103},
@@ -600,6 +602,9 @@ class _FakeOps:
         if args[:2] == ("rev-parse", "HEAD"):
             return 0, self.head_sha + "\n", ""
         return 0, "", ""
+
+    def can_install(self):
+        return self.installs
 
     def pip_install(self, deps, extras=()):
         self.calls.append(("pip", deps))
@@ -669,6 +674,19 @@ class _FakeOps:
         return [c for c in self.calls if c[0] in ("stop", "start")]
 
 
+def _pip(test, there, uv=None):
+    """For the rest of `test`: a venv with or without pip, and the uv
+    `which` finds (None: no uv)."""
+    which = upgrade_switch.shutil.which
+    for patch in (
+            mock.patch.object(upgrade_switch, "has_pip", return_value=there),
+            mock.patch.object(upgrade_switch.shutil, "which",
+                              side_effect=lambda name, *a, **kw: uv
+                              if name == "uv" else which(name, *a, **kw))):
+        patch.start()
+        test.addCleanup(patch.stop)
+
+
 class _Switch(_Install):
     """The install of _Install, with a v3.11.0 whose processes say which
     release they run and which can restart its caller detached, and the
@@ -686,6 +704,7 @@ class _Switch(_Install):
         self.sha = {v: _sha(self.repo, "v" + v)
                     for v in ("3.9.0", "3.10.0", "3.11.0")}
         os.environ["COUSIN_HOME"] = str(self.homes["wren"])
+        _pip(self, True)
         self.ops = _FakeOps(self.root, self.repo,
                             {sha: v for v, sha in self.sha.items()},
                             self.sha["3.9.0"])
@@ -799,6 +818,72 @@ class TestPreflight(_Switch):
         why = upgrade_switch.preflight(self.plan(), self.ops, deps=True)
         self.assertIn("imports cousin_lib from /elsewhere", why)
 
+    def test_no_pip_and_no_uv_is_refused_before_anything_moves(self):
+        self.ops.installs = False
+        why = upgrade_switch.preflight(self.plan(), self.ops, deps=True)
+        self.assertIn("has no pip, and there is no uv on PATH", why)
+        self.assertIn("nothing switched", why)
+        self.assertEqual(self.ops.calls, [("probe",)])
+        _pip(self, False)
+        self.assertIn("[refused now: no pip in the venv, no uv on PATH]",
+                      upgrade.render(self.plan()))
+
+
+class TestInstall(unittest.TestCase):
+    """What installs the checkout: the venv's pip, else uv. The uv here
+    is a script that writes down how it was called."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.top = pathlib.Path(tmp.name)
+        self.uv = self.top / "uv"
+        self.ops = upgrade_switch.Ops(self.top, "/srv/checkout",
+                                      python="/opt/venv/bin/python3")
+
+    def fake_uv(self, rc=0):
+        self.uv.write_text('#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/args"\n'
+                           'echo "error: uv said this" >&2\nexit %d\n'
+                           % (self.top, rc))
+        self.uv.chmod(0o755)
+        return str(self.uv)
+
+    def test_a_venv_without_pip_is_installed_into_by_uv(self):
+        _pip(self, False, uv=self.fake_uv())
+        self.assertTrue(self.ops.can_install())
+        rc, _out = self.ops.pip_install(False)
+        self.assertEqual(rc, 0)
+        self.assertEqual((self.top / "args").read_text().splitlines(), [
+            "pip", "install", "--python", "/opt/venv/bin/python3", "--quiet",
+            "--no-deps", "-e", "/srv/checkout"])
+        self.ops.pip_install(True, ("mcp", "sdk"))
+        self.assertEqual((self.top / "args").read_text().splitlines(), [
+            "pip", "install", "--python", "/opt/venv/bin/python3", "--quiet",
+            "-e", "/srv/checkout[mcp,sdk]"])
+
+    def test_what_uv_says_when_it_fails_is_kept(self):
+        _pip(self, False, uv=self.fake_uv(rc=2))
+        self.assertEqual(self.ops.pip_install(False),
+                         (2, "error: uv said this"))
+
+    def test_a_venv_with_pip_keeps_its_pip(self):
+        _pip(self, True, uv=self.fake_uv())
+        self.assertTrue(self.ops.can_install())
+        self.assertEqual(
+            upgrade_switch.pip_argv("/v/bin/python", "/srv/checkout", False),
+            ["/v/bin/python", "-m", "pip", "install", "--quiet", "--no-deps",
+             "-e", "/srv/checkout"])
+
+    def test_neither_pip_nor_uv_can_install_nothing(self):
+        _pip(self, False)
+        self.assertFalse(self.ops.can_install())
+
+    def test_has_pip_reads_the_venv_it_runs_in(self):
+        with mock.patch.object(upgrade_switch.importlib.util, "find_spec",
+                               return_value=None) as find:
+            self.assertFalse(upgrade_switch.has_pip())
+        find.assert_called_once_with("pip")
+
 
 class TestSwitch(_Switch):
 
@@ -826,9 +911,27 @@ class TestSwitch(_Switch):
         result = self.switch()
         self.assertEqual(result["outcome"], "done", result)
         self.assertEqual(self.ops.pip_extras, ("mcp", "sdk"))
-        self.assertIn("-e %s[mcp,sdk]" % self.repo,
-                      result["steps"][1]["detail"])
-        self.assertIn("[mcp,sdk]", " ".join(result["rollback"]["by_hand"]))
+        # a shell gets the arguments back: zsh reads bare brackets as a glob
+        argv = upgrade_switch.pip_argv(self.ops.python, self.ops.checkout,
+                                       True, ("mcp", "sdk"))
+        for line in (result["steps"][1]["detail"],
+                     result["rollback"]["by_hand"][1]):
+            self.assertIn("'%s[mcp,sdk]'" % self.ops.checkout, line)
+            self.assertEqual(shlex.split(line), argv)
+        self.assertRegex(upgrade.render(self.plan(), deps=True),
+                         r"  2\. .* -e '%s\[<the extras the venv has, if any>\]'"
+                         % re.escape(str(self.repo)))
+
+    def test_a_uv_venv_shows_uv_in_the_plan_the_step_and_the_rollback(self):
+        _pip(self, False, uv="/usr/bin/uv")
+        line = ("/usr/bin/uv pip install --python %s --quiet"
+                % upgrade.sys.executable)
+        self.assertIn("2. " + line, upgrade.render(self.plan()))
+        result = self.switch()
+        self.assertEqual(result["outcome"], "done", result)
+        line = "/usr/bin/uv pip install --python %s" % self.ops.python
+        self.assertIn(line, result["steps"][1]["detail"])
+        self.assertIn(line, result["rollback"]["by_hand"][1])
 
     def test_a_pin_pip_left_unmet_fails_the_check(self):
         self.ops.extras = ["sdk"]
@@ -971,9 +1074,10 @@ class TestSwitch(_Switch):
     def test_a_failed_install_or_check_stops_before_the_restarts(self):
         self.ops.pip_rc = 1
         result = self.switch()
-        self.assertEqual(result["steps"][-1], {"step": "install",
-                                               "status": "failed",
-                                               "detail": "pip: pip said no"})
+        last = result["steps"][-1]
+        self.assertEqual((last["step"], last["status"]), ("install", "failed"))
+        self.assertIn("-m pip install --quiet", last["detail"])
+        self.assertTrue(last["detail"].endswith(": pip said no"), last)
         self.assertEqual(self.ops.restarts(), [])
         self.ops.pip_rc = 0
         self.ops.head_sha = self.sha["3.9.0"]

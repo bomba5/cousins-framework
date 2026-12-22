@@ -49,8 +49,11 @@ def wal(conn):
     readers. Persistent per file, so the first writer converts it and
     later opens are a no-op. Best-effort: WAL is unavailable on a
     network filesystem, and a database that works in the rollback
-    journal is better than a refusal to open. Never inside a
-    transaction, so call it right after connecting."""
+    journal is better than a refusal to open. SQLite also runs no busy
+    handler for this switch: on a file another process is creating it
+    fails at once with "database is locked", whatever the timeout. The
+    statements after it do wait. Never inside a transaction, so call it
+    right after connecting."""
     try:
         conn.execute("PRAGMA journal_mode=WAL")
     except sqlite3.Error:

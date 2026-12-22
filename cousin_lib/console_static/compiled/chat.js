@@ -607,6 +607,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
   const [draft, setDraft] = React.useState("");
   const [sending, setSending] = React.useState(false);
   const [error, setError] = React.useState(null);
+  const [pollError, setPollError] = React.useState(null);
   const [loaded, setLoaded] = React.useState(false);
   const [totalCount, setTotalCount] = React.useState(0);
   const scrollerRef = React.useRef(null);
@@ -665,7 +666,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
         if (!r.ok) throw new Error(`HTTP ${r.status}`);
         const d = await r.json();
         if (cancelled) return;
-        setError(d.error || null);
+        setPollError(d.error || null);
         rev = !searchActive && typeof d.rev === "number" ? d.rev : null;
         if (asked && d.reset) {
           rev = null;
@@ -681,7 +682,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
         setLoaded(true);
       } catch (e) {
         if (!cancelled) {
-          setError(String(e.message || e));
+          setPollError(String(e.message || e));
           setLoaded(true);
         }
       }
@@ -840,6 +841,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
   };
   const acceptImageFiles = (files, label) => {
     const list = Array.from(files || []);
+    if (list.length) setError(null);
     const room = MAX_CHAT_IMAGES - attachments.length;
     if (list.length > room) setError(`at most ${MAX_CHAT_IMAGES} pictures in one message`);
     list.slice(0, Math.max(0, room)).forEach((f) => acceptImageFile(f, label));
@@ -963,6 +965,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
     const text = (typeof typed === "string" ? typed : draft).trim();
     if (!text && !attachments.length && !voice || recording || sending || !c || !chatUser) return;
     setSending(true);
+    setError(null);
     try {
       const body = { cousin: c.slug, user: chatUser, message: text };
       if (voice) {
@@ -986,7 +989,6 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
         setError(res.error);
         return;
       }
-      setError(null);
       setDraft("");
       clearAttachments(attachments);
       discardVoice();
@@ -1025,7 +1027,8 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
     return () => el.removeEventListener("beforeinput", onBeforeInput);
   }, []);
   const noUser = !chatUser;
-  const showSecondaryBar = searchActive || !loaded || !!error || noUser;
+  const shownError = error && pollError ? `${error} · refresh failed: ${pollError}` : error || pollError;
+  const showSecondaryBar = searchActive || !loaded || !!shownError || noUser;
   return /* @__PURE__ */ React.createElement(React.Fragment, null, showSecondaryBar && /* @__PURE__ */ React.createElement("div", { style: {
     display: "flex",
     alignItems: "center",
@@ -1036,7 +1039,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
     fontSize: 11,
     color: "var(--fg-3)",
     background: searchActive ? "oklch(from var(--accent) 0.25 0.06 h)" : "var(--bg-1)"
-  } }, searchActive ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { style: { color: "var(--accent, var(--cyan))", fontWeight: 600 } }, 'search: "', search, '" · ', matchCount > 0 ? `${matchIndex + 1}/${matchCount} hits in ${messages.length} msg${messages.length !== 1 ? "s" : ""}` : `no hits in ${messages.length} msg${messages.length !== 1 ? "s" : ""}`), /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }), /* @__PURE__ */ React.createElement("button", { className: "btn ghost", onClick: goPrev, disabled: matchCount === 0, style: { padding: "2px 8px", minHeight: 20, fontSize: 12 }, title: "previous match" }, "↑"), /* @__PURE__ */ React.createElement("button", { className: "btn ghost", onClick: goNext, disabled: matchCount === 0, style: { padding: "2px 8px", minHeight: 20, fontSize: 12 }, title: "next match" }, "↓"), /* @__PURE__ */ React.createElement("button", { className: "btn ghost", onClick: () => setSearch && setSearch(""), style: { padding: "2px 8px", minHeight: 20, fontSize: 10 }, title: "clear search" }, "clear x")) : noUser ? /* @__PURE__ */ React.createElement("span", null, "no chat user: pass ?user=, set [operator] name in this cousin's cousin.toml, or log in") : /* @__PURE__ */ React.createElement("span", null, loaded ? error : "loading...")), /* @__PURE__ */ React.createElement(
+  } }, searchActive ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { style: { color: "var(--accent, var(--cyan))", fontWeight: 600 } }, 'search: "', search, '" · ', matchCount > 0 ? `${matchIndex + 1}/${matchCount} hits in ${messages.length} msg${messages.length !== 1 ? "s" : ""}` : `no hits in ${messages.length} msg${messages.length !== 1 ? "s" : ""}`), /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }), /* @__PURE__ */ React.createElement("button", { className: "btn ghost", onClick: goPrev, disabled: matchCount === 0, style: { padding: "2px 8px", minHeight: 20, fontSize: 12 }, title: "previous match" }, "↑"), /* @__PURE__ */ React.createElement("button", { className: "btn ghost", onClick: goNext, disabled: matchCount === 0, style: { padding: "2px 8px", minHeight: 20, fontSize: 12 }, title: "next match" }, "↓"), /* @__PURE__ */ React.createElement("button", { className: "btn ghost", onClick: () => setSearch && setSearch(""), style: { padding: "2px 8px", minHeight: 20, fontSize: 10 }, title: "clear search" }, "clear x")) : noUser ? /* @__PURE__ */ React.createElement("span", null, "no chat user: pass ?user=, set [operator] name in this cousin's cousin.toml, or log in") : /* @__PURE__ */ React.createElement("span", null, loaded ? shownError : "loading...")), /* @__PURE__ */ React.createElement(
     "div",
     {
       ref: scrollerRef,
@@ -1056,7 +1059,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
       }
     },
     !loaded && /* @__PURE__ */ React.createElement("div", { style: { color: "var(--fg-3)", fontSize: 12 } }, "loading messages from @", c.slug, "..."),
-    loaded && messages.length === 0 && !error && !noUser && /* @__PURE__ */ React.createElement("div", { style: { color: "var(--fg-3)", fontSize: 12 } }, searchActive ? `no matches for "${search}"` : "no messages yet. send one below."),
+    loaded && messages.length === 0 && !pollError && !noUser && /* @__PURE__ */ React.createElement("div", { style: { color: "var(--fg-3)", fontSize: 12 } }, searchActive ? `no matches for "${search}"` : "no messages yet. send one below."),
     messages.map((m, i) => /* @__PURE__ */ React.createElement(
       ChatBubble,
       {
@@ -1164,7 +1167,10 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
       {
         className: "btn danger",
         title: "remove this picture",
-        onClick: () => removeAttachment(a)
+        onClick: () => {
+          removeAttachment(a);
+          setError(null);
+        }
       },
       "x"
     ))), attachments.length > 1 && /* @__PURE__ */ React.createElement("span", { className: "chat-attach-count" }, attachments.length, " pictures")),
@@ -1175,7 +1181,10 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
         style: { fontSize: 10, padding: "2px 6px" },
         disabled: sending,
         title: "discard the voice message",
-        onClick: discardVoice
+        onClick: () => {
+          discardVoice();
+          setError(null);
+        }
       },
       "x"
     ))),
@@ -1228,7 +1237,10 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
         ref: textareaRef,
         className: "chat-input",
         value: draft,
-        onChange: (e) => setDraft(e.target.value),
+        onChange: (e) => {
+          setDraft(e.target.value);
+          if (!e.target.value) setError(null);
+        },
         onKeyDown: onKey,
         onPaste,
         enterKeyHint: "send",

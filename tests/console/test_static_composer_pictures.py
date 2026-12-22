@@ -88,7 +88,7 @@ class PicturesStillLoading(unittest.TestCase):
             let heard, reply = replyingTo; const voice = {done: new Promise(r => { heard = r; })};
             const setReplyingTo = f => { reply = typeof f === "function" ? f(reply) : f; };
             const postChatMessage = async b => { out.push(b); return {ok: true}; };
-            const setError = e => { if (e) out.push(e); };
+            let error = null; const setError = e => { error = e; if (e) out.push(e); };
             const setSending = () => {}, setDraft = () => {}, discardVoice = () => {};
             const atBottomRef = {}, textareaRef = {};
         """ + send[:send.index("\n  };\n") + 6] + steps)
@@ -119,6 +119,16 @@ class PicturesStillLoading(unittest.TestCase):
         self.assertEqual(self._send("""
             readers[0].finish(); heard(null); await send(); out.push(names(), reply);
         """), ["could not read the voice message", ["a"], {"id": 1}])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_a_send_clears_the_last_error_and_keeps_one_that_comes_meanwhile(self):
+        got = self._send("""
+            readers[0].finish(); setError("refused before"); const over = send();
+            out.push(error); setError("not a picture");       // a file dropped meanwhile
+            heard("data:V"); await over; out.push(error);
+        """)
+        self.assertEqual([x for x in got if not isinstance(x, dict)],
+                         ["refused before", None, "not a picture", "not a picture"])
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ contended file on the host.
 import pathlib
 import sqlite3
 import tempfile
+import threading
 import unittest
 
 
@@ -52,9 +53,33 @@ class TestWal(unittest.TestCase):
         self.addCleanup(store.close)
         self.assertEqual(journal_mode(self.root / "data" / "hive.db"), "wal")
 
-
-if __name__ == "__main__":
-    unittest.main()
+    def test_an_open_waits_for_the_process_that_is_creating_the_file(self):
+        # SQLite runs no busy handler for the journal-mode switch: on a
+        # file another connection is still creating it fails at once.
+        from cousin_lib import loops, trace
+        from cousin_lib.server.storage import ChatStore
+        opens = {
+            "chat.db": lambda p: ChatStore(p),
+            "trace-ledger.db": lambda p: trace._connect(self.root),
+            "loop-requests.db": lambda p: loops._db(),
+        }
+        for name, opened in opens.items():
+            with self.subTest(name), self._env():
+                path = self.root / "data" / name
+                first = sqlite3.connect(path, isolation_level=None,
+                                        check_same_thread=False)
+                self.addCleanup(first.close)
+                first.execute("BEGIN IMMEDIATE")
+                first.execute("CREATE TABLE being_created (x)")
+                done = threading.Timer(0.3, first.execute, ("COMMIT",))
+                done.start()
+                self.addCleanup(done.join)
+                opened(path).close()
+                done.join()
+                # Left in the rollback journal by the open that waited,
+                # and converted by the next one.
+                opened(path).close()
+                self.assertEqual(journal_mode(path), "wal")
 
 
 class TestMemoryIndexWal(unittest.TestCase):
@@ -72,3 +97,7 @@ class TestMemoryIndexWal(unittest.TestCase):
         memory_search.build_index(home)
         self.assertEqual(
             journal_mode(memory_search._fts_path(home)), "wal")
+
+
+if __name__ == "__main__":
+    unittest.main()

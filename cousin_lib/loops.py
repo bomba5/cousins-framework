@@ -20,6 +20,7 @@ from cousin_lib import jsonl
 from cousin_lib.config import (CousinConfig, FrameworkConfig,
                                MissingConfigError, default_flip_at,
                                flip_time, parse_flip_at)
+from cousin_lib.sqlite_util import wal
 
 REQUEST_TTL_SECONDS = 600
 READY_SUFFIX = ".ready"
@@ -32,7 +33,7 @@ def _db():
     path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(path, timeout=5)
     con.row_factory = sqlite3.Row
-    con.execute("PRAGMA journal_mode=WAL")
+    wal(con)
     con.execute(
         "CREATE TABLE IF NOT EXISTS requests ("
         " id          INTEGER PRIMARY KEY AUTOINCREMENT,"

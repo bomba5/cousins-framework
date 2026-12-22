@@ -22,6 +22,7 @@ from datetime import datetime
 from pathlib import Path
 
 from cousin_lib.config import CousinConfig, FrameworkConfig
+from cousin_lib.sqlite_util import wal
 
 
 def _connect(root=None):
@@ -29,7 +30,7 @@ def _connect(root=None):
     path = base / "data" / "trace-ledger.db"
     path.parent.mkdir(parents=True, exist_ok=True)
     con = sqlite3.connect(path, timeout=2.0)
-    con.execute("PRAGMA journal_mode=WAL")
+    wal(con)
     con.execute(
         "CREATE TABLE IF NOT EXISTS trace_ledger ("
         " id             INTEGER PRIMARY KEY AUTOINCREMENT,"

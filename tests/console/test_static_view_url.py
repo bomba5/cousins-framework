@@ -52,10 +52,11 @@ class SystemTabsInAddress(unittest.TestCase):
 
     def test_the_moved_views_left_the_sidebar(self):
         nav = self.app[self.app.index("const NAV = ["):self.app.index("];", self.app.index("const NAV = ["))]
-        for vid in ("loops", "settings", "accounts"):
+        tabs = self.app[self.app.index("const SYSTEM_TAB_OF = {"):]
+        tabs = tabs[:tabs.index("}")]
+        for vid in ("loops", "settings", "accounts", "decisions"):
             self.assertNotIn('id: "%s"' % vid, nav)
-        self.assertIn('const SYSTEM_TAB_OF = { loops: "loops", settings: "settings", accounts: "accounts" };',
-                      self.app)
+            self.assertIn('%s: "%s"' % (vid, vid), tabs)
 
     def test_an_old_address_lands_on_its_tab_in_place(self):
         body = self._function(self.app, "startView")

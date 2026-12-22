@@ -141,7 +141,8 @@ const RESERVED_VIEW_IDS = [
   "tracker",
   "meetings",
   "settings",
-  "accounts"
+  "accounts",
+  "decisions"
 ];
 const SEAM_SLOTS = {};
 const SEAM_VIEWS = [];

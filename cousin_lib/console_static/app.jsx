@@ -11,10 +11,11 @@ const NAV = [
   { id: "meetings", label: "Meetings", icon: I.meetings, kbd: "8" },
 ];
 
-// Views that are System tabs since 3.57.0: an old ?view= address
-// opens the tab, and their shortcuts still work. Their ids stay reserved
+// Views that are System tabs now (Decisions since 4.27.0, the others since
+// 3.57.0): an old ?view= address opens the tab, and their shortcuts still work. Their ids stay reserved
 // (ui.jsx), so no package takes them.
-const SYSTEM_TAB_OF = { loops: "loops", settings: "settings", accounts: "accounts" };
+const SYSTEM_TAB_OF = { loops: "loops", settings: "settings", accounts: "accounts",
+                        decisions: "decisions" };
 const SYSTEM_TAB_KEYS = { "5": "loops", "0": "settings" };
 
 // The view a page load opens: ?view=, else Overview. An old address for a
@@ -195,17 +196,19 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
     // on the server (GET /api/chat/unread); none while it is open here.
     const viewing = activeCousin === c.slug && view === "chat";
     const n = viewing ? 0 : ((unread || {})[c.slug] || 0);
+    // its open decisions wait in its chat, whatever else it is doing
+    const asks = c.decisions_open || 0;
     return (
       <div
         key={c.slug}
-        className={`navitem ${activeCousin === c.slug && view === "chat" ? "active" : ""} ${stopped ? "disabled" : ""}`}
+        className={`navitem ${activeCousin === c.slug && view === "chat" ? "active" : ""} ${stopped ? "off" : ""}`}
         draggable
         onDragStart={(e) => { setDraggingSlug(c.slug); e.dataTransfer.effectAllowed = "move"; }}
         onDragEnd={() => setDraggingSlug(null)}
         onContextMenu={(e) => { e.preventDefault(); setContextMenu({ slug: c.slug, x: e.clientX, y: e.clientY }); }}
-        onClick={stopped ? undefined : () => onPick(c.slug)}
-        title={stopped ? `@${c.slug} is stopped - start it from the Cousins view first` : `open chat with @${c.slug}` + (n ? ` (${n} unread)` : "") + " (right-click to move)"}
-        style={(stopped || c.hidden) ? { opacity: stopped ? 0.5 : 0.7, cursor: stopped ? "not-allowed" : "grab" } : { cursor: "grab" }}
+        onClick={() => onPick(c.slug)}
+        title={(stopped ? `@${c.slug} is stopped: open its chat to read it or start it` : `open chat with @${c.slug}`) + (n ? ` (${n} unread)` : "") + " (right-click to move)"}
+        style={(stopped || c.hidden) ? { opacity: stopped ? 0.5 : 0.7, cursor: "grab" } : { cursor: "grab" }}
       >
         <CousinLed c={c} />
         <span style={{ fontWeight: n ? 600 : 400 }}>{(c.name || c.slug).toLowerCase()}</span>
@@ -213,6 +216,9 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
           <span className="unread-count" title={`${n} unread repl${n === 1 ? "y" : "ies"}`}>
             {n > 9 ? "9+" : n}
           </span>
+        )}
+        {asks > 0 && (
+          <span className="asks-count" title={`${asks} open decision${asks === 1 ? "" : "s"}: answer in the chat`}>? {asks}</span>
         )}
         {c.hidden && <span className="badge" title="hidden (revealed by Settings: show hidden)" style={{ background: "oklch(from var(--fg-3) l c h / 0.25)" }}>hidden</span>}
       </div>
@@ -223,6 +229,8 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
     <>
       {groups.map(g => {
         const list = cousinsByGroup[g.id] || [];
+        // a closed group still says that somebody in it waits on an answer
+        const asks = g.collapsed ? list.reduce((n, c) => n + (c.decisions_open || 0), 0) : 0;
         return (
           <React.Fragment key={g.id}>
             <div
@@ -252,6 +260,7 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
               title={g.id === "sessions" ? "click to collapse, drag to reorder" : "click to collapse, drag to reorder, right-click for rename/delete, drop a cousin to move them here"}>
               <span style={{ fontFamily: "var(--mono)", fontSize: 9 }}>{g.collapsed ? "▸" : "▾"}</span>
               <span>{g.name.toLowerCase()}</span>
+              {asks > 0 && <span className="asks-count" title={`${asks} open decision${asks === 1 ? "" : "s"} in this group`}>? {asks}</span>}
               {list.length > 0 && <span style={{ marginLeft: "auto", color: "var(--fg-3)", fontFamily: "var(--mono)", fontSize: 10 }}>{list.length}</span>}
             </div>
             {!g.collapsed && list.map(renderCousin)}
@@ -625,7 +634,8 @@ function App() {
         // its list and the open thread without a SSE handle of its own.
         window.dispatchEvent(new CustomEvent("fw-meeting-change", { detail: data }));
       } else if (kind === "decisions-refresh") {
-        // Re-dispatched like meeting-change: the Decisions view refetches.
+        // Re-dispatched like meeting-change: the open chat's pinned decisions
+        // and the decisions tab refetch (decisions.jsx).
         window.dispatchEvent(new CustomEvent("fw-decisions-refresh", { detail: data }));
       } else if (kind === "tracker-change" || kind === "loop-fire") {
         // Views that care poll their own routes.

@@ -7,7 +7,7 @@ word means here and where the page that covers it is.
 
 a decision the `sdk` runner opens when a tool call matches a `policy.toml`
 `ask` rule: the call waits until the operator answers approve once, deny or
-approve and remember on the console's Decisions page, or until it times out
+approve and remember in the cousin's chat, or until it times out
 and is denied. See [decisions.md](decisions.md#approvals).
 
 ### boot packet
@@ -43,8 +43,8 @@ See [cousins.md](cousins.md).
 ### decision
 
 a question a cousin asks the operator with its `decision` tool,
-kept in the install's decision register until answered on the console's
-Decisions page; the answer comes back as a turn and an operator-level
+kept in the install's decision register until answered in the console, in
+that cousin's chat; the answer comes back as a turn and an operator-level
 memory. See [decisions.md](decisions.md).
 
 ### distilled

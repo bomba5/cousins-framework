@@ -1,9 +1,10 @@
 """Decision register routes over cousin_lib.decisions (docs/decisions.md;
-docs/reference/console-api.md for the shapes): the list, the operator's
-answer, and a manual retry of what answers still owe. Withdrawing is the
-asking cousin's act, so it has no route here. The list only reads: the
-console's event poller retries what is owed (decisions.redeliver), one
-pass at a time. An answer and a retry emit a decisions-refresh event.
+docs/reference/console-api.md for the shapes): the list (filtered,
+searched and paged by its query), the operator's answer, and a manual
+retry of what answers still owe. Withdrawing is the asking cousin's act,
+so it has no route here. The list only reads: the console's event poller
+retries what is owed (decisions.redeliver), one pass at a time. An answer
+and a retry emit a decisions-refresh event.
 
 Approvals (docs/decisions.md, "Approvals") are decisions too, answered by
 the same route (with `pattern` for `remember`); the standing approvals
@@ -34,22 +35,39 @@ def _text(body, key):
     return value
 
 
+def _number(req, key, least):
+    """A whole number of the query, or None when it is absent."""
+    raw = req.query.get(key)
+    if not raw:
+        return None
+    # nine digits are plenty, and int() itself refuses a few thousand
+    if not (raw.isascii() and raw.isdigit() and len(raw) < 10) or int(raw) < least:
+        raise HttpError(400, "%s must be a whole number, %d or more" % (key, least))
+    return int(raw)
+
+
 def register():
     @router.route("GET", "/api/decisions")
     def list_decisions(req):
         status = req.query.get("status") or None
         if status not in (None,) + decisions.STATUSES:
             raise HttpError(400, "status must be one of %s" % "|".join(decisions.STATUSES))
+        limit, offset = _number(req, "limit", 1), _number(req, "offset", 0)
         root = req.server.root
         # approvals are answered only under a logged-in user
         answerable = bool(req.user)
         if not decisions.db_path(root).is_file():
             # a read creates no store
-            return 200, {"decisions": [], "open": 0, "approvals_answerable": answerable}
-        rows = decisions.list_decisions(status=status, root=root)
-        return 200, {"decisions": rows,
-                     "open": len(decisions.list_decisions(status="open", root=root)),
-                     "approvals_answerable": answerable}
+            return 200, {"decisions": [], "total": 0, "open": 0, "owed": 0,
+                         "approvals_answerable": answerable}
+        rows = decisions.list_decisions(cousin=req.query.get("cousin") or None, status=status,
+                                        match=req.query.get("q"), root=root)
+        if req.query.get("owed") == "1":
+            rows = [r for r in rows if decisions.owes(r)]
+        first = offset or 0
+        page = rows[first:] if limit is None else rows[first:first + limit]
+        return 200, dict(decisions.counts(root), decisions=page, total=len(rows),
+                         approvals_answerable=answerable)
 
     @router.route("POST", "/api/decisions/redeliver")
     def redeliver(req):

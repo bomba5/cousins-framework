@@ -29,6 +29,21 @@ function decisionAnswerText(d) {
   if (opt) return opt.key + ": " + opt.text + (free && free !== opt.text ? " (" + free + ")" : "");
   return free;
 }
+function decisionsInChat(cousin, chatUser, sessionUser) {
+  if (!cousin || cousin.remote) return false;
+  const key = (name) => String(name || "").normalize("NFC").toLowerCase().replace(/ /g, "_");
+  return key(cousin.operator || sessionUser) === key(chatUser);
+}
+function decisionHasChat(cousins, slug) {
+  const c = (cousins || []).find((x) => x.slug === slug);
+  return !!c && c.type !== "worker" && !c.remote;
+}
+function decisionsShown(rows) {
+  return (rows || []).filter((r) => r.status === "open").map((r) => r.id).sort((a, b) => a - b).join(",");
+}
+function decisionsNewest(rows) {
+  return (rows || []).reduce((n, d) => Math.max(n, d.id), 0);
+}
 function approvalSecondsLeft(d, nowMs) {
   const at = d && d.context && d.context.deadline ? Date.parse(d.context.deadline) : NaN;
   if (isNaN(at)) return null;
@@ -99,7 +114,7 @@ function ApprovalCard({ d, busy, onAnswer, answerable }) {
         style: { flex: 1 },
         value: pattern,
         "data-approval-pattern": true,
-        disabled: locked,
+        disabled: !answerable,
         onChange: (e) => setPattern(e.target.value),
         placeholder: "empty: remember exactly this call. A glob widens it to this " + (ctx.target_kind || "target") + " with any other input: * any run of characters and ? one, never ; & | ` $ < > \\ or a line break" + (ctx.target_kind === "path" ? "; in a path * stays in one directory, ** crosses, .. never matches" : "")
       }
@@ -121,7 +136,7 @@ function ApprovalCard({ d, busy, onAnswer, answerable }) {
         style: { flex: 1 },
         value: text,
         onChange: (e) => setText(e.target.value),
-        disabled: locked,
+        disabled: !answerable,
         placeholder: "a note: why (the cousin reads it on a deny; a standing approval keeps it)"
       }
     ))
@@ -167,7 +182,7 @@ function ApprovalsPanel({ busy, setBusy, setStatus }) {
 function DecisionCard({ d, busy, onAnswer }) {
   const [text, setText] = React.useState("");
   const send = (option) => onAnswer(d, option, text.trim());
-  return /* @__PURE__ */ React.createElement("div", { className: "panel", "data-decision": d.id, style: { marginBottom: 8, padding: "10px 14px" } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, alignItems: "baseline" } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-3)" } }, "#", d.id), /* @__PURE__ */ React.createElement("span", { style: { fontWeight: 600 } }, d.question)), d.why && /* @__PURE__ */ React.createElement("div", { className: "muted", style: { marginTop: 4, fontSize: 12 } }, d.why), (d.options || []).length > 0 && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 } }, d.options.map((o) => {
+  return /* @__PURE__ */ React.createElement("div", { className: "panel", "data-decision": d.id, style: { marginBottom: 8, padding: "10px 14px" } }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, alignItems: "baseline" } }, /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-3)" } }, "#", d.id), /* @__PURE__ */ React.createElement("span", { className: "dec-question" }, d.question)), d.why && /* @__PURE__ */ React.createElement("div", { className: "muted dec-why" }, d.why), (d.options || []).length > 0 && /* @__PURE__ */ React.createElement("div", { className: "dec-options" }, d.options.map((o) => {
     const recommended = o.key === d.recommendation;
     return /* @__PURE__ */ React.createElement(
       "button",
@@ -204,33 +219,9 @@ function DecisionCard({ d, busy, onAnswer }) {
     "answer"
   )));
 }
-function DecisionsView() {
-  const [rows, setRows] = React.useState(null);
-  const [open, setOpen] = React.useState(0);
-  const [answerable, setAnswerable] = React.useState(false);
+function useDecisionAnswers(pull) {
   const [busy, setBusy] = React.useState(false);
   const [status, setStatus] = React.useState(null);
-  const [showAnswered, setShowAnswered] = React.useState(false);
-  const pull = React.useCallback(async () => {
-    const d = await apiGet("/api/decisions");
-    if (d) {
-      setRows(d.decisions || []);
-      setOpen(d.open || 0);
-      setAnswerable(!!d.approvals_answerable);
-    }
-  }, []);
-  React.useEffect(() => {
-    pull();
-    const on = () => pull();
-    window.addEventListener("fw-decisions-refresh", on);
-    const id = setInterval(() => {
-      if (!document.hidden) pull();
-    }, 15e3);
-    return () => {
-      window.removeEventListener("fw-decisions-refresh", on);
-      clearInterval(id);
-    };
-  }, [pull]);
   const answer = async (d, option, text, pattern) => {
     setBusy(true);
     try {
@@ -248,13 +239,151 @@ function DecisionsView() {
         runner: "@" + d.cousin + "'s runner reads it"
       }[out.decision.delivery] || "";
       setStatus({ ok: true, msg: `answered #${d.id}` + (how ? ", " + how : "") });
-      await pull();
     } catch (e) {
       setStatus({ ok: false, msg: String(e.message || e) });
+    }
+    try {
+      await pull();
     } finally {
       setBusy(false);
     }
   };
+  return { busy, setBusy, status, setStatus, answer };
+}
+const CARDS_STILL_MS = 1e3;
+function useCardsMoved(rows) {
+  const shown = decisionsShown(rows);
+  const [still, setStill] = React.useState(shown);
+  React.useEffect(() => {
+    if (still === shown) return;
+    setStill(null);
+    const id = setTimeout(() => setStill(shown), CARDS_STILL_MS);
+    return () => clearTimeout(id);
+  }, [shown]);
+  return still !== shown;
+}
+function useDecisionsRefresh(pull) {
+  React.useEffect(() => {
+    pull();
+    const on = () => pull();
+    window.addEventListener("fw-decisions-refresh", on);
+    const id = setInterval(() => {
+      if (!document.hidden) pull();
+    }, 15e3);
+    return () => {
+      window.removeEventListener("fw-decisions-refresh", on);
+      clearInterval(id);
+    };
+  }, [pull]);
+}
+function DecisionGroups({ groups, busy, onAnswer, answerable }) {
+  return groups.map((g) => /* @__PURE__ */ React.createElement("div", { key: g.key, "data-decision-group": g.key }, g.title && /* @__PURE__ */ React.createElement("div", { className: "dec-group" }, g.title, g.rows.length > 1 ? " (answers go back together)" : ""), g.rows.map((d) => d.kind === "approval" ? /* @__PURE__ */ React.createElement(ApprovalCard, { key: d.id, d, busy, onAnswer, answerable }) : /* @__PURE__ */ React.createElement(DecisionCard, { key: d.id, d, busy, onAnswer }))));
+}
+function PinnedDecisions({ cousin }) {
+  const slug = cousin.slug;
+  const foldKey = "fw_decisions_folded:" + slug;
+  const [rows, setRows] = React.useState([]);
+  const [answerable, setAnswerable] = React.useState(false);
+  const [folded, setFolded] = React.useState(() => {
+    try {
+      return Number(localStorage.getItem(foldKey)) || 0;
+    } catch (_e) {
+      return 0;
+    }
+  });
+  const asked = React.useRef(0);
+  const pull = React.useCallback(async () => {
+    const mine = ++asked.current;
+    const d = await apiGet(`/api/decisions?status=open&cousin=${encodeURIComponent(slug)}`);
+    if (!d || mine !== asked.current) return;
+    setRows(d.decisions || []);
+    setAnswerable(!!d.approvals_answerable);
+  }, [slug]);
+  useDecisionsRefresh(pull);
+  const moved = useCardsMoved(rows);
+  const { busy, status, setStatus, answer } = useDecisionAnswers(pull);
+  React.useEffect(() => {
+    if (!status || !status.ok) return;
+    const id = setTimeout(() => setStatus(null), 5e3);
+    return () => clearTimeout(id);
+  }, [status]);
+  if (!rows.length && !status) return null;
+  const newest = decisionsNewest(rows);
+  const shut = rows.length > 0 && folded >= newest;
+  const fold = (to) => {
+    setFolded(to);
+    try {
+      localStorage.setItem(foldKey, String(to));
+    } catch (_e) {
+    }
+  };
+  return /* @__PURE__ */ React.createElement("div", { className: "chat-pinned", "data-pinned-decisions": rows.length }, /* @__PURE__ */ React.createElement("div", { className: "chat-pinned-bar" }, rows.length > 0 && /* @__PURE__ */ React.createElement(
+    "button",
+    {
+      className: "btn ghost",
+      "aria-expanded": !shut,
+      onClick: () => fold(shut ? 0 : newest),
+      title: shut ? "show them" : "close them while you read; a new question opens this again"
+    },
+    shut ? "▸" : "▾",
+    " ",
+    rows.length,
+    " open ",
+    rows.length === 1 ? "decision" : "decisions"
+  ), status && /* @__PURE__ */ React.createElement("span", { className: "dec-status", style: { color: status.ok ? "var(--green)" : "var(--red)" } }, status.msg)), !shut && rows.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "chat-pinned-list" }, decisionGroups(rows).map((c) => /* @__PURE__ */ React.createElement(DecisionGroups, { key: c.cousin, groups: c.groups, busy: busy || moved, onAnswer: answer, answerable }))));
+}
+function DecisionRow({ d }) {
+  const title = decisionGroupTitle(d);
+  const owes = decisionOwes(d);
+  const said = d.status === "answered" ? decisionAnswerText(d) : d.status === "withdrawn" ? "withdrawn" + (d.closed_reason ? ": " + d.closed_reason : "") : "open";
+  return /* @__PURE__ */ React.createElement("div", { className: "dec-row", "data-decision-row": d.id }, /* @__PURE__ */ React.createElement("div", { className: "dec-row-head" }, /* @__PURE__ */ React.createElement("span", null, "#", d.id, d.kind === "approval" ? " approval" : ""), /* @__PURE__ */ React.createElement("span", null, "@", d.cousin), /* @__PURE__ */ React.createElement("span", null, (d.answered_at || d.created_at || "").replace("T", " ").slice(0, 16)), d.answered_by && /* @__PURE__ */ React.createElement("span", null, "by ", d.answered_by), title && /* @__PURE__ */ React.createElement("span", null, title), owes && /* @__PURE__ */ React.createElement("span", { style: { color: "var(--amber)" } }, owes)), /* @__PURE__ */ React.createElement("div", { className: "dec-question" }, d.question), /* @__PURE__ */ React.createElement("div", { className: "dec-said" + (d.status === "answered" ? "" : " muted") }, said), (d.why || (d.options || []).length > 0) && /* @__PURE__ */ React.createElement("details", null, /* @__PURE__ */ React.createElement("summary", { className: "muted" }, "why, and the options"), d.why && /* @__PURE__ */ React.createElement("div", { className: "muted dec-why" }, d.why), (d.options || []).map((o) => /* @__PURE__ */ React.createElement("div", { key: o.key, className: "dec-opt" + (o.key === d.answer_option ? " picked" : "") }, o.key, ": ", o.text, o.key === d.recommendation ? " (recommended)" : ""))));
+}
+const DECISION_SHOWS = [
+  { id: "answered", label: "answered", query: "status=answered" },
+  { id: "withdrawn", label: "withdrawn", query: "status=withdrawn" },
+  { id: "owed", label: "still owed", query: "status=answered&owed=1" },
+  { id: "all", label: "all", query: "" }
+];
+const DECISIONS_PAGE = 50;
+function DecisionsTab({ cousins, onOpen }) {
+  const [text, setText] = React.useState("");
+  const [query, setQuery] = React.useState("");
+  const [who, setWho] = React.useState("");
+  const [show, setShow] = React.useState("answered");
+  const [limit, setLimit] = React.useState(DECISIONS_PAGE);
+  const [found, setFound] = React.useState(null);
+  const [open, setOpen] = React.useState([]);
+  const [answerable, setAnswerable] = React.useState(false);
+  React.useEffect(() => {
+    const id = setTimeout(() => {
+      setQuery(text.trim());
+      setLimit(DECISIONS_PAGE);
+    }, 250);
+    return () => clearTimeout(id);
+  }, [text]);
+  const asked = React.useRef(0);
+  const pull = React.useCallback(async () => {
+    const mine = ++asked.current;
+    const parts = [
+      DECISION_SHOWS.find((x) => x.id === show).query,
+      who && "cousin=" + encodeURIComponent(who),
+      query && "q=" + encodeURIComponent(query),
+      "limit=" + limit
+    ].filter(Boolean);
+    const [d, o] = await Promise.all([
+      apiGet("/api/decisions?" + parts.join("&")),
+      apiGet("/api/decisions?status=open")
+    ]);
+    if (mine !== asked.current) return;
+    if (d) setFound(d);
+    if (o) {
+      setOpen(o.decisions || []);
+      setAnswerable(!!o.approvals_answerable);
+    }
+  }, [show, who, query, limit]);
+  useDecisionsRefresh(pull);
+  const { busy, setBusy, status, setStatus, answer } = useDecisionAnswers(pull);
+  const moved = useCardsMoved(open);
   const retry = async () => {
     setBusy(true);
     try {
@@ -269,11 +398,60 @@ function DecisionsView() {
       setBusy(false);
     }
   };
-  if (rows === null) return /* @__PURE__ */ React.createElement("div", { className: "wrap-pad muted" }, "loading decisions...");
-  const grouped = decisionGroups(rows);
-  const answered = rows.filter((r) => r.status === "answered");
-  const owing = answered.filter((d) => decisionOwes(d)).length;
-  return /* @__PURE__ */ React.createElement("div", { className: "wrap-pad", "data-decisions-view": true }, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", alignItems: "center", gap: 10, marginBottom: 12 } }, /* @__PURE__ */ React.createElement("span", { className: "eyebrow", "data-decisions-open": true }, open, " open ", open === 1 ? "decision" : "decisions"), /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }), owing > 0 && /* @__PURE__ */ React.createElement(
+  if (found === null) return /* @__PURE__ */ React.createElement("div", { className: "wrap-pad muted" }, "loading decisions...");
+  const rows = found.decisions || [];
+  const groups = decisionGroups(open);
+  return /* @__PURE__ */ React.createElement("div", { className: "wrap-pad", "data-decisions-tab": true, style: { maxWidth: 1100 } }, groups.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "dec-open", "data-decisions-open": open.length }, /* @__PURE__ */ React.createElement("span", { className: "eyebrow" }, "open, answered in the chat"), groups.filter((c) => decisionHasChat(cousins, c.cousin)).map((c) => {
+    const n = c.groups.reduce((sum, g) => sum + g.rows.length, 0);
+    return /* @__PURE__ */ React.createElement(
+      "button",
+      {
+        key: c.cousin,
+        className: "btn",
+        "data-open-chat": c.cousin,
+        onClick: () => onOpen && onOpen(c.cousin)
+      },
+      "@",
+      c.cousin,
+      ": ",
+      n
+    );
+  })), groups.filter((c) => !decisionHasChat(cousins, c.cousin)).map((c) => /* @__PURE__ */ React.createElement("div", { key: c.cousin, style: { marginBottom: 16 } }, /* @__PURE__ */ React.createElement("div", { className: "eyebrow", style: { marginBottom: 6 } }, "@", c.cousin, ", no chat here"), /* @__PURE__ */ React.createElement(DecisionGroups, { groups: c.groups, busy: busy || moved, onAnswer: answer, answerable }))), /* @__PURE__ */ React.createElement("div", { className: "dec-filters" }, /* @__PURE__ */ React.createElement(
+    "input",
+    {
+      className: "txt",
+      type: "search",
+      value: text,
+      onChange: (e) => setText(e.target.value),
+      placeholder: "search questions, answers, options, #id",
+      "aria-label": "search the decisions"
+    }
+  ), /* @__PURE__ */ React.createElement(
+    "select",
+    {
+      className: "sel",
+      value: who,
+      "aria-label": "cousin",
+      onChange: (e) => {
+        setWho(e.target.value);
+        setLimit(DECISIONS_PAGE);
+      }
+    },
+    /* @__PURE__ */ React.createElement("option", { value: "" }, "every cousin"),
+    (cousins || []).filter((c) => !c.remote && (!c.hidden || c.slug === who || (window.__fwSettings || {}).showHidden)).map((c) => /* @__PURE__ */ React.createElement("option", { key: c.slug, value: c.slug }, "@", c.slug))
+  ), /* @__PURE__ */ React.createElement(
+    "select",
+    {
+      className: "sel",
+      value: show,
+      "aria-label": "status",
+      onChange: (e) => {
+        setShow(e.target.value);
+        setLimit(DECISIONS_PAGE);
+      }
+    },
+    DECISION_SHOWS.map((x) => /* @__PURE__ */ React.createElement("option", { key: x.id, value: x.id }, x.label))
+  ), /* @__PURE__ */ React.createElement("span", { className: "muted", "data-decisions-total": true }, found.total, " found"), /* @__PURE__ */ React.createElement("span", { style: { flex: 1 } }), found.owed > 0 && /* @__PURE__ */ React.createElement(
     "button",
     {
       className: "btn",
@@ -283,23 +461,32 @@ function DecisionsView() {
       title: "retry the memories and turns answers still owe"
     },
     "retry now (",
-    owing,
+    found.owed,
     " owed)"
-  ), status && /* @__PURE__ */ React.createElement("span", { style: { fontSize: 11, fontFamily: "var(--mono)", color: status.ok ? "var(--green)" : "var(--red)" } }, status.msg)), grouped.length === 0 && /* @__PURE__ */ React.createElement("div", { className: "muted" }, "No cousin is waiting on a decision."), grouped.map((c) => /* @__PURE__ */ React.createElement("div", { key: c.cousin, style: { marginBottom: 16 } }, /* @__PURE__ */ React.createElement("div", { className: "eyebrow", style: { marginBottom: 6 } }, "@", c.cousin), c.groups.map((g) => /* @__PURE__ */ React.createElement("div", { key: g.key, "data-decision-group": g.key, style: { marginLeft: g.title ? 8 : 0 } }, g.title && /* @__PURE__ */ React.createElement("div", { style: { fontFamily: "var(--mono)", fontSize: 11, color: "var(--fg-2)", margin: "4px 0" } }, g.title, g.rows.length > 1 ? " (answers go back together)" : ""), g.rows.map((d) => d.kind === "approval" ? /* @__PURE__ */ React.createElement(ApprovalCard, { key: d.id, d, busy, onAnswer: answer, answerable }) : /* @__PURE__ */ React.createElement(DecisionCard, { key: d.id, d, busy, onAnswer: answer })))))), /* @__PURE__ */ React.createElement(ApprovalsPanel, { busy, setBusy, setStatus }), answered.length > 0 && /* @__PURE__ */ React.createElement("div", { style: { marginTop: 20 } }, /* @__PURE__ */ React.createElement("button", { className: "btn ghost", onClick: () => setShowAnswered(!showAnswered) }, showAnswered ? "hide" : "show", " ", answered.length, " answered"), showAnswered && /* @__PURE__ */ React.createElement("table", { className: "data", style: { marginTop: 8 }, "data-decisions-answered": true }, /* @__PURE__ */ React.createElement("thead", null, /* @__PURE__ */ React.createElement("tr", null, /* @__PURE__ */ React.createElement("th", null, "id"), /* @__PURE__ */ React.createElement("th", null, "cousin"), /* @__PURE__ */ React.createElement("th", null, "question"), /* @__PURE__ */ React.createElement("th", null, "answer"), /* @__PURE__ */ React.createElement("th", null, "by"), /* @__PURE__ */ React.createElement("th", null, "when"), /* @__PURE__ */ React.createElement("th", null, "owed"))), /* @__PURE__ */ React.createElement("tbody", null, answered.map((d) => /* @__PURE__ */ React.createElement("tr", { key: d.id }, /* @__PURE__ */ React.createElement("td", { className: "mono" }, "#", d.id), /* @__PURE__ */ React.createElement("td", null, "@", d.cousin), /* @__PURE__ */ React.createElement("td", null, d.question, decisionGroupTitle(d) ? /* @__PURE__ */ React.createElement("div", { className: "muted", style: { fontSize: 11 } }, decisionGroupTitle(d)) : null), /* @__PURE__ */ React.createElement("td", null, decisionAnswerText(d)), /* @__PURE__ */ React.createElement("td", null, d.answered_by), /* @__PURE__ */ React.createElement("td", { className: "mono" }, (d.answered_at || "").replace("T", " ").slice(0, 16)), /* @__PURE__ */ React.createElement("td", { className: decisionOwes(d) ? "" : "muted" }, decisionOwes(d) || "nothing")))))));
+  ), status && /* @__PURE__ */ React.createElement("span", { className: "dec-status", style: { color: status.ok ? "var(--green)" : "var(--red)" } }, status.msg)), rows.length === 0 && /* @__PURE__ */ React.createElement("div", { className: "muted" }, "Nothing matches."), rows.map((d) => /* @__PURE__ */ React.createElement(DecisionRow, { key: d.id, d })), found.total > rows.length && /* @__PURE__ */ React.createElement("button", { className: "btn ghost", "data-decisions-more": true, onClick: () => setLimit(limit + DECISIONS_PAGE) }, "show more (", found.total - rows.length, " left)"), /* @__PURE__ */ React.createElement(ApprovalsPanel, { busy, setBusy, setStatus }));
 }
 Object.assign(window, {
-  DecisionsView,
+  PinnedDecisions,
+  DecisionsTab,
   decisionGroups,
   decisionGroupTitle,
   decisionAnswerText,
   decisionOwes,
+  decisionsInChat,
+  decisionHasChat,
+  decisionsNewest,
+  decisionsShown,
   approvalSecondsLeft,
   approvalAuditText
 });
-registerView({
+registerSlot("chat.pinned", {
   id: "decisions",
-  label: "Decisions",
-  icon: I.list,
-  order: 40,
-  render: (props) => /* @__PURE__ */ React.createElement(DecisionsView, { ...props })
+  order: 10,
+  render: ({ cousin, chatUser, sessionUser }) => decisionsInChat(cousin, chatUser, sessionUser) ? /* @__PURE__ */ React.createElement(PinnedDecisions, { cousin }) : null
+});
+registerSlot("system.tabs", {
+  id: "decisions",
+  label: "decisions",
+  order: 32,
+  render: ({ cousins, onOpen }) => /* @__PURE__ */ React.createElement(DecisionsTab, { cousins, onOpen })
 });

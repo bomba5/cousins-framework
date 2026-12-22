@@ -76,6 +76,8 @@ class JsxSeam(unittest.TestCase):
         self.assertIn("cousin={c}", inspector[inspector.index('<Slot name="inspector.panels"'):])
         settings = _component(_read("views.jsx"), "SettingsView")
         self.assertIn('<Slot name="settings.panels"', settings)
+        self.assertIn('<Slot name="chat.pinned" cousin={c} chatUser={chatUser} sessionUser={sessionUser} />',
+                      _component(_read("chat.jsx"), "ChatBody"))
 
     def test_settings_has_the_languages_of_a_voice_message(self):
         views = _read("views.jsx")
@@ -96,7 +98,7 @@ class JsxSeam(unittest.TestCase):
         nav = app[app.index("const NAV = ["):app.index("];", app.index("const NAV = ["))]
         ids = re.findall(r'id: "([a-z-]+)"', nav)
         reserved = re.search(r"const RESERVED_VIEW_IDS = \[([^\]]*)\]", _read("ui.jsx")).group(1)
-        for vid in ids + ["chat"]:
+        for vid in ids + ["chat", "loops", "settings", "accounts", "decisions"]:
             self.assertIn('"%s"' % vid, reserved, vid)
 
     def test_the_op_event_is_re_dispatched(self):

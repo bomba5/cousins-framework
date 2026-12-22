@@ -20,7 +20,8 @@ class TestDecisions(ConsoleCase):
         seen = []
         server.listeners.append(lambda k, d: seen.append((k, d)))
         self.assertEqual(self.get("/api/decisions"),
-                         (200, {"decisions": [], "open": 0, "approvals_answerable": False}))
+                         (200, {"decisions": [], "total": 0, "open": 0, "owed": 0,
+                                "approvals_answerable": False}))
         self.assertFalse(decisions.db_path(self.root).exists())
         decisions.ask("wren", "Which cache?", options=["a: keep", "b: drop"],
                       recommendation="a", root=self.root)
@@ -65,6 +66,30 @@ class TestDecisions(ConsoleCase):
         self.assertEqual(status, 200, body)
         self.assertTrue(decisions.show(1, root=self.root)["delivered"])
         self.assertEqual(len(Inbox(home).open_rows("decision")), 1)
+
+    def test_the_list_is_filtered_searched_and_paged(self):
+        self.cousin("wren", operator="Priya", extra=RUNNER)
+        self.cousin("sam", operator="Priya")                  # no runner: its turn stays owed
+        self.serve()
+        for i, slug in enumerate(("wren", "sam", "wren", "sam", "wren")):
+            decisions.ask(slug, "Question %d?" % (i + 1), options=["a: keep", "b: drop"],
+                          root=self.root)
+        for i in (1, 2, 3):
+            self.post("/api/decisions/%d/answer" % i, {"option": "b", "answer": "Søren agrees"})
+        def ids(query):
+            status, body = self.get("/api/decisions?" + query)
+            self.assertEqual(status, 200, body)
+            self.assertEqual((body["open"], body["owed"]), (2, 1), query)
+            return [d["id"] for d in body["decisions"]], body["total"]
+        self.assertEqual(ids(""), ([4, 5, 3, 2, 1], 5))
+        self.assertEqual(ids("status=open&cousin=sam"), ([4], 1))
+        self.assertEqual(ids("q=s%C3%B8ren+DROP"), ([3, 2, 1], 3))
+        self.assertEqual(ids("q=%233"), ([3], 1))
+        self.assertEqual(ids("q=nowhere"), ([], 0))
+        self.assertEqual(ids("status=answered&owed=1"), ([2], 1))
+        self.assertEqual(ids("limit=2&offset=1"), ([5, 3], 5))
+        for bad in ("limit=0", "limit=x", "offset=-1", "limit=" + "9" * 5000):
+            self.assertEqual(self.get("/api/decisions?" + bad)[0], 400, bad)
 
     def test_withdraw_has_no_console_route(self):
         self.cousin("wren", extra=RUNNER)

@@ -79,7 +79,7 @@ Each command has one class, so you know which ones to learn first:
 | `cousin-skill` | cousin | its skills: list, show, draft, diff; the operator approves in the console |
 | `cousin-self-portrait` | cousin | draft the cousin's self-portrait; a person commits it |
 | `cousin-tracker` | cousin | the install's list of work in flight; the console's Tracker page shows it |
-| `cousin-decision` | cousin | ask the operator a question that is theirs to answer; they answer on the console's Decisions page |
+| `cousin-decision` | cousin | ask the operator a question that is theirs to answer; they answer in the console, in the cousin's chat |
 | `cousin-cycle` | internal | per-cousin session counters the boot packet reads |
 | `cousin-runner` | internal | drives one cousin; the supervisor starts one per cousin |
 | `cousin-session` | internal | a cousin's session start and end hooks |

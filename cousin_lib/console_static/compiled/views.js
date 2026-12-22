@@ -1789,7 +1789,7 @@ function HostView({ onOpen }) {
     const att = fleetAttention(c);
     const kind = fleetRunnerKind(c);
     const flip = nextFlip(c.flipAt, now);
-    const openable = onOpen && c.status === "running" && c.type !== "worker" && !c.remote;
+    const openable = onOpen && c.type !== "worker" && !c.remote;
     return /* @__PURE__ */ React.createElement(
       "tr",
       {

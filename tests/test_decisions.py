@@ -93,6 +93,49 @@ class TestAsk(Case):
             with self.assertRaises(decisions.DecisionError, msg=bad):
                 decisions.parse_options(bad)
 
+    def test_a_search_looks_through_what_was_said(self):
+        self.ask("Which cache?", why="The disk is full.", skill="board-check", stop="review")
+        self.ask("Which port?", cousin="testa", options=["a: straße", "b: 8080"])
+        decisions.ask("wren", "Bash?", kind=decisions.APPROVAL, root=self.root,
+                      options=list(decisions.APPROVAL_OPTIONS),
+                      context={"tool": "Bash", "target": "git push origin main"})
+        decisions.answer(1, option="b", answer="after Christmas", user="priya", root=self.root)
+
+        def found(text):
+            return [r["id"] for r in decisions.list_decisions(match=text, root=self.root)]
+        for text, ids in (("CACHE", [1]), ("disk full", [1]), ("christmas priya", [1]),
+                          ("review", [1]), ("STRASSE", [2]), ("@testa", [2]), ("#3", [3]),
+                          ("push origin", [3]), ("which", [2, 1]), ("which push", []),
+                          ("  ", [2, 3, 1]), (None, [2, 3, 1])):
+            self.assertEqual(found(text), ids, text)
+        self.assertEqual([r["id"] for r in decisions.list_decisions(
+            match="which", status="open", root=self.root)], [2])
+
+    def test_a_searched_number_is_that_decision_only(self):
+        for i in range(12):
+            self.ask("Question?", why="after #11" if i == 4 else "")
+
+        def found(text):
+            return [r["id"] for r in decisions.list_decisions(match=text, root=self.root)]
+        self.assertEqual(found("#1"), [1])
+        self.assertEqual(found("#11"), [5, 11])         # and one that mentions it
+        self.assertEqual(found("#"), list(range(1, 13)))
+
+    def test_the_counts_are_over_the_whole_register(self):
+        self.assertEqual(decisions.counts(self.root), {"open": 0, "owed": 0})
+        for i in range(4):
+            self.ask("Q%d" % i)
+        conn = decisions._db(self.root)
+        self.addCleanup(conn.close)
+        for ident, memory, turn in ((1, "2026-01-01T00:00:00+00:00", "2026-01-01T00:00:00+00:00"),
+                                    (2, "2026-01-01T00:00:00+00:00", "gone:2026-01-01:no home"),
+                                    (3, "pending:x:2026-01-01T00:00:00+00:00", None)):
+            conn.execute("UPDATE decisions SET status='answered', remembered_at=?,"
+                         " delivered_at=? WHERE id=?", (memory, turn, ident))
+        self.assertEqual(decisions.counts(self.root), {"open": 1, "owed": 2})
+        self.assertEqual(sorted(r["id"] for r in decisions.list_decisions(root=self.root)
+                                if decisions.owes(r)), [2, 3])
+
     def test_a_blank_question_or_no_cousin_is_refused(self):
         with self.assertRaises(decisions.DecisionError):
             self.ask("  ")

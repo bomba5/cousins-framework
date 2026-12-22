@@ -22,6 +22,40 @@ async function postChatMessage(body) {
 }
 const MAX_CHAT_IMAGES = 10;
 const MAX_VOICE_SECONDS = 5 * 60;
+function readDataUrl(blob) {
+  const reader = new FileReader();
+  const done = new Promise((resolve) => {
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reader.onabort = () => resolve(null);
+  });
+  reader.readAsDataURL(blob);
+  return { done, stop: () => reader.abort() };
+}
+function usePictures() {
+  const [pictures, setPictures] = React.useState([]);
+  const add = (file, name) => {
+    const read = readDataUrl(file);
+    const p = { name, dataUrl: null, failed: false, removed: false, stop: read.stop };
+    p.done = read.done.then((url) => {
+      p.dataUrl = url;
+      p.failed = !url;
+      setPictures((list) => list.slice());
+    });
+    setPictures((list) => list.length >= MAX_CHAT_IMAGES ? list : [...list, p]);
+  };
+  const remove = (p) => {
+    p.removed = true;
+    p.stop();
+    setPictures((list) => list.filter((x) => x !== p));
+  };
+  const clear = (sent) => setPictures((list) => list.filter((x) => !sent.includes(x)));
+  return { pictures, add, remove, clear };
+}
+async function picturesRead(pictures) {
+  await Promise.all(pictures.map((p) => p.done));
+  const kept = pictures.filter((p) => !p.removed);
+  return kept.every((p) => p.dataUrl) ? kept.map((p) => p.dataUrl) : null;
+}
 function voiceMimeType(Recorder) {
   const can = Recorder && typeof Recorder.isTypeSupported === "function" ? (t) => Recorder.isTypeSupported(t) : () => false;
   const wanted = [
@@ -783,7 +817,12 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
   React.useEffect(() => {
     if (!mediaShown) setViewer(null);
   }, [mediaShown]);
-  const [attachments, setAttachments] = React.useState([]);
+  const {
+    pictures: attachments,
+    add: addAttachment,
+    remove: removeAttachment,
+    clear: clearAttachments
+  } = usePictures();
   const [replyingTo, setReplyingTo] = React.useState(null);
   const fileInputRef = React.useRef(null);
   const pickImage = () => fileInputRef.current && fileInputRef.current.click();
@@ -797,9 +836,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
       setError("image too large (>8 MB)");
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => setAttachments((list) => list.length >= MAX_CHAT_IMAGES ? list : [...list, { dataUrl: reader.result, name: f.name || label || "image" }]);
-    reader.readAsDataURL(f);
+    addAttachment(f, f.name || label || "image");
   };
   const acceptImageFiles = (files, label) => {
     const list = Array.from(files || []);
@@ -807,7 +844,6 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
     if (list.length > room) setError(`at most ${MAX_CHAT_IMAGES} pictures in one message`);
     list.slice(0, Math.max(0, room)).forEach((f) => acceptImageFile(f, label));
   };
-  const removeAttachment = (at) => setAttachments((list) => list.filter((_, i) => i !== at));
   const onFile = (e) => {
     acceptImageFiles(e.target.files);
     e.target.value = "";
@@ -898,12 +934,9 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
         setError("nothing was recorded");
         return;
       }
-      const reader = new FileReader();
-      reader.onload = () => {
-        discardVoice();
-        setVoice({ dataUrl: reader.result, url: URL.createObjectURL(blob), seconds });
-      };
-      reader.readAsDataURL(blob);
+      const { done } = readDataUrl(blob);
+      discardVoice();
+      setVoice({ done, url: URL.createObjectURL(blob), seconds });
     };
     recorder.start();
     setError(null);
@@ -932,9 +965,21 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
     setSending(true);
     try {
       const body = { cousin: c.slug, user: chatUser, message: text };
-      if (attachments.length === 1) body.image = attachments[0].dataUrl;
-      else if (attachments.length > 1) body.images = attachments.map((a) => a.dataUrl);
-      if (voice) body.audio = voice.dataUrl;
+      if (voice) {
+        body.audio = await voice.done;
+        if (!body.audio) {
+          setError("could not read the voice message");
+          return;
+        }
+      }
+      const images = await picturesRead(attachments);
+      if (!images) {
+        setError("a picture could not be read: take it out, or pick it again");
+        return;
+      }
+      if (!text && !images.length && !voice) return;
+      if (images.length === 1) body.image = images[0];
+      else if (images.length > 1) body.images = images;
       if (replyingTo) body.reply_to = replyingTo;
       const res = await postChatMessage(body);
       if (!res.ok) {
@@ -943,9 +988,9 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
       }
       setError(null);
       setDraft("");
-      setAttachments([]);
+      clearAttachments(attachments);
       discardVoice();
-      setReplyingTo(null);
+      setReplyingTo((r) => r === replyingTo ? null : r);
       atBottomRef.current = true;
       if (textareaRef.current) textareaRef.current.style.height = "36px";
     } catch (e) {
@@ -1109,16 +1154,17 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
       {
         className: "btn danger",
         style: { fontSize: 10, padding: "2px 6px" },
+        disabled: sending,
         onClick: () => setReplyingTo(null)
       },
       "x"
     )),
-    attachments.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "chat-attach-strip" }, attachments.map((a, i) => /* @__PURE__ */ React.createElement("div", { key: i, className: "chat-attach-thumb", title: a.name || "image" }, /* @__PURE__ */ React.createElement("img", { src: a.dataUrl, alt: "" }), /* @__PURE__ */ React.createElement(
+    attachments.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "chat-attach-strip" }, attachments.map((a, i) => /* @__PURE__ */ React.createElement("div", { key: i, className: "chat-attach-thumb", title: a.name || "image" }, a.dataUrl ? /* @__PURE__ */ React.createElement("img", { src: a.dataUrl, alt: "" }) : /* @__PURE__ */ React.createElement("span", { className: `chat-attach-wait${a.failed ? " failed" : ""}` }, a.failed ? "not read" : "loading"), /* @__PURE__ */ React.createElement(
       "button",
       {
         className: "btn danger",
         title: "remove this picture",
-        onClick: () => removeAttachment(i)
+        onClick: () => removeAttachment(a)
       },
       "x"
     ))), attachments.length > 1 && /* @__PURE__ */ React.createElement("span", { className: "chat-attach-count" }, attachments.length, " pictures")),
@@ -1127,6 +1173,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
       {
         className: "btn danger",
         style: { fontSize: 10, padding: "2px 6px" },
+        disabled: sending,
         title: "discard the voice message",
         onClick: discardVoice
       },

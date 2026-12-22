@@ -3,6 +3,20 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.28.2 - 2026-12-22
+
+### Fixed
+
+- **A picture still loading when you press send goes with the message.** Send
+  took the pictures read so far and then emptied the box, so one that finished
+  loading meanwhile was lost without a word. Every picture now has its place in
+  the box from the pick on, in the order you picked them, and send waits for
+  it. Taking it out with the x lets the message go without it.
+- **A picture that cannot be read says so.** It never showed up in the box. It
+  now stays there, marked "not read", until you take it out.
+- **A voice message sent right after stop goes out.** It had the same gap while
+  the recording was read.
+
 ## 4.28.1 - 2026-12-22
 
 ### Fixed

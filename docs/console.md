@@ -581,7 +581,8 @@ it again; right-clicking it removes yours.
 The message box sends on Enter (Shift+Enter for a new line). On a phone
 the keyboard shows a send key and it always sends; a new line needs a
 hardware keyboard's Shift+Enter. Attach a picture with the button, by
-pasting it, or by dropping it on the box.
+pasting it, or by dropping it on the box. A picture still loading says so,
+and send waits for it.
 
 The header has:
 

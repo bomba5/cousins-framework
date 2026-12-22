@@ -48,6 +48,50 @@ async function postChatMessage(body) {
 const MAX_CHAT_IMAGES = 10;
 const MAX_VOICE_SECONDS = 5 * 60;
 
+// A file as a data url: `done` settles to it, or to null when the file
+// cannot be read or the read is stopped.
+function readDataUrl(blob) {
+  const reader = new FileReader();
+  const done = new Promise(resolve => {
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reader.onabort = () => resolve(null);
+  });
+  reader.readAsDataURL(blob);
+  return { done, stop: () => reader.abort() };
+}
+
+// The pictures waiting in the composer. Each has its place from the pick on
+// and its dataUrl once the file is read, which on a phone can take seconds.
+// One that cannot be read keeps its place, marked, until it is taken out.
+function usePictures() {
+  const [pictures, setPictures] = React.useState([]); // [{name, dataUrl, failed, removed, done, stop}], in send order
+  const add = (file, name) => {
+    const read = readDataUrl(file);
+    const p = { name, dataUrl: null, failed: false, removed: false, stop: read.stop };
+    p.done = read.done.then(url => {
+      p.dataUrl = url;
+      p.failed = !url;
+      setPictures(list => list.slice());
+    });
+    setPictures(list => (list.length >= MAX_CHAT_IMAGES ? list : [...list, p]));
+  };
+  const remove = (p) => {
+    p.removed = true;
+    p.stop();
+    setPictures(list => list.filter(x => x !== p));
+  };
+  const clear = (sent) => setPictures(list => list.filter(x => !sent.includes(x)));
+  return { pictures, add, remove, clear };
+}
+
+// The data urls of these pictures once every one is read, without those
+// taken out meanwhile; null when one could not be read.
+async function picturesRead(pictures) {
+  await Promise.all(pictures.map(p => p.done));
+  const kept = pictures.filter(p => !p.removed);
+  return kept.every(p => p.dataUrl) ? kept.map(p => p.dataUrl) : null;
+}
+
 // The recording format: Opus in WebM where the browser has it, else the
 // first one it can record, else its own default (null).
 function voiceMimeType(Recorder) {
@@ -897,7 +941,8 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
   const closeViewer = React.useCallback(() => setViewer(null), []);
   React.useEffect(() => { if (!mediaShown) setViewer(null); }, [mediaShown]);
 
-  const [attachments, setAttachments] = React.useState([]); // [{dataUrl, name}], in send order
+  const { pictures: attachments, add: addAttachment, remove: removeAttachment,
+          clear: clearAttachments } = usePictures();
   const [replyingTo, setReplyingTo] = React.useState(null);  // {id, user, snippet}
   const fileInputRef = React.useRef(null);
 
@@ -910,10 +955,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
     if (f.size > 8 * 1024 * 1024) {
       setError("image too large (>8 MB)"); return;
     }
-    const reader = new FileReader();
-    reader.onload = () => setAttachments(list => list.length >= MAX_CHAT_IMAGES ? list
-      : [...list, { dataUrl: reader.result, name: f.name || label || "image" }]);
-    reader.readAsDataURL(f);
+    addAttachment(f, f.name || label || "image");
   };
   // Several at once (a pick, a paste, a drop): as many as still fit.
   const acceptImageFiles = (files, label) => {
@@ -922,7 +964,6 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
     if (list.length > room) setError(`at most ${MAX_CHAT_IMAGES} pictures in one message`);
     list.slice(0, Math.max(0, room)).forEach(f => acceptImageFile(f, label));
   };
-  const removeAttachment = (at) => setAttachments(list => list.filter((_, i) => i !== at));
   const onFile = (e) => {
     acceptImageFiles(e.target.files);
     e.target.value = "";
@@ -963,7 +1004,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
   // it waits in the composer as a player with its length, to be sent or
   // discarded; the server transcribes it.
   const [recording, setRecording] = React.useState(null);  // {seconds} while the mic is open
-  const [voice, setVoice] = React.useState(null);          // {dataUrl, url, seconds}
+  const [voice, setVoice] = React.useState(null);          // {done, url, seconds}
   const recorderRef = React.useRef(null);                  // {recorder, stream, chunks, started, timers}
   const startingRef = React.useRef(false);                 // the browser is asking for the microphone
   const downRef = React.useRef(down);
@@ -1014,12 +1055,9 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
       const seconds = Math.min(MAX_VOICE_SECONDS, Math.round((Date.now() - rec.started) / 1000));
       const blob = new Blob(rec.chunks, { type: recorder.mimeType || mime || "audio/webm" });
       if (!blob.size) { setError("nothing was recorded"); return; }
-      const reader = new FileReader();
-      reader.onload = () => {
-        discardVoice();
-        setVoice({ dataUrl: reader.result, url: URL.createObjectURL(blob), seconds });
-      };
-      reader.readAsDataURL(blob);
+      const { done } = readDataUrl(blob);
+      discardVoice();
+      setVoice({ done, url: URL.createObjectURL(blob), seconds });
     };
     recorder.start();
     setError(null);
@@ -1053,10 +1091,17 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
     setSending(true);
     try {
       const body = { cousin: c.slug, user: chatUser, message: text };
+      if (voice) {
+        body.audio = await voice.done;
+        if (!body.audio) { setError("could not read the voice message"); return; }
+      }
+      // last, so that one taken out until the post is left out
+      const images = await picturesRead(attachments);
+      if (!images) { setError("a picture could not be read: take it out, or pick it again"); return; }
+      if (!text && !images.length && !voice) return;   // the only picture was taken out
       // one picture goes as `image`, as it always has; several as `images`
-      if (attachments.length === 1) body.image = attachments[0].dataUrl;
-      else if (attachments.length > 1) body.images = attachments.map(a => a.dataUrl);
-      if (voice) body.audio = voice.dataUrl;
+      if (images.length === 1) body.image = images[0];
+      else if (images.length > 1) body.images = images;
       if (replyingTo) body.reply_to = replyingTo;
       const res = await postChatMessage(body);
       if (!res.ok) {
@@ -1065,9 +1110,9 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
       }
       setError(null);
       setDraft("");
-      setAttachments([]);
+      clearAttachments(attachments);   // one dropped on the box meanwhile stays
       discardVoice();
-      setReplyingTo(null);
+      setReplyingTo(r => (r === replyingTo ? null : r));   // one picked meanwhile stays
       atBottomRef.current = true;
       // Collapse the textarea back to single-line height after send.
       if (textareaRef.current) textareaRef.current.style.height = "36px";
@@ -1225,6 +1270,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
               </div>
             </div>
             <button className="btn danger" style={{ fontSize: 10, padding: "2px 6px" }}
+                    disabled={sending}
                     onClick={() => setReplyingTo(null)}>x</button>
           </div>
         )}
@@ -1232,9 +1278,11 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
           <div className="chat-attach-strip">
             {attachments.map((a, i) => (
               <div key={i} className="chat-attach-thumb" title={a.name || "image"}>
-                <img src={a.dataUrl} alt="" />
+                {a.dataUrl ? <img src={a.dataUrl} alt="" />
+                  : <span className={`chat-attach-wait${a.failed ? " failed" : ""}`}>
+                      {a.failed ? "not read" : "loading"}</span>}
                 <button className="btn danger" title="remove this picture"
-                        onClick={() => removeAttachment(i)}>x</button>
+                        onClick={() => removeAttachment(a)}>x</button>
               </div>
             ))}
             {attachments.length > 1 && (
@@ -1253,6 +1301,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
                 <audio src={voice.url} controls preload="metadata" className="chat-media-audio" />
                 <span className="chat-voice-length">{fmtVoiceSeconds(voice.seconds)}</span>
                 <button className="btn danger" style={{ fontSize: 10, padding: "2px 6px" }}
+                        disabled={sending}
                         title="discard the voice message" onClick={discardVoice}>x</button>
               </React.Fragment>
             )}

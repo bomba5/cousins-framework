@@ -876,14 +876,14 @@ class ComposerPicturesAndVoice(unittest.TestCase):
                       self.body)
         self.assertIn("const MAX_CHAT_IMAGES = 10;", self.chat)
         self.assertIn("attachments.map((a, i) =>", self.body)
-        self.assertIn("removeAttachment(i)", self.body)
+        self.assertIn("removeAttachment(a)", self.body)
 
     def test_one_picture_is_sent_as_image_and_several_as_images(self):
-        self.assertIn("if (attachments.length === 1) body.image = attachments[0].dataUrl;",
+        self.assertIn("if (images.length === 1) body.image = images[0];",
                       self.body)
-        self.assertIn("else if (attachments.length > 1) body.images = attachments.map(a => a.dataUrl);",
+        self.assertIn("else if (images.length > 1) body.images = images;",
                       self.body)
-        self.assertIn("if (voice) body.audio = voice.dataUrl;", self.body)
+        self.assertIn("body.audio = await voice.done;", self.body)
         self.assertIn("(!draft.trim() && !attachments.length && !voice)", self.body)
 
     def test_the_mic_records_with_a_preview_and_a_time_limit(self):

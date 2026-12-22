@@ -3,6 +3,19 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.27.2 - 2026-12-22
+
+### Fixed
+
+- **`cousin-upgrade --switch` works in a venv made by uv.** Such a venv has no
+  pip, so the switch moved the checkout, failed at the install and restarted
+  nothing. It now installs with `uv pip install`. With no uv on `PATH` either,
+  it is refused before anything moves. The switch runs the code you upgrade
+  from, so the first upgrade it helps is the one after this release.
+- **A failed install shows the command that failed,** so you can run it by hand.
+  It is quoted for the shell, in the plan and the rollback too: with `--deps`,
+  zsh refused the brackets in `-e <checkout>[mcp,sdk]`.
+
 ## 4.27.1 - 2026-12-22
 
 ### Fixed

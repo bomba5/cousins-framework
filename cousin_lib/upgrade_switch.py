@@ -7,14 +7,16 @@ The switch, once the plan is computed (upgrade.build_plan, after a
 
 1. Refused before anything moves (exit 2): tracked changes in the
    checkout; a dependency change without --deps; a venv whose python
-   does not import cousin_lib from the checkout being upgraded.
+   does not import cousin_lib from the checkout being upgraded; a venv
+   without pip when there is no uv on PATH either.
 2. data/upgrade.json records FROM (version, commit, branch) and TO.
 3. `git checkout --detach <TO commit>` in that checkout. A branch HEAD
    was on is left where it was, so FROM stays one checkout away.
 4. `<python> -m pip install --no-deps -e <checkout>` (with --deps, pip
    also installs the dependencies, and `-e <checkout>[<extras>]` names
    the extras the venv has, so an extra's moved pin is installed too)
-   into the venv this command runs in.
+   into the venv this command runs in. A venv without pip (uv makes them
+   so) gets the same from `uv pip install --python <python>`.
 5. A fresh interpreter of that venv must import cousin_lib at TO's
    version from the checkout; with --deps, every exact (==) pin of the
    dependencies and of those extras must be the installed version.
@@ -51,8 +53,10 @@ caller's own runner last), each through the supervisor (`stop` then
   empty (it is no cousin's call). It waits for the caller's turn to end
   like any busy runner, then records its result in data/upgrade.json.
 """
+import importlib.util
 import json
 import os
+import shlex
 import shutil
 import subprocess
 import sys
@@ -141,6 +145,10 @@ class Ops:
         except (OSError, subprocess.SubprocessError) as err:
             return 1, "", str(err)
         return r.returncode, r.stdout, r.stderr
+
+    def can_install(self):
+        """Whether pip_argv has a pip or a uv to run."""
+        return can_install()
 
     def pip_install(self, deps, extras=()):
         """(returncode, the output's last lines) of pip_argv."""
@@ -244,14 +252,25 @@ class Ops:
         return time.time()
 
 
+def has_pip():
+    """Whether the venv this command runs in has pip."""
+    return importlib.util.find_spec("pip") is not None
+
+
+def can_install():
+    return has_pip() or bool(shutil.which("uv"))
+
+
 def pip_argv(python, checkout, deps, extras=()):
     """pip install -e of the checkout; with --deps, with the extras the
     venv has, so their pins move too (an extra left out keeps its old
-    version)."""
+    version). uv's when the venv has no pip and there is a uv."""
     target = str(checkout)
     if deps and extras:
         target += "[%s]" % ",".join(extras)
-    return [str(python), "-m", "pip", "install", "--quiet"] \
+    uv = None if has_pip() else shutil.which("uv")
+    return ([uv, "pip", "install", "--python", str(python)] if uv
+            else [str(python), "-m", "pip", "install"]) + ["--quiet"] \
         + ([] if deps else ["--no-deps"]) + ["-e", target]
 
 
@@ -278,7 +297,7 @@ def rollback(plan, python, deps=False, extras=()):
     return {"command": "cousin-upgrade --switch --to %s%s --yes"
                        % (sha[:12], " --deps" if plan["dependencies"] else ""),
             "by_hand": ["git -C %s %s" % (checkout, to_from),
-                        " ".join(pip_argv(python, checkout, deps, extras)),
+                        shlex.join(pip_argv(python, checkout, deps, extras)),
                         "cousin-upgrade --restart --yes (or: systemctl"
                         " --user restart cousin-supervisor.service)"]}
 
@@ -530,7 +549,7 @@ def expect_of(plan):
 def preflight(plan, ops, *, deps=False):
     """Why the switch is refused before anything moves, or None: tracked
     changes, a dependency change without --deps, a venv that does not
-    import cousin_lib from this checkout."""
+    import cousin_lib from this checkout, nothing to install with."""
     if plan["dirty"] and not at_target(plan):
         return ("the checkout has tracked changes (%s): commit or drop them"
                 " first; nothing switched" % ", ".join(plan["dirty"]))
@@ -547,6 +566,10 @@ def preflight(plan, ops, *, deps=False):
         return ("%s imports cousin_lib from %s, not from the checkout being"
                 " upgraded (%s); nothing switched"
                 % (ops.python, found.get("checkout"), plan["checkout"]))
+    if not ops.can_install():
+        return ("the venv of %s has no pip, and there is no uv on PATH to"
+                " install with: put uv on PATH, or add pip with `%s -m"
+                " ensurepip`; nothing switched" % (ops.python, ops.python))
     return None
 
 
@@ -618,12 +641,12 @@ def run_switch(plan, ops, *, deps=False, restart=True,
             t["ref"], t["commit"], "; the branch %s stays at %s"
             % (f["branch"], (f.get("sha") or "")[:12]) if f.get("branch")
             else ""))
+    command = shlex.join(pip_argv(ops.python, ops.checkout, deps, extras))
     rc, out = ops.pip_install(deps, extras)
     if rc != 0:
-        step("install", "failed", "pip: %s" % (out or "exit %d" % rc))
+        step("install", "failed", "%s: %s" % (command, out or "exit %d" % rc))
         return result
-    step("install", "done", " ".join(pip_argv(ops.python, ops.checkout, deps,
-                                              extras)))
+    step("install", "done", command)
     try:
         found = ops.probe()
     except SwitchError as err:
@@ -635,7 +658,7 @@ def run_switch(plan, ops, *, deps=False, restart=True,
         step("check", "failed", "a fresh %s imports %s" % (ops.python, bad))
         return result
     if deps and found.get("unmet"):
-        step("check", "failed", "pip left pins unmet: %s"
+        step("check", "failed", "the install left pins unmet: %s"
              % "; ".join(found["unmet"]))
         return result
     step("check", "done", "a fresh interpreter imports %s from %s"
@@ -719,9 +742,11 @@ def render_switch_plan(plan, *, deps=False, fetched=None, restart=True):
                                                       refused))
     # not probed for a plan: the extras the venv has are named at the switch
     extras = ["<the extras the venv has, if any>"]
-    pip = " ".join(pip_argv(sw["python"], plan["checkout"], deps, extras))
+    pip = shlex.join(pip_argv(sw["python"], plan["checkout"], deps, extras))
     refused = "  [refused now: dependencies changed, --deps installs them]" \
         if plan["dependencies"] and not deps and not at_target(plan) else ""
+    if not can_install():
+        refused += "  [refused now: no pip in the venv, no uv on PATH]"
     say("  2. %s%s" % (pip, refused))
     say("  3. check: a fresh %s imports cousin_lib %s from %s"
         % (sw["python"], t["version"], plan["checkout"]))

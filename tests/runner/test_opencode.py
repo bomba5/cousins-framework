@@ -895,6 +895,52 @@ class TestTurns(OpencodeCase):
         self.assertEqual(len(self.prompts()), 3)            # b sent again
         self.assertEqual(self.factory.fake.aborts, [r.opencode_session])
 
+    def _held(self, r):
+        """Another process's write on the inbox, held until the returned
+        function is called."""
+        writer = sqlite3.connect(r.inbox.path, isolation_level=None, check_same_thread=False)
+        self.addCleanup(writer.close)
+        writer.execute("BEGIN IMMEDIATE")
+        return lambda: writer.execute("ROLLBACK")
+
+    def test_an_interrupt_on_a_held_store_never_fails_the_turn(self):
+        # the interrupt's claim met "database is locked": it closed failed "no
+        # turn was running", and the turn's own row stayed claimed for good
+        r = self.started(self.runner([[("text", "working"), ("HANG",)]]))
+        a = r.enqueue(_op("first"))
+        self.assertTrue(_wait(lambda: "text" in self.kinds(r) or r.state() == "running"))
+        real, look = r.inbox.open_rows, []
+        r.inbox.open_rows = lambda source: real(source) if look else []
+        stop = r.enqueue(Item("system", "interrupt", "stop", sender="Priya"))
+        release = self._held(r)
+        look.append(1)
+        busy = lambda: [p["ongoing"] for p in self.payloads(r, "system")
+                        if p.get("subtype") == "store_busy"]
+        self.assertTrue(_wait(lambda: busy() == [True]))
+        self.assertEqual(r.state(), "running")
+        release()
+        self.assertTrue(_wait(lambda: self.outcome(r, stop) and self.outcome(r, a)))
+        self.assertEqual((self.outcome(r, stop), self.outcome(r, a)), ("delivered", "delivered"))
+        self.assertTrue(self.payloads(r, "result")[0]["interrupted"])
+        self.assertEqual(self.payloads(r, "error"), [])
+        self.assertEqual(busy(), [True, False])
+
+    def test_a_result_on_a_held_store_closes_its_row_when_the_store_is_free(self):
+        r = self.started(self.runner([[("text", "answer")]]))
+        real, held = r.stream.append, []
+
+        def append(kind, payload):
+            if kind == "result" and not held:
+                held.append(self._held(r))      # the close comes right after it
+            return real(kind, payload)
+        with mock.patch.object(r.stream, "append", append):
+            a = r.enqueue(_op("first"))
+            self.assertTrue(_wait(lambda: held and r.state() == "idle"))
+        self.assertEqual(r.inbox.get(a.inbox_id)["state"], "claimed")
+        held[0]()
+        self.assertTrue(_wait(lambda: self.outcome(r, a) == "delivered"))
+        self.assertEqual(self.payloads(r, "error"), [])
+
     def test_interrupt_in_process_aborts_the_running_turn_only(self):
         r = self.started(self.runner([[("HANG",)]]))
         self.assertFalse(r.interrupt())

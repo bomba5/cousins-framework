@@ -18,7 +18,8 @@ from pathlib import Path
 from cousin_lib.crashpoint import crashpoint
 from cousin_lib.delivery import DELIVERED, FAILED, QUEUED, Item
 from cousin_lib.runner import cost_cap, wake
-from cousin_lib.runner.base import INTERRUPT, NO_TURN, Receipt, StoreBusy, folds_into_turn
+from cousin_lib.runner.base import (FOLDED_KINDS, FOLDED_SOURCE, INTERRUPT, NO_TURN, Receipt,
+                                    StoreBusy)
 from cousin_lib.runner.inbox import Inbox
 from cousin_lib.runner.state import StateMachine
 from cousin_lib.runner.stream import EventStream
@@ -158,17 +159,17 @@ class FakeRunner:
         """Claim operator/person/peer chat rows that arrived during the turn
         (they are folded into it and closed by its result).
         The caller folds only while the turn is live: never once an
-        interrupt is asked (`base.folds_into_turn`)."""
+        interrupt is asked (`base.FOLDED_KINDS`)."""
         with self._lock:
             if self._interrupt.is_set():
                 return
-            rows = self.inbox.claim(limit=10, claimant=self.session_id)
+            rows = self.inbox.claim(limit=10, claimant=self.session_id, kinds=FOLDED_KINDS,
+                                    source=FOLDED_SOURCE)
         for row in rows:
-            if row["source"] != INTERRUPT and folds_into_turn(row["source"], row["thread_id"]) \
-                    and not self._interrupt.is_set():
+            if not self._interrupt.is_set():
                 consumed.append(row)
                 self.turn.add(row)
-            else:                  # an interrupt row is _take_interrupts'
+            else:
                 self.inbox.requeue(row["id"])
 
     def _take_interrupts(self):

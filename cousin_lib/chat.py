@@ -327,6 +327,32 @@ def login_marker(home):
     return " %s (account %s on %s)" % (label, data.get("account"), data.get("host"))
 
 
+def stopped_since(home):
+    """When a `stop` put the runner at `home` down (its hold's ISO time, ""
+    when the hold names none), or None for a cousin no stop holds."""
+    from cousin_lib import supervisor
+    try:
+        return (supervisor.held_path(home).read_text().split() or [""])[0]
+    except OSError:
+        return None
+
+
+def unread_note(target):
+    """Why the message just stored for the local cousin `target` is not read
+    now, or None while its runner is up. A message to a stopped cousin is
+    kept, never refused; its sender must not take the "ok" for an answer on
+    its way."""
+    from cousin_lib import delivery
+    since = stopped_since(target.home)
+    if since is not None:
+        return ("%s is stopped%s: the message waits unread until someone starts it"
+                % (target.slug, " since " + since if since else ""))
+    if not delivery.is_alive(target.home):
+        return ("%s is not running now: the message waits unread until its runner is up"
+                % target.slug)
+    return None
+
+
 def list_peers(fw, self_slug):
     rows = [c for c in fw.list_cousins() if c.peer_visible]
     me = next((c for c in fw.list_cousins() if c.slug == self_slug), None)
@@ -398,7 +424,9 @@ def send_message(fw, sender, dest_slug, text, policy=None, display_name=None,
             from cousin_lib.server.netguard import NetGuard
             guard = NetGuard.from_config(fw.root)
         return _post_external(target, payload, guard, root=fw.root, sender_slug=sender.slug)
-    return deliver_to(target, payload)
+    result = deliver_to(target, payload) or {}
+    note = unread_note(target)
+    return dict(result, note=note) if note else result
 
 
 def deliver_to(target, payload, key=None):
@@ -461,8 +489,11 @@ def chat_main(argv=None):
             marker = " (self)" if c.slug == sender.slug else ""
             kind = delivery._runner_kind(c.home) or (
                 "worker" if c.type == "worker" else "none")
-            print("%-12s kind=%-8s%s%s" % (c.slug, kind, marker,
-                                           login_marker(c.home)))
+            since = stopped_since(c.home)
+            stopped = "" if since is None else (" STOPPED (since %s)" % since if since
+                                                else " STOPPED")
+            print("%-12s kind=%-8s%s%s%s" % (c.slug, kind, marker, stopped,
+                                             login_marker(c.home)))
         for p in external:
             print("%-12s url=%s (external)" % (p.slug, p.url))
         return 0
@@ -488,6 +519,8 @@ def chat_main(argv=None):
         return 1
     out = {"ok": True, "to": args.slug, "id": (result or {}).get("id")}
     if (result or {}).get("queued"):
-        out.update(queued=True, msg_id=result.get("msg_id"), note=result.get("note"))
+        out.update(queued=True, msg_id=result.get("msg_id"))
+    if (result or {}).get("note"):
+        out["note"] = result["note"]
     print(json.dumps(out, sort_keys=True))
     return 0

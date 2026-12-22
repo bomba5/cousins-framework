@@ -63,6 +63,40 @@ class TestSendMessage(HermeticCase):
         self.assertEqual((source, state), ("chat", "queued"))
         self.assertIn("the tins moved", body)
 
+    def test_the_sender_is_told_when_nobody_reads_the_message(self):
+        # a stopped cousin's messages piled up for days behind a plain "ok"
+        from cousin_lib import supervisor
+        home = self.root / "cousins" / "testa"
+        with mock.patch("cousin_lib.delivery.is_alive", return_value=True):
+            self.assertNotIn("note", chat.send_message(self.fw, self.sender, "testa", "one"))
+        with mock.patch("cousin_lib.delivery.is_alive", return_value=False):
+            result = chat.send_message(self.fw, self.sender, "testa", "two")
+        self.assertIn("testa is not running now", result["note"])
+        supervisor.hold(home, "console")
+        since = chat.stopped_since(home)
+        result = chat.send_message(self.fw, self.sender, "testa", "three")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["note"], "testa is stopped since %s: the message waits unread"
+                         " until someone starts it" % since)
+        self.assertEqual([m for _u, m in _messages(home)], ["one", "two", "three"])   # kept
+        supervisor.release(home)
+        self.assertIsNone(chat.stopped_since(home))
+
+    def test_the_command_says_it_and_the_list_marks_it(self):
+        import io
+        import json
+        from cousin_lib import supervisor
+        supervisor.hold(self.root / "cousins" / "testa", "console")
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {"COUSIN_HOME": str(self.root / "cousins" / "wren")}), \
+                contextlib.redirect_stdout(out):
+            self.assertEqual(chat.chat_main(["send", "testa", "hello"]), 0)
+            self.assertEqual(chat.chat_main(["list"]), 0)
+        sent, *listed = out.getvalue().splitlines()
+        self.assertIn("testa is stopped since ", json.loads(sent)["note"])
+        self.assertTrue(any(l.startswith("testa ") and " STOPPED (since 20" in l for l in listed))
+        self.assertFalse(any(l.startswith("wren ") and "STOPPED" in l for l in listed))
+
     def test_the_outbound_filter_still_runs_first(self):
         from cousin_lib.outbound_filter import FilterBlocked, OutboundPolicy
         (self.root / "config" / "outbound-filter.json").write_text('{"terms": ["zorblatt"]}')

@@ -13,18 +13,26 @@ from typing import Iterator, Protocol
 from cousin_lib.delivery import Item, parse_thread
 
 
+# A live turn's look at the inbox runs on the path that reads the model's
+# messages. It waits this long for a store another writer holds, then
+# leaves it alone for the pause, so the messages keep moving: the SDK
+# buffers 100 of them, and a full buffer stops its hooks.
+LOOK_WAIT_S = 1.0
+LOOK_PAUSE_S = 2.0
+
+
 class StoreBusy:
-    """An idle claim that failed on a store another writer holds:
-    sqlite's "database is locked" or "busy", after the connection's own
-    busy timeout (a saturated disk can hold a write that long). It is
-    transient, not the runner failing: the runner stays idle and claims
-    again, and the stream says it once per episode (`system` `store_busy`,
-    ongoing) and once when a claim gets through (with how long it took),
-    never `errored` every backoff."""
+    """A store another writer holds: sqlite's "database is locked" or
+    "busy", after the connection's own busy timeout (a saturated disk can
+    hold a write that long). It is transient, not the runner failing: the
+    runner goes on and tries again, and the stream says it once per
+    episode (`system` `store_busy`, ongoing) and once when a write gets
+    through (with how long it took), never `errored` every backoff."""
 
     def __init__(self, stream):
         self.stream = stream
         self.since = None
+        self.failed_at = 0.0
 
     @staticmethod
     def is_busy(exc):
@@ -36,14 +44,22 @@ class StoreBusy:
         time; False for any other failure, which stays the caller's."""
         if not self.is_busy(exc):
             return False
+        self.failed_at = time.monotonic()
         if self.since is None:
             self.since = time.monotonic()
             self.stream.append("system", {"subtype": "store_busy", "ongoing": True,
                                           "error": "%s: %s" % (type(exc).__name__, exc)})
         return True
 
+    def pausing(self):
+        """True for LOOK_PAUSE_S after a failure: a live turn does not
+        look now."""
+        return self.since is not None and time.monotonic() - self.failed_at < LOOK_PAUSE_S
+
     def claimed(self):
-        """A claim got through: the episode, if one ran, ends."""
+        """A write got through, or nothing waits for the store any more:
+        the episode, if one ran, ends. A look that found nothing took no
+        lock, so it says nothing about the store."""
         if self.since is not None:
             self.stream.append("system", {"subtype": "store_busy", "ongoing": False,
                                           "seconds": round(time.monotonic() - self.since, 1)})
@@ -102,15 +118,19 @@ SURFACE_KINDS = ("operator", "person")
 # talking with the cousin through it (a player in a game), who waits on the
 # answer as an operator does.
 # Only `source == "chat"` folds, so a reaction on an operator thread waits.
+# A live turn claims by these two (`Inbox.claim`'s kinds and source): a row
+# that waits for the next turn is never taken and handed back at every poll,
+# which cost two commits each time for as long as the turn ran.
 FOLDED_KINDS = SURFACE_KINDS + ("peer", "channel")
+FOLDED_SOURCE = "chat"
 
 # The interrupt a process without the runner object asks for
 # (the console's interrupt route, and any process that enqueues one; not
-# cousin-watch): an inbox row the fold hands back (requeue) rather than
-# folding, and that SdkRunner._take_interrupts() takes during a live turn
-# (gated by the class attribute `takes_interrupts`), closing it
-# `delivered`; claimed at a turn boundary with no live turn running, it
-# is closed `failed` with NO_TURN and never runs as a turn.
+# cousin-watch): an inbox row the fold never takes, and that
+# SdkRunner._take_interrupts() takes during a live turn (gated by the
+# class attribute `takes_interrupts`), closing it `delivered`; claimed at
+# a turn boundary with no live turn running, it is closed `failed` with
+# NO_TURN and never runs as a turn.
 INTERRUPT = "interrupt"
 NO_TURN = "no turn was running"
 
@@ -122,7 +142,7 @@ def folds_into_turn(source, thread_id):
     is live: never once an interrupt is requested, never after the
     turn's result was read (spec, "The store is the bus")."""
     kind, _ = parse_thread(thread_id)
-    return source == "chat" and kind in FOLDED_KINDS
+    return source == FOLDED_SOURCE and kind in FOLDED_KINDS
 
 
 def priority(source, thread_id):

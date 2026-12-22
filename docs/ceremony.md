@@ -80,8 +80,8 @@ contract.
 ## The state digest
 
 **Costs.** One model turn at the start of every new session that has state
-to carry (a `STATUS.md` or a `data/handoff.md`). The digest is at most 31,400
-characters (about 7,850 tokens): 8000 tokens at 4 characters each, less 600
+to carry (a `STATUS.md` or a `data/handoff.md`). The digest is at most 35,400
+characters (about 8,850 tokens): 9000 tokens at 4 characters each, less 600
 characters kept for its header (`DIGEST_MAX_CHARS` in
 `cousin_lib/runner/prompt.py`, `TOTAL_MAX_CHARS` and `LAYER_BUDGETS` in
 `cousin_lib/boot.py`). Each layer has a floor and a ceiling, in characters:
@@ -89,10 +89,10 @@ characters kept for its header (`DIGEST_MAX_CHARS` in
 | layer | floor | ceiling |
 |---|---|---|
 | operator calibration | 3,200 | 8,000 |
-| active state (STATUS.md open loops, the handoff) | 2,000 | 6,000 |
+| active state (STATUS.md open loops, the handoff) | 4,000 | 12,000 |
 | tool trace summary (last 24 hours) | 2,000 | 6,000 |
 | memories | 4,000 | 16,000 |
-| shared reference | 1,600 | 6,000 |
+| shared reference | 1,600 | 8,000 |
 
 Over the total, layers are cut to their floor in this order until it fits:
 memories, trace summary, calibration, active state, shared reference. [lifecycle](reference/lifecycle.md#the-boot-packet) describes

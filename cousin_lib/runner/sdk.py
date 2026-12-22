@@ -48,9 +48,9 @@ from cousin_lib.delivery import DELIVERED, FAILED, QUEUED, DeliveryError, Item, 
 from cousin_lib.runner import (approve, auth, config_watch, cost_cap, envelope, extract, hooks,
                                memory_watch, restart_note, rollover, tool_faults, tool_ledger,
                                tools, wake)
-from cousin_lib.runner.base import (INTERRUPT, NO_TURN, SURFACE_KINDS, Receipt, RunnerError, StoreBusy,
-                                     folds_into_turn)
-from cousin_lib.runner.inbox import Inbox
+from cousin_lib.runner.base import (FOLDED_KINDS, FOLDED_SOURCE, INTERRUPT, LOOK_WAIT_S, NO_TURN,
+                                    SURFACE_KINDS, Receipt, RunnerError, StoreBusy)
+from cousin_lib.runner.inbox import RunnerInbox
 from cousin_lib.runner.policy import Policy
 from cousin_lib.runner.state import StateMachine
 from cousin_lib.runner.stream import EventStream
@@ -398,6 +398,10 @@ SERVED_RECORD = 2   # runner-served.json's format: 2 lists the servers itself (4
 # that long lets it fill, after which its reader answers no hook.
 STALL_REPORT_S = 30.0
 STALL_CHECK_S = 5.0
+# A thinking model sends an empty `thinking_tokens` message per chunk: four
+# of five lines of a stream file. The first of a run is recorded (the pane's
+# "thinking" starts there), then one this often, the sign it still thinks.
+THINKING_TICK_S = 10.0
 
 class SdkRunner:
     kind = "sdk"          # what runner/status.py reports (the `runner` event)
@@ -483,10 +487,10 @@ class SdkRunner:
         self.client_factory = client_factory or _default_factory
         self.session_id = "sdk-%s%s" % ("" if session == PRIMARY else session + "-",
                                         uuid.uuid4().hex[:8])
-        self.inbox = Inbox(self.home)
         self.stream = EventStream(self.home, self.session_id)
         self._faults = tool_faults.Watch(self.home, self.session_id)
         self._store_busy = StoreBusy(self.stream)
+        self.inbox = RunnerInbox(self.home, self._store_busy)
         self.machine = StateMachine(on_change=self._on_state)
         self.turn = Turn()
         self._lock = threading.Lock()
@@ -528,6 +532,7 @@ class SdkRunner:
         self._lane = "unknown"   # from the last session_init's apiKeySource
         self._failures = 0       # consecutive failed turns
         self._backed_off = 0     # the failure count the last backoff was for
+        self._last_tick = None   # when the thinking run on now was last recorded
         self._last_fold = 0.0    # when the live turn last looked for rows to fold
         self._open_tools = set()  # the live turn's tool_use ids with no tool_result yet
         self._waits = []         # the turn's long waits in progress
@@ -1360,14 +1365,20 @@ class SdkRunner:
         return {"state": self.machine.state, "thread_kinds": kinds,
                 "since": started if active else None}
 
-    def _claim(self, limit):
-        """The rows this session may take: its kinds only. None
-        once a stop was asked for: a claim
-        the stop raced goes straight back to the queue."""
+    def _claim(self, limit, *, folding=False):
+        """The rows this session may take: its kinds only, and of them only
+        what folds into a live turn when `folding`, which waits LOOK_WAIT_S
+        for the store. None once a stop was asked for: a claim the stop raced
+        goes straight back to the queue."""
         if self._stopping.is_set():
             return []
-        rows = self.inbox.claim(limit=limit, claimant=self.session_id,
-                                kinds=self.claim_kinds, exclude_kinds=self.exclude_kinds)
+        kinds, source = self.claim_kinds, None
+        if folding:
+            kinds = [k for k in FOLDED_KINDS if kinds is None or k in kinds]
+            source = FOLDED_SOURCE
+        rows = self.inbox.claim(limit=limit, claimant=self.session_id, kinds=kinds,
+                                exclude_kinds=self.exclude_kinds, source=source,
+                                wait_s=LOOK_WAIT_S if folding else None)
         if rows and self._stopping.is_set():
             for row in rows:
                 self.inbox.requeue(row["id"])
@@ -1805,6 +1816,7 @@ class SdkRunner:
                 # for the fresh start, which a stop before it leaves to the
                 # next start (the old id on file takes the lost-resume path)
                 await self._flush_session()
+            await asyncio.to_thread(self.inbox.last_try)
             await self._disconnect()
 
     @contextlib.contextmanager
@@ -2033,13 +2045,24 @@ class SdkRunner:
         """Operator, person, peer and channel chat that arrived during the
         live turn is handed to the turn's writer, each through
         `_send_later`, never awaited here; a row that cannot be rendered is
-        failed and the rest of the claim folds on; anything else goes back
-        to the queue (`base.FOLDED_KINDS` says why)."""
-        rows = self._claim(10)
+        failed and the rest of the claim folds on; anything else stays
+        queued (`base.FOLDED_KINDS` says why). A store another writer
+        holds costs this look, never the turn: the rows stay queued and a
+        look after the pause claims them."""
+        if self._store_busy.pausing():
+            return
+        try:
+            # off the loop: a held store keeps the claim waiting (LOOK_WAIT_S),
+            # and the reader and the hooks must run meanwhile
+            rows = await asyncio.to_thread(self._claim, 10, folding=True)
+        except Exception as exc:  # noqa: BLE001 - only a busy store is waited out
+            if self._store_busy.failed(exc):
+                return
+            raise
+        if rows:
+            self._store_busy.claimed()
         for i, row in enumerate(rows):
-            if row["source"] == INTERRUPT or self._interrupt_requested \
-                    or not folds_into_turn(row["source"], row["thread_id"]):
-                # an interrupt row is _take_interrupts' (it runs every poll)
+            if self._interrupt_requested:       # asked for while the claim ran
                 self.inbox.requeue(row["id"])
                 continue
             # handed to the writer, never awaited here: this runs on the
@@ -2078,18 +2101,34 @@ class SdkRunner:
         as the in-process path records it and goes on; the turn is then
         not marked interrupted."""
         if not self.takes_interrupts or not (self._live or self._carrying) \
-                or self.machine.state not in LIVE_STATES:
+                or self.machine.state not in LIVE_STATES or self._store_busy.pausing():
             return
         # read off the loop: at poll_s for the whole turn, and a busy
-        # inbox waits up to sqlite's lock timeout, which must not freeze the
-        # reader, the hooks and the stall watch with it
-        rows = await asyncio.to_thread(self.inbox.open_rows, INTERRUPT)
+        # inbox waits (LOOK_WAIT_S), which must not freeze the reader, the
+        # hooks and the stall watch with it. A store another writer holds:
+        # still queued, and a look after the pause takes it.
+        try:
+            rows = await asyncio.to_thread(self.inbox.open_rows, INTERRUPT)
+        except Exception as exc:  # noqa: BLE001 - only a busy store is waited out
+            if self._store_busy.failed(exc):
+                return
+            raise
         if not rows or not (self._live or self._carrying) \
                 or self.machine.state not in LIVE_STATES:
             return
         for row in rows:
-            if row["state"] != "queued" or \
-                    self.inbox.claim_id(row["id"], claimant=self.session_id) is None:
+            if row["state"] != "queued":
+                continue
+            try:
+                taken = await asyncio.to_thread(self.inbox.claim_id, row["id"],
+                                                claimant=self.session_id,
+                                                wait_s=LOOK_WAIT_S)
+            except Exception as exc:  # noqa: BLE001 - as above
+                if self._store_busy.failed(exc):
+                    return
+                raise
+            self._store_busy.claimed()
+            if taken is None:
                 continue
             if self._interrupt_requested:
                 self.inbox.done(row["id"], DELIVERED, "the live turn was already being interrupted")
@@ -2198,6 +2237,9 @@ class SdkRunner:
                     with self._waiting_at("fold"):
                         await fold()
                 now = time.monotonic()
+                if task.done():
+                    # it came while a fold waited on a busy store: not silence
+                    idle_deadline = max(idle_deadline, now + idle_s)
                 wait, overrun = idle_deadline - now, "no message for %.1fs%s" % (
                     idle_s, " with a tool call open" if self._open_tools else "")
                 if self.turn_timeout_s is not None:
@@ -3472,7 +3514,15 @@ class SdkRunner:
 
     def _record(self, sdk, msg, *, echo_of=None, echoes=None):
         """Every SDK message leaves at least one event (a ResultMessage's
-        is its caller's `result`)."""
+        is its caller's `result`), a run of thinking ticks one per
+        THINKING_TICK_S."""
+        if isinstance(msg, sdk.SystemMessage) and msg.subtype == "thinking_tokens":
+            now = time.monotonic()
+            if self._last_tick is not None and now - self._last_tick < THINKING_TICK_S:
+                return
+            self._last_tick = now
+        else:
+            self._last_tick = None
         if isinstance(msg, sdk.SystemMessage):
             if msg.subtype == "init":
                 d = msg.data or {}

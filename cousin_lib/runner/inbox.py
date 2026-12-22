@@ -12,12 +12,13 @@ calls `done` for every row the turn consumed.
 import json
 import os
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
 from cousin_lib.delivery import Item
-from cousin_lib.runner.base import priority
+from cousin_lib.runner.base import LOOK_WAIT_S, priority
 from cousin_lib.sqlite_util import add_columns, wal
 
 QUEUED, CLAIMED, DONE = "queued", "claimed", "done"
@@ -73,13 +74,15 @@ class Inbox:
                          " ON inbox(dedup_key) WHERE dedup_key IS NOT NULL")
 
     @contextmanager
-    def _db(self):
+    def _db(self, wait_s=None):
         """Every call opens its own connection and closes it on the way
         out (the codebase's `_db()` convention, cousin_lib/jobs.py): an
         `sqlite3.Connection` used bare as `with conn:` only guards the
         transaction, it never closes the fd, and a suite that opens one
-        per call would otherwise leak one per call."""
-        conn = sqlite3.connect(self.path, timeout=30, isolation_level=None)
+        per call would otherwise leak one per call. `wait_s`: how long a
+        write waits for another writer before "database is locked"."""
+        conn = sqlite3.connect(self.path, timeout=30 if wait_s is None else wait_s,
+                               isolation_level=None)
         wal(conn)
         try:
             yield conn
@@ -118,13 +121,17 @@ class Inbox:
             row = conn.execute("SELECT id FROM inbox WHERE dedup_key=?", (key,)).fetchone()
         return row[0] if row else None
 
-    def claim(self, *, limit=1, claimant="", kinds=None, exclude_kinds=()):
+    def claim(self, *, limit=1, claimant="", kinds=None, exclude_kinds=(), source=None,
+              wait_s=None):
         """Oldest first within priority. BEGIN IMMEDIATE takes the write
         lock before the select, so two runners (or a runner and a test)
         never claim the same row. `kinds`: only rows whose
         thread is of one of these kinds, `()` claiming nothing;
         `exclude_kinds`: never a row of these kinds. A side session claims
-        its kinds, the primary everything but them."""
+        its kinds, the primary everything but them. `source`: only rows of
+        this source (a live turn's fold takes chat). A look that finds
+        nothing takes no write lock: a runner looks several times a second,
+        and a reader never waits for another process's write."""
         claimant = claimant or "pid:%d" % os.getpid()
         where, params = "state=?", [QUEUED]
         if kinds is not None:
@@ -137,7 +144,13 @@ class Inbox:
             exclude_kinds = tuple(exclude_kinds)
             where += " AND %s NOT IN (%s)" % (_KIND_SQL, ",".join("?" * len(exclude_kinds)))
             params += exclude_kinds
-        with self._db() as conn:
+        if source is not None:
+            where += " AND source=?"
+            params.append(source)
+        with self._db(wait_s) as conn:
+            if conn.execute("SELECT 1 FROM inbox WHERE %s LIMIT 1" % where,
+                            params).fetchone() is None:
+                return []
             conn.execute("BEGIN IMMEDIATE")
             try:
                 ids = [r[0] for r in conn.execute(
@@ -160,11 +173,11 @@ class Inbox:
                 raise
         return [_row(r) for r in rows]
 
-    def claim_id(self, inbox_id, *, claimant=""):
+    def claim_id(self, inbox_id, *, claimant="", wait_s=None):
         """Claim THIS row if it is still queued; None otherwise. For a
         runner that must run a known row next (the rollover's digest),
         whatever its priority relative to the queue."""
-        with self._db() as conn:
+        with self._db(wait_s) as conn:
             cur = conn.execute("UPDATE inbox SET state=?, claimant=?, claimed_at=?"
                                " WHERE id=? AND state=?",
                                (CLAIMED, claimant, time.time(), inbox_id, QUEUED))
@@ -198,8 +211,8 @@ class Inbox:
                                 (kind, source, DONE, DELIVERED, int(limit))).fetchall()
         return [_row(r) for r in rows]
 
-    def done(self, inbox_id, outcome, detail=""):
-        with self._db() as conn:
+    def done(self, inbox_id, outcome, detail="", *, wait_s=None):
+        with self._db(wait_s) as conn:
             conn.execute(
                 "UPDATE inbox SET state=?, outcome=?, detail=?, done_at=?"
                 " WHERE id=?", (DONE, outcome, detail, time.time(), inbox_id))
@@ -226,11 +239,11 @@ class Inbox:
                 (DONE, outcome, detail, time.time(), inbox_id, QUEUED, CLAIMED))
             return cur.rowcount == 1
 
-    def requeue(self, inbox_id):
+    def requeue(self, inbox_id, *, wait_s=None):
         """Return one row to queued, clearing claim and outcome. Idempotent:
         a missing id is a no-op. Used to undo a claim without going through
         `done`, e.g. when a runner re-dispatches a row into a fresh turn."""
-        with self._db() as conn:
+        with self._db(wait_s) as conn:
             conn.execute(
                 "UPDATE inbox SET state=?, outcome=NULL, claimant='',"
                 " claimed_at=NULL, done_at=NULL WHERE id=?",
@@ -303,3 +316,65 @@ class Inbox:
             r = conn.execute("SELECT %s FROM inbox WHERE id=?"
                              % ",".join(_COLUMNS), (inbox_id,)).fetchone()
         return _row(r) if r else None
+
+
+class RunnerInbox(Inbox):
+    """The inbox in the hands of the runner that claims from it. The rows
+    it closes or puts back are its own, so a store another writer holds
+    never fails the turn over them: the write is kept and tried again
+    before the next claim, until it lands. Meanwhile the row stays
+    claimed, which nobody else takes. A process that dies first leaves
+    what every start repairs: close_recorded, then requeue_stale."""
+
+    def __init__(self, home, busy):
+        super().__init__(home)
+        self._busy = busy           # the runner's StoreBusy: it says the episode
+        self._owed = {}             # row id -> the write still to land
+        self._owed_lock = threading.RLock()
+
+    def done(self, inbox_id, outcome, detail=""):
+        self._land(inbox_id, lambda wait_s: Inbox.done(self, inbox_id, outcome, detail,
+                                                       wait_s=wait_s))
+
+    def requeue(self, inbox_id):
+        self._land(inbox_id, lambda wait_s: Inbox.requeue(self, inbox_id, wait_s=wait_s))
+
+    def claim(self, **kw):
+        self.settle()
+        return super().claim(**kw)
+
+    def _land(self, inbox_id, write):
+        with self._owed_lock:
+            # known busy: this one does not wait again, a turn may close many
+            wait_s = 0 if self._owed else LOOK_WAIT_S
+            self._owed.pop(inbox_id, None)      # the later write is the one that counts
+            try:
+                write(wait_s)
+            except Exception as exc:  # noqa: BLE001 - only a busy store is waited out
+                if not self._busy.failed(exc):
+                    raise
+                self._owed[inbox_id] = write
+
+    def settle(self, *, wait_s=LOOK_WAIT_S):
+        """Land the writes still owed; raises the store's own error while
+        it is still held."""
+        with self._owed_lock:
+            for inbox_id, write in list(self._owed.items()):
+                del self._owed[inbox_id]
+                try:
+                    write(wait_s)
+                except Exception as exc:
+                    if self._busy.is_busy(exc):
+                        self._owed[inbox_id] = write
+                    raise
+                self._busy.claimed()
+
+    def last_try(self):
+        """At a stop: what is still owed lands now or is left to the next
+        start's repair. Never raises."""
+        try:
+            self.settle(wait_s=5.0)
+        except Exception as exc:  # noqa: BLE001 - a stop goes on
+            if not self._busy.failed(exc):
+                self._busy.stream.append("error", {"error": "inbox: %s: %s"
+                                                   % (type(exc).__name__, exc)})

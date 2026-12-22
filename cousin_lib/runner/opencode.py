@@ -72,8 +72,9 @@ from cousin_lib.runner import auth, checkpoints, cost_cap, envelope, opencode_gu
 from cousin_lib.runner import hooks, tools, wake
 from cousin_lib.runner import policy as _policy
 from cousin_lib.runner import rollover as _rollover
-from cousin_lib.runner.base import INTERRUPT, NO_TURN, Receipt, RunnerError, StoreBusy, folds_into_turn
-from cousin_lib.runner.inbox import Inbox
+from cousin_lib.runner.base import (FOLDED_KINDS, FOLDED_SOURCE, INTERRUPT, LOOK_WAIT_S, NO_TURN,
+                                    Receipt, RunnerError, StoreBusy)
+from cousin_lib.runner.inbox import RunnerInbox
 from cousin_lib.runner.opencode_http import (EventReader, OpencodeClient, OpencodeError,
                                              OpencodeServer)
 from cousin_lib.runner.policy import Policy
@@ -726,9 +727,9 @@ class OpencodeRunner:
         self._refuse_foreign_config()
         self.session_id = "opencode-" + uuid.uuid4().hex[:8]    # the stream's, the claimant
         self.opencode_session = None                             # the server's session id
-        self.inbox = Inbox(self.home)
         self.stream = EventStream(self.home, self.session_id)
         self._store_busy = StoreBusy(self.stream)
+        self.inbox = RunnerInbox(self.home, self._store_busy)
         self.machine = StateMachine(on_change=self._on_state)
         self.turn = Turn()
         self._lock = threading.Lock()
@@ -1393,6 +1394,7 @@ class OpencodeRunner:
                     except Exception as exc:  # noqa: BLE001 - never a silent death
                         self._recover_from(exc)
         finally:
+            self.inbox.last_try()
             self._teardown()
 
     def _wake_error(self, message):
@@ -2139,13 +2141,11 @@ class OpencodeRunner:
     def _take_interrupts(self):
         """Interrupt rows on their own path, every poll: the first
         aborts the run, and every one closes `delivered`; one opencode
-        refused closes `failed` and the turn runs on."""
-        if not self.takes_interrupts or not self._live:
+        refused closes `failed` and the turn runs on. A store another writer
+        holds leaves them queued for a look after the pause."""
+        if not self.takes_interrupts or not self._live or self._store_busy.pausing():
             return
-        for row in self.inbox.open_rows(INTERRUPT):
-            if row["state"] != "queued" or \
-                    self.inbox.claim_id(row["id"], claimant=self.session_id) is None:
-                continue
+        for row in self._interrupt_rows():
             if self._interrupt_requested:
                 self.inbox.done(row["id"], DELIVERED, "the live turn was already being interrupted")
             elif self._abort():
@@ -2153,17 +2153,40 @@ class OpencodeRunner:
             else:
                 self.inbox.done(row["id"], FAILED, "opencode refused the abort")
 
+    def _interrupt_rows(self):
+        """The queued interrupt rows, each claimed as it is handed out;
+        none more once the store is busy."""
+        try:
+            for row in self.inbox.open_rows(INTERRUPT):
+                if row["state"] != "queued":
+                    continue
+                taken = self.inbox.claim_id(row["id"], claimant=self.session_id,
+                                            wait_s=LOOK_WAIT_S)
+                self._store_busy.claimed()
+                if taken is not None:
+                    yield row
+        except Exception as exc:  # noqa: BLE001 - only a busy store is waited out
+            if not self._store_busy.failed(exc):
+                raise
+
     def _fold(self, run):
         """Operator, person and peer chat that lands during the live turn
         is sent at once: opencode folds it into the running run.
-        Anything else goes back to the queue (`base.FOLDED_KINDS`
-        says why)."""
-        if self._interrupt_requested or run.over or not run.fold:
+        Anything else stays queued (`base.FOLDED_KINDS` says why), and so
+        does everything while another writer holds the store."""
+        if self._interrupt_requested or run.over or not run.fold or self._store_busy.pausing():
             return
-        rows = self.inbox.claim(limit=10, claimant=self.session_id)
+        try:
+            rows = self.inbox.claim(limit=10, claimant=self.session_id, kinds=FOLDED_KINDS,
+                                    source=FOLDED_SOURCE, wait_s=LOOK_WAIT_S)
+        except Exception as exc:  # noqa: BLE001 - only a busy store is waited out
+            if self._store_busy.failed(exc):
+                return
+            raise
+        if rows:
+            self._store_busy.claimed()
         for i, row in enumerate(rows):
-            if row["source"] == INTERRUPT or self._interrupt_requested \
-                    or not folds_into_turn(row["source"], row["thread_id"]):
+            if self._interrupt_requested:
                 self.inbox.requeue(row["id"])
                 continue
             try:

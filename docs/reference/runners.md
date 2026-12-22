@@ -98,6 +98,16 @@ meant to stop.
 | a loop or a schedule | its own turn: the cousin's own timers, nobody waits on them |
 | a flip, an interrupt, a reaction, a hook or a boot row | never folded: a flip is the handoff turn, an interrupt has its own path |
 
+A running turn looks for rows about five times a second and claims only the
+ones that fold: a row that waits for the next turn stays queued, untouched. A
+look that finds nothing takes no write lock. When another process holds
+`inbox.db`, a look waits 1 s for it, then is given up for 2 s (a `store_busy`
+system event says so, once when it starts and once when the store is free
+again) and the turn goes on: the rows stay queued for a later look. An
+interrupt is looked for the same way, so it can come that much later. A row
+the turn closes or puts back meanwhile is kept by the runner and written
+before its next claim. Between turns a claim waits 30 s at a time.
+
 A channel (`cousin-channel`) folds the same way and ranks with an operator's
 chat at a turn boundary: it is someone talking with the cousin through a tool
 it runs (a player in a game), who waits on the answer. `reply` refuses a

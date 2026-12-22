@@ -1200,6 +1200,207 @@ class TestSdkRunner(HermeticCase):
         self.assertIn("database is locked", busy[0]["error"])
         self.assertEqual(_errors(r), [])
 
+    def _short_pause(self):
+        from unittest import mock
+        from cousin_lib.runner import base
+        pause = mock.patch.object(base, "LOOK_PAUSE_S", 0.1)
+        pause.start()
+        self.addCleanup(pause.stop)
+
+    def _held(self, r):
+        """Another process's write on the inbox, held until the returned
+        function is called."""
+        import sqlite3
+        writer = sqlite3.connect(r.inbox.path, isolation_level=None, check_same_thread=False)
+        self.addCleanup(writer.close)
+        writer.execute("BEGIN IMMEDIATE")
+        return lambda: writer.execute("ROLLBACK")
+
+    def _store_busy(self, r):
+        return [e["payload"]["ongoing"] for e in r.events() if e["kind"] == "system"
+                and e["payload"].get("subtype") == "store_busy"]
+
+    def test_messages_keep_coming_while_a_row_waits_on_a_held_store(self):
+        # the look waited sqlite's 30 s before each message was handed over
+        said = [m for i in range(40) for m in (("SLOW", 0.1), assistant(text="m%02d" % i))]
+        r, made = self._runner([[init_msg(), "PAUSE", *said, "PAUSE", result()]])
+        r.start()
+        a = r.enqueue(self._op("first"))
+        self.assertTrue(_wait(lambda: made.get("client") and made["client"].paused))
+        release = self._held(r)
+        real, look = r.inbox.claim, []
+        r.inbox.claim = lambda **kw: real(**kw) if look or kw.get("limit") != 10 else []
+        # the row is there before the hold, seen by the first look after it
+        release()
+        b = r.enqueue(self._op("second"))
+        release = self._held(r)
+        look.append(1)
+        started = time.monotonic()
+        made["client"].resume()
+        self.assertTrue(_wait(lambda: sum(e["kind"] == "text" for e in r.events()) == 40, 25))
+        self.assertLess(time.monotonic() - started, 15.0)      # 4 s of messages, a third held back
+        self.assertEqual(self._store_busy(r), [True])
+        release()
+        self.assertTrue(_wait(lambda: len(made["client"].queries) == 2))
+        made["client"].resume()
+        self.assertTrue(_wait(lambda: r.state() == "idle" and _results(r)))
+        for i in (a, b):
+            self.assertEqual(r.inbox.get(i.inbox_id)["outcome"], "delivered")
+        self.assertEqual((_errors(r), self._store_busy(r)), ([], [True, False]))
+
+    def test_a_result_on_a_held_store_closes_its_row_when_the_store_is_free(self):
+        # the answer was out, and the row closed failed "database is locked"
+        r, made = self._runner([[init_msg(), "PAUSE", assistant(text="answer"), result()],
+                                [assistant(text="two"), result()]])
+        r.start()
+        a = r.enqueue(self._op("first"))
+        self.assertTrue(_wait(lambda: made.get("client") and made["client"].paused))
+        release = self._held(r)
+        made["client"].resume()
+        self.assertTrue(_wait(lambda: _results(r) and r.state() == "idle"))
+        self.assertEqual(r.inbox.get(a.inbox_id)["state"], "claimed")
+        release()
+        self.assertTrue(_wait(lambda: r.inbox.get(a.inbox_id)["state"] == "done"))
+        self.assertEqual(r.inbox.get(a.inbox_id)["outcome"], "delivered")
+        b = r.enqueue(self._op("second"))
+        self.assertTrue(_wait(lambda: r.inbox.get(b.inbox_id)["outcome"] == "delivered"))
+        self.assertEqual([x["inbox_ids"] for x in _results(r)], [[a.inbox_id], [b.inbox_id]])
+        self.assertEqual(_errors(r), [])
+
+    def test_an_interrupt_on_a_held_store_is_taken_when_it_is_free(self):
+        self._short_pause()
+        r, made = self._runner([[init_msg(), "WAIT_FOR_INTERRUPT"]])
+        r.start()
+        a = r.enqueue(self._op("first"))
+        self.assertTrue(_wait(lambda: r.state() == "running" and made.get("client")))
+        real, look = r.inbox.open_rows, []
+        r.inbox.open_rows = lambda source: real(source) if look else []
+        stop = r.enqueue(Item("system", "interrupt", "stop", sender=""))
+        release = self._held(r)
+        look.append(1)
+        self.assertTrue(_wait(lambda: self._store_busy(r) == [True]))
+        self.assertEqual(r.state(), "running")
+        release()
+        self.assertTrue(_wait(lambda: r.state() == "idle" and _results(r)))
+        self.assertTrue(_results(r)[0]["interrupted"])
+        self.assertTrue(_wait(lambda: r.inbox.get(stop.inbox_id)["outcome"] == "delivered"))
+        self.assertEqual(r.inbox.get(a.inbox_id)["outcome"], "delivered")
+        self.assertEqual((_errors(r), self._store_busy(r)), ([], [True, False]))
+
+    def test_a_store_busy_at_the_fold_leaves_the_live_turn_alone(self):
+        # the claim of a live turn's fold met "database is locked": the turn
+        # failed, its messages were closed failed and its tool call was cut
+        import sqlite3
+        r, made = self._runner([[init_msg(), "PAUSE", assistant(text="answer"), result()]])
+        self._short_pause()
+        real, fails, hits = r.inbox.claim, [], []
+
+        def claim(**kw):
+            if fails and kw.get("limit") == 10:      # the fold's look
+                hits.append(1)
+                fails.pop()
+                raise sqlite3.OperationalError("database is locked")
+            return real(**kw)
+        r.inbox.claim = claim
+        r.start()
+        a = r.enqueue(self._op("first"))
+        self.assertTrue(_wait(lambda: made.get("client") and made["client"].paused))
+        fails += [1, 1]
+        b = r.enqueue(self._op("second"))
+        self.assertTrue(_wait(lambda: len(made["client"].queries) == 2))
+        self.assertEqual(len(hits), 2)
+        made["client"].resume()
+        self.assertTrue(_wait(lambda: r.state() == "idle" and _results(r)))
+        for i in (a, b):
+            self.assertEqual(r.inbox.get(i.inbox_id)["outcome"], "delivered")
+        self.assertEqual(_errors(r), [])
+        busy = [e["payload"]["ongoing"] for e in r.events() if e["kind"] == "system"
+                and e["payload"].get("subtype") == "store_busy"]
+        self.assertEqual(busy, [True, False])
+
+    def test_a_store_busy_at_the_interrupt_look_leaves_the_live_turn_alone(self):
+        import sqlite3
+        r, made = self._runner([[init_msg(), "PAUSE", assistant(text="answer"), result()]])
+        self._short_pause()
+        real, fails = r.inbox.open_rows, []
+
+        def open_rows(source):
+            if fails and source == "interrupt":
+                fails.pop()
+                raise sqlite3.OperationalError("database is locked")
+            return real(source)
+        r.inbox.open_rows = open_rows
+        r.start()
+        a = r.enqueue(self._op("first"))
+        self.assertTrue(_wait(lambda: made.get("client") and made["client"].paused))
+        fails += [1, 1]
+        self.assertTrue(_wait(lambda: not fails))
+        made["client"].resume()
+        self.assertTrue(_wait(lambda: r.state() == "idle" and _results(r)))
+        self.assertEqual(r.inbox.get(a.inbox_id)["outcome"], "delivered")
+        self.assertEqual(_errors(r), [])
+
+    def test_a_message_that_came_while_a_fold_waited_is_not_silence(self):
+        # a fold stuck on a busy store past the idle timeout: the stream had
+        # spoken meanwhile, and the turn failed "no message for 600.0s"
+        r, made = self._runner([[init_msg(), "PAUSE", assistant(text="answer"), result()]],
+                               idle_timeout_s=1.0)
+        real, slow = r.inbox.claim, []
+
+        def claim(**kw):
+            if slow and kw.get("limit") == 10:       # the fold's look
+                slow.pop()
+                made["client"].resume()
+                time.sleep(1.5)
+            return real(**kw)
+        r.inbox.claim = claim
+        r.start()
+        a = r.enqueue(self._op("first"))
+        self.assertTrue(_wait(lambda: made.get("client") and made["client"].paused))
+        slow.append(1)
+        self.assertTrue(_wait(lambda: r.state() == "idle" and _results(r)))
+        self.assertEqual(r.inbox.get(a.inbox_id)["outcome"], "delivered")
+        self.assertEqual(_errors(r), [])
+
+    def test_a_row_that_waits_for_the_next_turn_costs_the_live_turn_no_write(self):
+        # each poll claimed the waiting row and handed it back: two commits,
+        # five times a second, for as long as the turn ran
+        r, made = self._runner([[init_msg(), "PAUSE", result()], [result()]])
+        r.start()
+        r.enqueue(self._op("first"))
+        self.assertTrue(_wait(lambda: made.get("client") and made["client"].paused))
+        rec = r.enqueue(Item("loop:heartbeat", "loop", "waiting", sender=""))
+        requeues, real = [], r.inbox.requeue
+        r.inbox.requeue = lambda i: (requeues.append(i), real(i))[1]
+        seen = [r.inbox.get(rec.inbox_id)["claimed_at"] for _ in range(60) if not time.sleep(0.02)]
+        self.assertEqual(set(seen), {None})
+        self.assertEqual(requeues, [])
+        made["client"].resume()
+        self.assertTrue(_wait(lambda: r.inbox.get(rec.inbox_id)["state"] == "done"))
+
+    def test_a_run_of_thinking_ticks_is_one_event_until_something_else_comes(self):
+        tick = [SystemMessage(subtype="thinking_tokens", data={}) for _ in range(20)]
+        r, _ = self._runner([[init_msg(), *tick, assistant(text="answer"), *tick, result()]])
+        r.start()
+        r.enqueue(self._op("think"))
+        self.assertTrue(_wait(lambda: r.state() == "idle" and _results(r)))
+        kinds = [e["payload"].get("subtype") or e["kind"] for e in r.events()
+                 if e["kind"] in ("text", "system")]
+        self.assertEqual([k for k in kinds if k in ("thinking_tokens", "text")],
+                         ["thinking_tokens", "text", "thinking_tokens"])
+
+    def test_a_long_run_of_thinking_still_ticks(self):
+        from unittest import mock
+        from cousin_lib.runner import sdk as sdk_module
+        tick = SystemMessage(subtype="thinking_tokens", data={})
+        with mock.patch.object(sdk_module, "THINKING_TICK_S", 0.2):
+            r, _ = self._runner([[init_msg(), tick, tick, ("SLOW", 0.4), tick, result()]])
+            r.start()
+            r.enqueue(self._op("think"))
+            self.assertTrue(_wait(lambda: r.state() == "idle" and _results(r)))
+        ticks = [e for e in r.events() if e["payload"].get("subtype") == "thinking_tokens"]
+        self.assertEqual(len(ticks), 2)
+
     # -- a stop claims nothing new --------------------------------------------
     def test_a_runner_asked_to_stop_claims_no_queued_row(self):
         r, _ = self._runner([])

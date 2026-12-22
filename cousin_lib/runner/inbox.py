@@ -118,13 +118,16 @@ class Inbox:
             row = conn.execute("SELECT id FROM inbox WHERE dedup_key=?", (key,)).fetchone()
         return row[0] if row else None
 
-    def claim(self, *, limit=1, claimant="", kinds=None, exclude_kinds=()):
+    def claim(self, *, limit=1, claimant="", kinds=None, exclude_kinds=(), source=None):
         """Oldest first within priority. BEGIN IMMEDIATE takes the write
         lock before the select, so two runners (or a runner and a test)
         never claim the same row. `kinds`: only rows whose
         thread is of one of these kinds, `()` claiming nothing;
         `exclude_kinds`: never a row of these kinds. A side session claims
-        its kinds, the primary everything but them."""
+        its kinds, the primary everything but them. `source`: only rows of
+        this source (a live turn's fold takes chat). A look that finds
+        nothing takes no write lock: a runner looks several times a second,
+        and a reader never waits for another process's write."""
         claimant = claimant or "pid:%d" % os.getpid()
         where, params = "state=?", [QUEUED]
         if kinds is not None:
@@ -137,7 +140,13 @@ class Inbox:
             exclude_kinds = tuple(exclude_kinds)
             where += " AND %s NOT IN (%s)" % (_KIND_SQL, ",".join("?" * len(exclude_kinds)))
             params += exclude_kinds
+        if source is not None:
+            where += " AND source=?"
+            params.append(source)
         with self._db() as conn:
+            if conn.execute("SELECT 1 FROM inbox WHERE %s LIMIT 1" % where,
+                            params).fetchone() is None:
+                return []
             conn.execute("BEGIN IMMEDIATE")
             try:
                 ids = [r[0] for r in conn.execute(

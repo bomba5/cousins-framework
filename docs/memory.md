@@ -789,14 +789,14 @@ system prompt, never cut, holds:
    [Truth levels](#truth-levels)).
 
 The state digest, the session's first message, has a ceiling of about
-8000 tokens and holds:
+9000 tokens and holds:
 
 5. Operator calibration: the rest of your L0 entries, newest first. Up
    to 2000 tokens; an entry that doesn't fit is
    left out whole and counted in a closing "N more not shown" line, never
    cut in the middle.
 6. Active state: the open loops from `STATUS.md` and the latest
-   `data/handoff.md`.
+   `data/handoff.md`, its next action first.
 7. Tool trace summary.
 8. Retrieved memories: the other five distilled files, recent raw entries (newest first,
    from the newest 14 raw files, without the framework's own log:

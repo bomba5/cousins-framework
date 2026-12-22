@@ -196,6 +196,47 @@ class TestEveryLayerGivesWayByWholeEntries(DigestCase):
         self.assertIn("para 00 ", text)                  # the handoff's head
 
 
+class TestTheNextSessionSeesWhatToDoFirst(DigestCase):
+    """The handoff as tools.handoff writes it: its next action is in the
+    digest whatever the position's length or the open loops' number, and
+    the title line and `degraded_state: false` never take its room."""
+
+    def handoff(self, position, action, loops=1):
+        from types import SimpleNamespace
+        from cousin_lib.runner import tools
+        self.healthy()
+        (self.home / "memory" / "raw").mkdir(exist_ok=True)
+        tools.handoff(SimpleNamespace(home=self.home, name="Wren"), {
+            "position": position, "next_action": action,
+            "status": "\n".join("- loop %02d %s" % (i, "l" * 300) for i in range(loops))})
+        return self.digest()["text"]
+
+    def test_a_long_position_never_drops_the_next_action(self):
+        text = self.handoff("P" * 1500 + "\n- a point\n- another", "Answer the open question.")
+        self.assertIn("## Next action\n\nAnswer the open question.", text)
+        self.assertIn("## Position\n\nPPP", text)              # and a normal position whole
+        self.assertIn("- another", text)
+        self.assertNotIn("degraded_state: false", text)
+        self.assertLess(text.index("## Next action"), text.index("## Position"))
+
+    def test_an_oversized_position_costs_only_itself(self):
+        text = self.handoff("first part\n\n" + "P" * 9000, "Answer the open question.")
+        self.assertIn("Answer the open question.", text)
+        self.assertIn("## Position\n\nfirst part", text)
+        self.assertIn("more not shown (in data/handoff.md)", text)
+        self.assertNotIn("PPPP", text)
+
+    def test_many_open_loops_never_drop_the_next_action(self):
+        text = self.handoff("P" * 1500, "Answer the open question.", loops=80)
+        self.assertIn("more not shown (in STATUS.md)", text)
+        self.assertIn("Answer the open question.", text)
+
+    def test_an_oversized_next_action_is_cut_with_a_note_never_dropped(self):
+        text = self.handoff("here", "Start with this. " + "w" * 5000, loops=80)
+        self.assertIn("## Next action\n\nStart with this. www", text)
+        self.assertIn("[... cut here (in data/handoff.md)]", text)
+
+
 class TestCalibrationGivesWayByWholeEntries(DigestCase):
     """The calibration layer: the operator's facts newest first, whole,
     then "N more not shown"; the operator's rules are in the prompt."""

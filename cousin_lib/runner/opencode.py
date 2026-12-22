@@ -72,7 +72,8 @@ from cousin_lib.runner import auth, checkpoints, cost_cap, envelope, opencode_gu
 from cousin_lib.runner import hooks, tools, wake
 from cousin_lib.runner import policy as _policy
 from cousin_lib.runner import rollover as _rollover
-from cousin_lib.runner.base import INTERRUPT, NO_TURN, Receipt, RunnerError, StoreBusy, folds_into_turn
+from cousin_lib.runner.base import (FOLDED_KINDS, FOLDED_SOURCE, INTERRUPT, NO_TURN, Receipt,
+                                    RunnerError, StoreBusy)
 from cousin_lib.runner.inbox import Inbox
 from cousin_lib.runner.opencode_http import (EventReader, OpencodeClient, OpencodeError,
                                              OpencodeServer)
@@ -2156,14 +2157,20 @@ class OpencodeRunner:
     def _fold(self, run):
         """Operator, person and peer chat that lands during the live turn
         is sent at once: opencode folds it into the running run.
-        Anything else goes back to the queue (`base.FOLDED_KINDS`
-        says why)."""
+        Anything else stays queued (`base.FOLDED_KINDS` says why), and so
+        does everything while another writer holds the store."""
         if self._interrupt_requested or run.over or not run.fold:
             return
-        rows = self.inbox.claim(limit=10, claimant=self.session_id)
+        try:
+            rows = self.inbox.claim(limit=10, claimant=self.session_id, kinds=FOLDED_KINDS,
+                                    source=FOLDED_SOURCE)
+        except Exception as exc:  # noqa: BLE001 - only a busy store is waited out
+            if self._store_busy.failed(exc):
+                return
+            raise
+        self._store_busy.claimed()
         for i, row in enumerate(rows):
-            if row["source"] == INTERRUPT or self._interrupt_requested \
-                    or not folds_into_turn(row["source"], row["thread_id"]):
+            if self._interrupt_requested:
                 self.inbox.requeue(row["id"])
                 continue
             try:

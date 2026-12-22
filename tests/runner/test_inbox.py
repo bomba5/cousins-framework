@@ -130,6 +130,33 @@ class TestDone(InboxCase):
         self.assertEqual(len(self.inbox.claim()), 1)
 
 
+class TestALookThatFindsNothing(InboxCase):
+    """A runner looks for work several times a second: a look that finds
+    nothing must not wait for, or take, the store's write lock."""
+
+    def test_it_never_waits_for_another_writer(self):
+        self.inbox.put(_item())
+        self.inbox.done(self.inbox.claim()[0]["id"], "delivered")
+        writer = sqlite3.connect(self.inbox.path, isolation_level=None)
+        self.addCleanup(writer.close)
+        writer.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        self.assertEqual(self.inbox.claim(), [])
+        self.assertLess(time.monotonic() - started, 5.0)     # the busy timeout is 30 s
+        writer.execute("ROLLBACK")
+
+    def test_source_and_kinds_pick_the_rows_a_live_turn_folds(self):
+        from cousin_lib.runner.base import FOLDED_KINDS, FOLDED_SOURCE, folds_into_turn
+        rows = [("operator:sam", "chat"), ("peer:ada", "chat"), ("channel:game", "chat"),
+                ("operator:sam", "reaction"), ("operator:sam", "decision"), ("meeting:4", "chat"),
+                ("system", "job"), ("loop:beat", "loop"), ("system", "interrupt")]
+        ids = [self.inbox.put(Item(thread_id=t, source=s, sender="", body="b")) for t, s in rows]
+        got = {r["id"] for r in self.inbox.claim(limit=20, kinds=FOLDED_KINDS,
+                                                 source=FOLDED_SOURCE)}
+        self.assertEqual(got, {i for i, (t, s) in zip(ids, rows) if folds_into_turn(s, t)})
+        self.assertEqual(self.inbox.pending(), len(rows) - 3)
+
+
 class TestUnfinished(InboxCase):
     def test_unfinished_counts_queued_and_claimed(self):
         self.inbox.put(_item())

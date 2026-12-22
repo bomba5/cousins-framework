@@ -102,15 +102,19 @@ SURFACE_KINDS = ("operator", "person")
 # talking with the cousin through it (a player in a game), who waits on the
 # answer as an operator does.
 # Only `source == "chat"` folds, so a reaction on an operator thread waits.
+# A live turn claims by these two (`Inbox.claim`'s kinds and source): a row
+# that waits for the next turn is never taken and handed back at every poll,
+# which cost two commits each time for as long as the turn ran.
 FOLDED_KINDS = SURFACE_KINDS + ("peer", "channel")
+FOLDED_SOURCE = "chat"
 
 # The interrupt a process without the runner object asks for
 # (the console's interrupt route, and any process that enqueues one; not
-# cousin-watch): an inbox row the fold hands back (requeue) rather than
-# folding, and that SdkRunner._take_interrupts() takes during a live turn
-# (gated by the class attribute `takes_interrupts`), closing it
-# `delivered`; claimed at a turn boundary with no live turn running, it
-# is closed `failed` with NO_TURN and never runs as a turn.
+# cousin-watch): an inbox row the fold never takes, and that
+# SdkRunner._take_interrupts() takes during a live turn (gated by the
+# class attribute `takes_interrupts`), closing it `delivered`; claimed at
+# a turn boundary with no live turn running, it is closed `failed` with
+# NO_TURN and never runs as a turn.
 INTERRUPT = "interrupt"
 NO_TURN = "no turn was running"
 
@@ -122,7 +126,7 @@ def folds_into_turn(source, thread_id):
     is live: never once an interrupt is requested, never after the
     turn's result was read (spec, "The store is the bus")."""
     kind, _ = parse_thread(thread_id)
-    return source == "chat" and kind in FOLDED_KINDS
+    return source == FOLDED_SOURCE and kind in FOLDED_KINDS
 
 
 def priority(source, thread_id):

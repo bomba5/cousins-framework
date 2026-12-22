@@ -891,7 +891,9 @@ def _send(ctx, a):
     result = chat.send_message(fw, cfg, to, text, policy=policy, display_name=ctx.name) or {}
     out = {"ok": True, "to": to, "id": result.get("id")}
     if result.get("queued"):
-        out.update(queued=True, msg_id=result.get("msg_id"), note=result.get("note"))
+        out.update(queued=True, msg_id=result.get("msg_id"))
+    if result.get("note"):
+        out["note"] = result["note"]
     if language:
         out["plain_language"] = language
     return json.dumps(out, sort_keys=True)

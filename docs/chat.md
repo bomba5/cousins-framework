@@ -225,7 +225,9 @@ cousin-chat send kestrel "the descaling schedule moved to Fridays"
 ```
 
 `list` prints each cousin's runner kind: `none` for a cousin with no
-runner, `worker` for a worker. `send` writes the message into Kestrel's
+runner, `worker` for a worker. `STOPPED (since ...)` marks one that a stop
+holds down: a message to it is kept but nobody reads it until the cousin is
+started, and the answer to `send` then carries a `note` that says so. `send` writes the message into Kestrel's
 chat history and inbox directly, from the sender's own process, as a
 `chat` item on the `peer:wren` thread, and Kestrel answers with
 `cousin-chat send wren ...`. A cousin with no runner is refused, exit 1

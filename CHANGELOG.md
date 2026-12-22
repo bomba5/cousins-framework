@@ -3,6 +3,50 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.22.0 - 2026-12-22
+
+### Added
+
+- **A message to a stopped cousin says so.** `cousin-chat send` and the
+  `send` tool still store it and answer `ok`, now with a `note`: since
+  when the cousin is stopped, or that its runner is not up, and that the
+  message waits unread. `cousin-chat list` marks a cousin a stop holds
+  down `STOPPED (since ...)`.
+
+### Changed
+
+- **The state digest has room for the whole handoff.** The Active State
+  layer goes from 1500 to 3000 tokens (floor 500 to 1000), the
+  handoff's block from 1500 to 3000 characters and the digest's ceiling
+  from 8000 to 9000 tokens.
+- **A run of thinking is one stream event, then one every 10 s.** The
+  CLI sends an empty `thinking_tokens` message per chunk, and each was a
+  line of `data/stream/*.jsonl`: four lines of five. The console's
+  "thinking" line is unchanged.
+
+### Fixed
+
+- **A busy inbox no longer fails the live turn** (`sdk`, `opencode`). A
+  running turn looks for messages to fold in; when another process held
+  `inbox.db` past the busy timeout, that look failed the whole turn: its
+  messages were closed `failed` and its tool call was cut. The look is
+  now given up and tried again, off the event loop on the `sdk` lane, so
+  the reader and the hooks keep running meanwhile. An interrupt's look
+  does the same.
+- **A message that arrived while a look waited is not silence.** After
+  such a wait the turn could fail with `no message for 600.0s` although
+  the stream had spoken.
+- **A row that waits for the next turn costs no writes.** Every look of
+  a running turn claimed the waiting job, loop or schedule row and
+  handed it back: two commits, five times a second, until the turn
+  ended. A turn now claims only what folds, and a look that finds
+  nothing takes no write lock.
+- **The next session sees the handoff's next action.** The digest quoted
+  `data/handoff.md` from its title on and stopped at the first paragraph
+  that did not fit, so a long position dropped the next action. The next
+  action now comes first and is always there, cut with a note past 1200
+  characters; the title and `degraded_state: false` are left out.
+
 ## 4.21.0 - 2026-12-21
 
 ### Added

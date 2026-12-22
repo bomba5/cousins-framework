@@ -37,7 +37,7 @@ from cousin_lib import distill, memory, status_sections
 from cousin_lib.config import FrameworkConfig
 
 CHARS_PER_TOKEN = 4
-TOTAL_MAX_CHARS = 8000 * CHARS_PER_TOKEN
+TOTAL_MAX_CHARS = 9000 * CHARS_PER_TOKEN
 
 LAYER_BUDGETS = {
     # The law is in here for the record only: HARD_LAYERS takes it out of
@@ -51,7 +51,8 @@ LAYER_BUDGETS = {
     # Whole entries, newest first (the runner's calibration packer): the
     # floor is the old ceiling, so an overflow pass keeps what it used to.
     "calibration": (800 * CHARS_PER_TOKEN, 2000 * CHARS_PER_TOKEN),
-    "active_state": (500 * CHARS_PER_TOKEN, 1500 * CHARS_PER_TOKEN),
+    # The open loops and the whole handoff: what the next session goes on from.
+    "active_state": (1000 * CHARS_PER_TOKEN, 3000 * CHARS_PER_TOKEN),
     "trace_summary": (500 * CHARS_PER_TOKEN, 1500 * CHARS_PER_TOKEN),
     "memories": (1000 * CHARS_PER_TOKEN, 4000 * CHARS_PER_TOKEN),
 }
@@ -373,13 +374,16 @@ def _open_loops_section(status):
 
 
 ACTIVE_STATE_DEGRADED = "(no active state - degraded boot)"
-HANDOFF_RESERVE = 800
+# Room held for the handoff's first entry, its next action, beside a long
+# list of open loops; a longer one is cut to it (_handoff_entries).
+HANDOFF_RESERVE = 1200
 # The handoff's block in the active-state layer: its heading, where the rest
 # is, and its cap. An emergency handoff sizes its operator quotes by these
 # (handoff_room), so what it promises the digest shows is what it shows.
 HANDOFF_HEADING = "### handoff.md (most recent snapshot)"
 HANDOFF_WHERE = " (in data/handoff.md)"
-HANDOFF_CAP = 1500
+HANDOFF_CAP = 3000
+HANDOFF_FIRST = "Next action"       # tools.handoff's section, shown first
 _MORE_WORST = 10 ** 6       # a MORE line's count, sized for any file
 
 
@@ -395,12 +399,42 @@ def handoff_room(lead):
     return HANDOFF_CAP - used - 1
 
 
+def _handoff_entries(text):
+    """data/handoff.md as the entries of its block, what the next session
+    does first in front: the `## Next action` section whole (cut with a
+    note past HANDOFF_RESERVE, so it is there whatever else is dropped),
+    then the other sections by paragraph, each heading with its first
+    one. The title and `degraded_state: false` are left out: they held the
+    reserve that was meant for the text. A handoff without that section
+    (an emergency one, sized by handoff_room; a hand-written one) goes by
+    paragraph in its own order."""
+    _lead, *sections = re.split(r"(?m)^## +", text)
+    first, rest = None, []
+    for section in sections:
+        title, _, body = section.partition("\n")
+        paras = [p.rstrip("\n") for p in _paragraphs(body)]
+        if not paras:
+            continue
+        paras[0] = "## %s\n\n%s" % (title.strip(), paras[0])
+        if first is None and title.strip() == HANDOFF_FIRST:
+            first = "\n\n".join(paras)
+        else:
+            rest += paras
+    if first is None:
+        return _paragraphs(text)
+    if len(first) + 1 > HANDOFF_RESERVE:
+        note = "\n[... cut here%s]" % HANDOFF_WHERE
+        first = first[:HANDOFF_RESERVE - len(note) - 1].rstrip() + note
+    entries = [first] + rest
+    return [e + "\n" for e in entries[:-1]] + entries[-1:]
+
+
 def active_state_blocks(home, *, open_loops=_open_loops_section):
     """The active-state layer as pack_blocks blocks: the stale warning,
     STATUS.md's open loops one loop per entry (or the whole STATUS.md by
-    paragraph when it has no live section), then the handoff by
-    paragraph. Each names its file, so a loop or paragraph left out is
-    one read away."""
+    paragraph when it has no live section), then the handoff, its next
+    action first (_handoff_entries). Each names its file, so a loop or
+    paragraph left out is one read away."""
     blocks = []
     stale = _staleness_header(home)
     if stale:
@@ -416,9 +450,9 @@ def active_state_blocks(home, *, open_loops=_open_loops_section):
             blocks.append(("### STATUS.md", _paragraphs(status), " (in STATUS.md)", 1500))
     handoff = _read(Path(home) / "data" / "handoff.md")
     if handoff:
-        # the reserve keeps the handoff's first paragraph (its position)
+        # the reserve keeps the handoff's first entry (its next action)
         # beside a long list of open loops
-        blocks.append((HANDOFF_HEADING, _paragraphs(handoff), HANDOFF_WHERE, HANDOFF_CAP,
+        blocks.append((HANDOFF_HEADING, _handoff_entries(handoff), HANDOFF_WHERE, HANDOFF_CAP,
                        HANDOFF_RESERVE))
     return blocks
 

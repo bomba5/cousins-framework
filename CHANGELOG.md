@@ -3,6 +3,18 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.31.1 - 2026-12-23
+
+### Fixed
+
+- **An embedded cousin's late `done` gets its answer in the next turn too.** After a
+  turn that a person's interrupt or a time limit had ended, a `done` that came once
+  the next turn had begun was answered `409`, as if its messages came again. They do
+  not, and it now answers `{"ok": true}`, as the
+  [hive API](docs/reference/hive-api.md#embedded-cousins) says.
+- A program that speaks about a turn without having asked `next` for it now has that
+  turn: its time limits run, and losing the program counts.
+
 ## 4.31.0 - 2026-12-23
 
 ### Added

@@ -3,6 +3,15 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.32.1 - 2026-12-23
+
+### Fixed
+
+- **An emergency handoff names a timeout as a timeout.** When the runner stood still
+  for a moment just as the handoff's deadline passed, the file and the console gave
+  the reason as `handoff turn failed: RunnerError: handoff deadline`. It is
+  `handoff timeout` now, as for any other handoff that took too long.
+
 ## 4.32.0 - 2026-12-23
 
 ### Added

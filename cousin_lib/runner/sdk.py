@@ -164,15 +164,19 @@ def _nothing_written(sdk, exc):
     return exc.__cause__ is None or isinstance(exc.__cause__, sdk.CLIConnectionError)
 
 
-async def _next_by(it, deadline, overrun):
+class HandoffOverrun(RunnerError):
+    """The handoff's deadline passed while its answer was read."""
+
+
+async def _next_by(it, deadline, overrun, kind=RunnerError):
     """The next message of a response, or `_END`, bounded by one deadline
-    (the drain's)."""
+    (the drain's, or the handoff's); past it, `kind` with the text `overrun`."""
     try:
         return await asyncio.wait_for(it.__anext__(), timeout=deadline - time.monotonic())
     except StopAsyncIteration:
         return _END
     except asyncio.TimeoutError:
-        raise RunnerError(overrun) from None
+        raise kind(overrun) from None
 
 
 async def _aclose(responses):
@@ -3401,7 +3405,7 @@ class SdkRunner:
             it = responses.__aiter__()
             try:
                 while True:
-                    msg = await _next_by(it, deadline, "handoff deadline")
+                    msg = await _next_by(it, deadline, "handoff deadline", HandoffOverrun)
                     if msg is _END:
                         raise RunnerError("stream ended during the handoff")
                     self._record(sdk, msg)
@@ -3465,7 +3469,8 @@ class SdkRunner:
         if self.handoff_box.summary is not None:
             self.stream.append("rollover", {"phase": "handoff", "handoff": "clean"})
             return "clean"
-        if exchange not in done:
+        # one deadline, two timers: after a stalled loop the exchange's own can end it first
+        if exchange not in done or isinstance(failure, HandoffOverrun):
             why = "handoff timeout (%.0fs)" % self.handoff_deadline_s
         elif failure is not None:
             why = "handoff turn failed: %s: %s" % (type(failure).__name__, failure)

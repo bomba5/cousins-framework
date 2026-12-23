@@ -285,7 +285,9 @@ Click a card to open the inspector drawer. From top to bottom:
   (`cousin-runner --check-auth`: is it logged in, no model call) and, on the
   `sdk` lane, "validate", which spends one smallest model turn on a
   throwaway client and asks first. Both run as the cousin's long operation
-  with their steps shown. While `data/login-required.json` stands, the
+  with their steps shown. For an `embedded` cousin this is the account of its
+  dreaming and skill tests: the login of the program that holds it is on the
+  program's machine, and nothing here checks it. While `data/login-required.json` stands, the
   panel shows its action line and "log in here", the account's login from
   System's accounts tab. See [Accounts](#accounts).
 - **Skills.** What the cousin loads at its next start (`shared:`, `personal:`,
@@ -905,11 +907,12 @@ separate, and fleet totals, and the prompt-cache hit rate today and over the
 `cache_read / (cache_read + cache_creation + input)`, as the model reported
 it (`-` when there was no usage to measure). The numbers come from the harness
 transcripts, so this page needs `transcripts_dir` in `config/harness.toml`;
-an `sdk` or `opencode` cousin's come from its own `data/usage.db` and need
-nothing (an opencode cousin's are the tokens its provider reported). Without
+an `sdk`, `opencode` or `embedded` cousin's come from its own `data/usage.db` and
+need nothing (an opencode cousin's are the tokens its provider reported, an
+embedded one's what its program reported). Without
 either the page says that instead of showing zeros.
 
-An `sdk` or `opencode` cousin's card also shows dollars: today, over the 14
+An `sdk`, `opencode` or `embedded` cousin's card also shows dollars: today, over the 14
 days, and one bar per day (its amount on hover), the sum of `cost_usd` in its
 `usage.db` (on a login, the API-equivalent price the SDK reports). A cousin
 read from transcripts shows none. With an [`[agent]

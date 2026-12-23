@@ -489,6 +489,43 @@ function AgentSettingsPanel({ cousin }) {
     "discard"
   ), turns && /* @__PURE__ */ React.createElement("span", { style: agentHint }, "a new model on this kind is checked with one smallest turn on the account being written, before it is written")), errors.changes && /* @__PURE__ */ React.createElement("span", { style: agentErr }, errors.changes), waitOp && /* @__PURE__ */ React.createElement(LongOpStatus, { slug: c.slug, kind: "agent-settings" }), msg && /* @__PURE__ */ React.createElement("span", { style: { ...agentErr, color: msg.ok ? "var(--fg-2)" : "var(--red)" } }, msg.text), saved && /* @__PURE__ */ React.createElement(AgentRestartOffer, { cousin: c })));
 }
+function EmbedPanel({ cousin }) {
+  const c = cousin;
+  const [data, setData] = React.useState(null);
+  const [made, setMade] = React.useState(null);
+  const [asking, setAsking] = React.useState(false);
+  const [error, setError] = React.useState(null);
+  const small = { fontSize: 10, padding: "2px 8px", minHeight: 18 };
+  const note = { fontSize: 11, color: "var(--fg-2)" };
+  const load = React.useCallback(async () => {
+    const d = await apiGet(`/api/cousins/${c.slug}/embed`);
+    if (d) setData(d);
+  }, [c.slug]);
+  React.useEffect(() => {
+    setData(null);
+    setMade(null);
+    setAsking(false);
+    setError(null);
+    load();
+    const timer = setInterval(load, 5e3);
+    return () => clearInterval(timer);
+  }, [c.slug, load]);
+  if (!data) return null;
+  const send = async (method, body) => {
+    const { r, d } = await apiSend(method, `/api/cousins/${c.slug}/embed/key`, body);
+    setAsking(false);
+    setError(r.ok ? null : d.error || `HTTP ${r.status}`);
+    setMade(r.ok && d.key ? d : null);
+    load();
+  };
+  const app = data.app;
+  return /* @__PURE__ */ React.createElement("div", { "data-embed-panel": "" }, /* @__PURE__ */ React.createElement(SectionLabel, { style: { marginTop: 20 } }, "app"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8, fontSize: 12 } }, /* @__PURE__ */ React.createElement("span", { style: note }, "the program that holds this cousin's model"), /* @__PURE__ */ React.createElement("div", { "data-embed-state": "" }, !app ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Pill, { tone: "gray" }, "stopped"), " the runner is not running") : app.connected ? /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Pill, { tone: "green" }, "connected"), " ", app.app, ", connected ", fmtAgo(Date.now() / 1e3 - app.since), app.turn ? " · in a turn" : "") : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(Pill, { tone: "amber" }, "no app"), " ", app.waiting ? `${app.waiting} message${app.waiting === 1 ? "" : "s"} waiting` : "messages wait until one connects")), !data.hive && /* @__PURE__ */ React.createElement("div", { style: note }, "apps connect through the hive, which is off: turn it on in config/hive.toml"), data.hive && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" } }, !data.key && /* @__PURE__ */ React.createElement("button", { className: "btn primary", style: small, onClick: () => send("POST", {}) }, "make a key"), data.key && !asking && /* @__PURE__ */ React.createElement("button", { className: "btn", style: small, onClick: () => setAsking(true) }, "change the key"), asking && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", null, "the app using the key now is cut off:"), /* @__PURE__ */ React.createElement("button", { className: "btn", style: small, onClick: () => send("POST", { replace: true }) }, "make a new key"), /* @__PURE__ */ React.createElement("button", { className: "btn", style: small, onClick: () => send("DELETE", {}) }, "remove the key"), /* @__PURE__ */ React.createElement("button", { className: "btn", style: small, onClick: () => setAsking(false) }, "keep it")), /* @__PURE__ */ React.createElement("a", { className: "btn", style: small, href: "/api/embed/client", download: "cousin_embed.py" }, "the program")), made && /* @__PURE__ */ React.createElement("div", { "data-embed-key": "", style: { display: "flex", flexDirection: "column", gap: 6 } }, /* @__PURE__ */ React.createElement("span", { style: note }, "shown this once; save it on the app's machine in a file only you can read, here cousin.token"), /* @__PURE__ */ React.createElement("code", { style: { overflowWrap: "anywhere", userSelect: "all" } }, made.key), /* @__PURE__ */ React.createElement("span", { style: note }, "then, with Claude logged in there:"), /* @__PURE__ */ React.createElement("code", { style: { overflowWrap: "anywhere", userSelect: "all" } }, made.command))), error && /* @__PURE__ */ React.createElement("div", { className: "longop-error" }, error)));
+}
+registerSlot("inspector.panels", {
+  id: "embed",
+  order: 15,
+  render: ({ cousin }) => cousin && !cousin.remote && cousin.lane === "embedded" ? /* @__PURE__ */ React.createElement(EmbedPanel, { cousin }) : null
+});
 const COUSIN_SETTING_LABELS = {
   "cousin.name": "name",
   "cousin.peer_visible": "peer visible",

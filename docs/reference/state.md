@@ -79,7 +79,7 @@ built from it.
 | `data/chat-search.db` | projection | `chat_search` | the full-text index the chat collection of `search` reads: follows `chat.db` and done inbox rows incrementally; a cache, rebuilt when its stores are replaced or `cousin-memory reindex` runs ([chat history](../memory.md#chat-history)) |
 | `data/sessions.db` | transactional | `runner/session_store` | the SDK transcript; a login account resumes through the CLI's own transcript instead |
 | `data/stream/*.jsonl` | raw event | `runner/stream` | every runner event; the reasoning pane and runner status are projections of it |
-| `data/runner-session.json` | transactional | each runner's `_save_session` | the session to resume, and the snapshot it started with |
+| `data/runner-session.json` | transactional | each runner's `_save_session` | the session to resume, and the snapshot it started with; for an [embedded](runners.md#the-embedded-kind) cousin also `given`, the open messages a model already had and how often a program died with each |
 | `data/usage.db` | raw event | `usage` | one cost row per [turn](../glossary.md#turn) |
 | `data/turn-tools.jsonl` | transactional | `runner/tool_ledger` | the live turn's tool calls, reset each turn |
 | `data/tool-faults.jsonl`, `data/tool-faults.jsonl.1` | raw event | `runner/tool_faults` | one row per failed or odd tool call, with its agent and model; rolls at 16 MiB |
@@ -94,6 +94,7 @@ built from it.
 | `run/importing` | transactional | `import_home` | an import has moved the home into place and is not finished; removed as its last step. A [standby](../operations.md#a-standby)'s promote goes by it |
 | `data/rollover.json` | transactional | `runner/rollover` (the sdk kind) | a rollover whose handoff is written and whose row is still open, and how far it got (handed off, generation moved, digest queued): a restart finishes that rollover from there instead of handing off again; removed when the row closes |
 | `data/runner-restart.json` | transactional | `restart_note` | a stop cut a live turn: the next resume says so first, then it is cleared |
+| `run/embed.json` | runtime | `runner/embed_door` | where an [embedded](runners.md#the-embedded-kind) cousin's runner listens on this machine, and the token of this start; gone when it stops |
 | `run/standby.json` | transactional | `standby` | the last sync to this cousin's [standby](../operations.md#a-standby) and what that machine answered |
 | `run/standby-sent.json` | projection | `standby` | each file's size, time and hash at the last sync, so an untouched one is not read again; without it the next sync reads everything |
 | `data/login-required.json` | transactional | `runner/auth` | the account needs a login; cleared when it has one |

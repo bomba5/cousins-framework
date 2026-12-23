@@ -15,6 +15,7 @@ import shutil
 import tarfile
 import threading
 import time
+import types
 import unittest
 import urllib.error
 import urllib.request
@@ -154,6 +155,18 @@ class TestQueenOnTheConsole(HiveConsoleCase):
         self.assertEqual(body, {"enabled": True, "public_url": PUBLIC,
                                 "checkin_seconds": 30, "home_cousin": None,
                                 "default_port": 8210})
+
+    def test_a_caller_that_left_before_its_answer_is_no_error(self):
+        self.enable()
+        self.serve()
+
+        def gone(status, payload):
+            raise BrokenPipeError(32, "Broken pipe")
+        handler = types.SimpleNamespace(
+            console=self.server, headers={}, client_address=("127.0.0.1", 1),
+            send_json=gone, close_connection=False)
+        console_hive.serve(handler, "GET", "/hive/health", "", b"")
+        self.assertTrue(handler.close_connection)
 
     def test_the_standalone_queens_routes_answer_here(self):
         self.enable()

@@ -346,13 +346,23 @@ class Suggestions(CatalogCase):
         self.assertEqual((row["suggestions"], row["suggestions_from"]),
                          (["m-one", "m-two", "m-three"], "account"))
 
+    def test_an_embedded_cousin_is_offered_the_claude_models_too(self):
+        home = self.home('runner = "embedded"\n')
+        row = agent_settings.describe(home, self.root)["settings"]["model"]
+        self.assertEqual(row["suggestions_from"], "catalogue")
+        model_catalog.update(self.root, self.host, cli_models=lambda a, r: CLI_LIST)
+        row = agent_settings.describe(home, self.root)["settings"]["model"]
+        self.assertEqual((row["suggestions"], row["suggestions_from"]),
+                         (["m-one", "m-two", "m-three"], "account"))
+
     def test_the_spawn_dialog_gets_each_lanes_list_per_account(self):
         from cousin_lib.console.routes_fleet import spawn_lane_options
         model_catalog.update(self.root, self.host, cli_models=lambda a, r: CLI_LIST)
         rows = {r["name"]: r for r in spawn_lane_options(self.root)["accounts"]}
         self.assertEqual(rows["host"]["models_by_lane"],
                          {"sdk": ["m-one", "m-two", "m-three"],
-                          "tmux": ["m-one", "m-two", "m-three"]})
+                          "tmux": ["m-one", "m-two", "m-three"],
+                          "embedded": ["m-one", "m-two", "m-three"]})
         # nothing fetched yet: the opencode lane falls back to "openrouter/";
         # the sdk lane has none, so the dialog offers the harness catalogue
         self.assertEqual(rows["work"]["models_by_lane"], {"opencode": ["openrouter/"]})

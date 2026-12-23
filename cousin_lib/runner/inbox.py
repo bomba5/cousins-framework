@@ -122,14 +122,15 @@ class Inbox:
         return row[0] if row else None
 
     def claim(self, *, limit=1, claimant="", kinds=None, exclude_kinds=(), source=None,
-              wait_s=None):
+              thread=None, wait_s=None):
         """Oldest first within priority. BEGIN IMMEDIATE takes the write
         lock before the select, so two runners (or a runner and a test)
         never claim the same row. `kinds`: only rows whose
         thread is of one of these kinds, `()` claiming nothing;
         `exclude_kinds`: never a row of these kinds. A side session claims
         its kinds, the primary everything but them. `source`: only rows of
-        this source (a live turn's fold takes chat). A look that finds
+        this source (a live turn's fold takes chat). `thread`: only rows of
+        this one thread. A look that finds
         nothing takes no write lock: a runner looks several times a second,
         and a reader never waits for another process's write."""
         claimant = claimant or "pid:%d" % os.getpid()
@@ -147,6 +148,9 @@ class Inbox:
         if source is not None:
             where += " AND source=?"
             params.append(source)
+        if thread is not None:
+            where += " AND thread_id=?"
+            params.append(thread)
         with self._db(wait_s) as conn:
             if conn.execute("SELECT 1 FROM inbox WHERE %s LIMIT 1" % where,
                             params).fetchone() is None:

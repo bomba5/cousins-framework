@@ -41,6 +41,8 @@ The scope decides what the token can read and write in the memory corpus:
 | `own` | memories this slug wrote with scope `own` | scope `own` |
 | `shared` | every memory with scope `shared`, whoever wrote it | scope `shared` |
 
+A third scope, `embed`, stands alone and is no node's: it is the key of the program that runs an [embedded cousin](#embedded-cousins). It opens `/hive/embed/` and answers `403` on every other route below, as a node's token does on that one. A slug has one kind of token at a time.
+
 A memory written as `own` is only ever recalled by the slug that wrote it, whatever other tokens carry. A token can only write into a scope it carries, so an own-only node can't put text into the shared corpus. Inboxes don't depend on scope: every token reads its own inbox and nobody else's.
 
 Tokens don't expire. To cut a node off, revoke it:
@@ -136,9 +138,101 @@ A node counts as online while its last checkin is within 2.5 periods. The consol
 
 Console only. The node archive built by `POST /api/hive/nodes`, served once as `application/gzip`. No token and no session: the nonce (32 random bytes) is the credential. The entry is taken out of the table before the first byte goes out, so a second request, a racing one, an expired one (after 15 minutes) or a made-up one gets `404`. The file is deleted once it's served.
 
+## Embedded cousins
+
+The protocol between a program and the [embedded cousin](runners.md#the-embedded-kind) whose model it runs. The shipped client (`templates/embed/cousin_embed.py`) speaks it; read this to write one in another language. Every call is `POST /hive/embed/<verb>` with the cousin's key as the bearer token, answered by that cousin's [runner](../glossary.md#runner) through the queen, the console's or a standalone one.
+
+A refusal is `{"error"}`, with more fields where the table says so. What each one asks of the program:
+
+| status | meaning | do |
+|---|---|---|
+| `400` | the body is not JSON, or a field is missing, of the wrong type or out of its bounds; `error` says which | mend the call; the same one is refused again |
+| `401` | the key is wrong, changed or removed | stop, and ask the person for a new key |
+| `403` | the key is for something else (a [node](../remote-cousins.md)'s has no `embed` scope) | stop |
+| `404` | no embedded cousin here by the name of this key, or no such verb | stop |
+| a redirect | something before the console sends the call elsewhere | do not follow it: the key would go along. Stop, and ask for the console's own address |
+| `409` with `"over": true` | the [turn](../glossary.md#turn) named is over | stop the model, drop the turn and call `next`. After an interrupt its messages are done with; else they come again |
+| `409` from `open`, with `app` and `silent_s` | another `instance` holds the cousin, last heard from `silent_s` seconds ago | if `silent_s` grows it has crashed: wait until its lease ends. If it stays small it is alive: stop |
+| `409` from `next`, with `turn` | that turn was taken and not ended | end it with `done` |
+| `410` | the lease is over | `open` again |
+| `413` | the body is over 1 MiB | send less: cut an event's text |
+| `426`, with `protocols` | this console does not speak the `protocol` asked for | stop: take the console's own copy of the program, or upgrade the console |
+| `429`, `500`, `502`, `503`, `504` | the console or the cousin's runner is busy, restarting or stopped | wait and send the same call again, a little longer each time |
+
+| verb | body | answer |
+|---|---|---|
+| `open` | `app` (1-32 of `a-z 0-9 -`, the first a letter or digit), `instance` (an id of the program's own, the same at every open), `protocol`? (`1`, also when left out), `session`?, `tool_prefix`? (at most 40 of `A-Z a-z 0-9 _ -`), `folds`? (`false` when left out) | the lease and everything the model needs, below. `409` while another `instance` holds the cousin |
+| `next` | `wait` (seconds, at most `wait_seconds`) | `{"turn": {...}}`, or `{"turn": null}` when the wait ran out. The same turn again until the program has named it in another call |
+| `watch` | `turn`, `wait`, `seen`? | `{"over", "interrupt", "messages": [{"id", "thread", "content"}]}`, as soon as there is something to say. What was said and not acted on yet comes again once a second. Call it in a loop beside the turn until `over`: it also keeps the lease |
+| `tool` | `turn`, `name`, `args`, `call`, `session`? | `{"text", "is_error"}`: one of the cousin's tools, run on the console machine against this turn. `call` is an id of this one call: sent again, it waits for the first one's result and answers that, and runs nothing |
+| `may` | `name`, `args`? | `{"allow", "reason"}`: `policy.toml` on a tool of the program's own, asked before it runs |
+| `event` | `turn`, `events`, `session`? | `{"ok": true, "interrupt"}`. `events` is a list of what the console shows: `{"kind": "text" \| "thinking", "text"}`, `{"kind": "tool", "id", "name", "input"}`, `{"kind": "tool_result", "id", "text", "is_error"}`. The program's own tools only: the cousin's are recorded where they run |
+| `done` | `turn`, `call`?, `seen`?, `session`?, `usage`?, `cost_usd`?, `context_percent`?, `turns`?, `is_error`?, `error`?, `retry`? | `{"ok": true}`; or `{"ok": false, "more": [blocks]}` when somebody is still owed an answer: put `more` to the model in the same session, once, and call `done` again **with a new `call`**: the old one only gets the same `more` again. That second `done` carries the whole turn's `usage`, `cost_usd` and `turns`, not only what `more` took: the first one's were not kept |
+| `say` | `text` (at most 20,000 characters), `sender`? (one line of at most 64, no control characters), `room`? (1-32 of `a-z 0-9 -`, the first a letter or digit), `id`? | `{"ok": true, "id"}`: a line of the program's own, on the [thread](../glossary.md#thread) `channel:<app>`, or `channel:<app>/<room>`. It starts a turn, or [folds](../glossary.md#fold) into the live one when that one is of the same thread and `open` said `folds`. The same `id` is stored once, and the answer's `id` is the line's number: a turn names it (`message`) |
+| `close` | | `{"ok": true}`: the cousin is free. The messages of a turn still open go back to the inbox, and this does not count as a loss: call it when you stop on purpose, not from a handler that also runs when the program fails |
+
+Every body but `open`'s carries `lease`. A lease ends when nothing was heard for `lease_seconds`; any call that carries it counts. A program that needs minutes to load its model keeps it with `watch` and `"turn": 0`, which does nothing else.
+
+One line of the program's own, answered. A second one lands while the model works, and joins the turn:
+
+```text
+> open  {"app": "greenhouse", "instance": "gh-7f3a", "folds": true}
+< {"protocol": 1, "lease": "5b0c", "slug": "wren", "name": "Wren", "resume": false, "system": "(the system prompt)", "tools": [{"name": "reply", "description": "(what it does)", "input_schema": {"type": "object"}}], "model": null, "effort": null, "generation": 3, "lease_seconds": 90.0, "wait_seconds": 25.0}
+> say   {"lease": "5b0c", "text": "the pump on bed 3 stopped", "room": "bed-3", "id": "pump-1"}
+< {"ok": true, "id": 41}
+> next  {"lease": "5b0c", "wait": 25}
+< {"turn": {"id": 1, "kind": "message", "message": 41, "content": [{"type": "text", "text": "(who, when, and the line)"}], "thread": "channel:greenhouse/bed-3", "source": "chat", "sender": "greenhouse", "fresh": true, "generation": 3, "system": "(the system prompt)"}}
+> say   {"lease": "5b0c", "text": "and it smells burnt", "room": "bed-3", "id": "pump-2"}
+< {"ok": true, "id": 42}
+> watch {"lease": "5b0c", "turn": 1, "wait": 25, "seen": []}
+< {"over": false, "interrupt": false, "messages": [{"id": 42, "thread": "channel:greenhouse/bed-3", "content": [{"type": "text", "text": "(who, when, and the line)"}]}]}
+> event {"lease": "5b0c", "turn": 1, "session": "m-1", "events": [{"kind": "text", "text": "Cut its power first, then swap it."}]}
+< {"ok": true, "interrupt": false}
+> done  {"lease": "5b0c", "turn": 1, "call": "d-1", "seen": [42], "session": "m-1", "usage": {"input_tokens": 812, "output_tokens": 40, "cache_read_input_tokens": 21000, "cache_creation_input_tokens": 0}, "cost_usd": 0.0123, "context_percent": 12.5, "turns": 1}
+< {"ok": true}
+> watch {"lease": "5b0c", "turn": 1, "wait": 25, "seen": [42]}
+< {"over": true, "interrupt": false, "messages": []}
+```
+
+The last `watch` ends the loop beside the turn. One that is waiting when `done` comes gets the same answer at once, so it may arrive before the answer to `done` or after it: `"over": true` there does not mean that the `done` was refused.
+
+**Ids.** `instance`, `session`, `call` and the `id` of `say` are the program's own: 1 to 128 of `A-Z a-z 0-9 . _ : -`. A message's `id` is the console's, and a number, in `seen` too. A turn's `id` starts at 1 again when the runner restarts, so it names a turn under this lease and no other.
+
+**A lost answer.** What sending the same call again does:
+
+- `next`, `watch` and `may` are safe. `open` is safe while no turn is live; in the middle of one it ends that turn (**Opening again**, below). A `close` that worked answers `410` the second time.
+- `tool` runs once for each `call` of a turn. The id is forgotten when the turn ends, so another turn may use it again.
+- `say` stores once for each `id`, for good: one of last week, sent again, or sent after a restart of the runner, is not stored again and answers the first one's number. The ids are kept for each `app`, whatever its `instance`. A `say` without an `id` is stored twice.
+- `done` with the same `call` gives the same answer, `more` included, as long as the turn is live. For the turn that ended last it answers `{"ok": true}`, also when the next one has begun. For a turn that was cut because you opened again it answers `409` over: its messages come again. After a `410` you cannot know whether the `done` was taken; if it was, they do not. So give each `done` its own `call`, and keep it only to send that one again. Without `call`, a second `done` is taken as the one after `more`.
+- `event` is shown twice. It can be dropped instead: the console then does not show it, and if it named a tool, a turn that ends with `retry` may come again without the line that says it was begun.
+
+**The numbers in `done`** are the whole turn's. `usage` holds `input_tokens`, `output_tokens`, `cache_read_input_tokens` and `cache_creation_input_tokens`, as the Messages API counts them. `cost_usd` is what this turn cost, never a running total. `context_percent` is how full the model's context is after the turn, from 0 to 100. `turns` is how many times the model was called; it is only shown.
+
+`open` answers `{"protocol": 1, "lease", "slug", "name", "resume", "system", "tools": [{"name", "description", "input_schema"}], "model", "effort", "generation", "lease_seconds", "wait_seconds"}`. `system` is the whole system prompt; it names the tools with `tool_prefix` before each name, for a model that sees them that way, while `tool` always takes the bare name. `model` and `effort` are `cousin.toml`'s, null when unset. `folds` says the program can take a message in the middle of a turn. `wait_seconds` is the longest `wait` a `next` or `watch` is given; a longer one is cut to it, so let the HTTP call itself wait some seconds more.
+
+**Sessions.** The model session is the program's; the runner keeps the id it was told (`session`, on `done`, `event` or `tool`). `resume` is true when `open` named that one: go on in it. Otherwise the next turn has `"fresh": true` and its own `system`: start a new session with that prompt before you put the turn to the model. When it can't be started, end the turn with `is_error` and `retry`: it comes again, still fresh. The first turn of a new session is mostly the state digest (`source` is `boot`), a turn like any other. A [rollover](../glossary.md#rollover) ends the same way, with a fresh turn.
+
+**Opening again** in the middle of a turn, with the same `instance`, gives a new lease, and the old one answers `410`. That turn is over: its messages go back to the inbox and come again once, as after a program that went silent. The second time they fail. A turn that `next` had not handed out yet does not count: a program that dies while it loads its model costs no message. To go on in a session begun in that turn, the program must have named it there: `event` and `tool` take `session` too.
+
+A turn is `{"id", "kind": "message" | "handoff", "message", "content", "thread", "source", "sender", "fresh", "generation", "system"?}`. `message` is the number of the message that began it, as `say` answered it. `content` is a list of Messages API content blocks, text and base64 images, ready to be the user's message. A message that a model was given before, in a turn that was cut, says so in its text. A `handoff` is asked and answered like any other; nobody sent it, so its `message`, `thread`, `source` and `sender` are null. When a program is lost in one twice, or still answers `retry` an hour after it first did, the runner writes an emergency handoff from what it knows and goes on.
+
+**Messages in a turn.** What `watch` hands over is offered again until its id is in `seen`, which says the model will have it before the turn ends. What was never seen when `done` comes goes back to the inbox. A message's `id` is the same number `say` answered.
+
+**The answer to a line of the program's own** is what the model writes in that turn after its last tool: the program has it already, and nothing is sent back. What it writes after `more` answers a reminder of the runner's, so the shipped client leaves that out. `message`, and the ids in `watch`, say which lines it answers. The cousin's `reply` tool is for people in its chat.
+
+**Interrupts.** `interrupt: true` asks the program to stop the model and call `done`. After 15 seconds the runner ends the turn itself. An interrupt is a person's, and the messages of that turn do not come again.
+
+**A runner that stops** in a turn is no interrupt: `watch` says `"over": true`, and `event` and `tool` answer `409` over. Stop the model and call `done` all the same, with `seen`, `session` and the numbers: for two seconds the runner still writes those down, and answers `409` over. The messages come again after the restart, in the session you named.
+
+**Limits.** A body is at most 1 MiB. A tool may take 600 seconds; the call is open that long. A turn with no `event` and no `tool` for an hour is ended and its messages fail, so report something during a long silence.
+
+**Failing.** `is_error` fails the turn's messages. Add `retry` when the model could not be asked at all (no login, a usage limit): the messages go back, and the program waits before its next `next`. There is no limit to that. When a tool had run in the turn, the messages say so when they come again.
+
+**The protocol's number** changes only when something that works today would stop working. A new field, a new kind of event or a new verb does not change it, so both sides ignore what they do not know.
+
 ## Operator routes
 
-On the console, behind the normal login: `GET /api/hive`, `GET /api/hive/nodes`, `POST /api/hive/nodes` (build a node and get the one-time link), `POST /api/hive/nodes/<slug>/revoke` and `DELETE /api/hive/nodes/<slug>`. They're described in [the console API](console-api.md#hive-remote-cousins).
+On the console, behind the normal login: `GET /api/hive`, `GET /api/hive/nodes`, `POST /api/hive/nodes` (build a node and get the one-time link), `POST /api/hive/nodes/<slug>/revoke` and `DELETE /api/hive/nodes/<slug>`; for an embedded cousin's key, `/api/cousins/<slug>/embed`. They're described in [the console API](console-api.md#hive-remote-cousins).
 
 ## The node's own endpoints
 
@@ -172,6 +266,7 @@ Node settings come from `node.env`: `COUSIN_SLUG`, `NODE_NAME`, `NODE_ROLE`, `NO
 |---|---|
 | request body to the queen | 1 MiB, else `413` |
 | inbox long poll `wait` | 30 seconds |
+| `next` and `watch` long poll `wait` | 25 seconds |
 | recall `k` | 1 to 50, default 3 |
 | checkin period | at least 5 seconds, default 60 |
 | online window | 2.5 checkin periods |

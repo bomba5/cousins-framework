@@ -36,9 +36,10 @@ def _seam(root):
     return True, ""
 
 
-# The kinds whose runner writes its own usage.db (the SDK's results, and
-# opencode's answers as the provider reported them), read from it only.
-USAGE_DB_KINDS = ("sdk", "opencode")
+# The kinds whose runner writes its own usage.db (the SDK's results,
+# opencode's answers as the provider reported them, and what an embedded
+# cousin's program reports), read from it only.
+USAGE_DB_KINDS = ("sdk", "opencode", "embedded")
 # The kinds whose usage needs no harness seam: those, and the tmux kind's
 # own transcripts under its account's config dir.
 OWN_USAGE_KINDS = USAGE_DB_KINDS + ("tmux",)
@@ -164,7 +165,7 @@ def _scan(entry, path):
 
 def _day_buckets(server, home, *, days=SERIES_DAYS):
     """{day: {"total", "output", "read", "creation", "input"}} for one
-    cousin. A cousin on runner = "sdk" or "opencode" is read from its
+    cousin. A cousin on one of USAGE_DB_KINDS is read from its
     usage.db ONLY: the SDK also writes the harness's local transcript for
     it, and scanning that too would count its turns
     twice; opencode writes none. Every other
@@ -218,7 +219,7 @@ def day_totals(server, home, *, days=SERIES_DAYS):
 
 def measures_cost(home):
     """True for a cousin whose runner writes usage.db, the one USD measure
-    (cost_usd: the SDK's or opencode's figure, an estimate on a login)."""
+    (cost_usd: what its model's side reported, an estimate on a login)."""
     from cousin_lib.delivery import _runner_kind
     return _runner_kind(home) in USAGE_DB_KINDS
 

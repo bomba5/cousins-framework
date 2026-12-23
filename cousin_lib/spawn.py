@@ -729,6 +729,8 @@ def dismiss_cousin(root, *, slug, tmux_bin="tmux", tmux_socket=None,
             "refusing to delete: archive failed (%s); home kept" % err)
     _writable_dirs(home)
     shutil.rmtree(home)
+    from cousin_lib import hive
+    hive.drop_embed_key(root, slug)      # never a key to a later cousin of this name
     left = []
     try:
         cfg = harness_config(root)

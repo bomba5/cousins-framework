@@ -2231,6 +2231,9 @@ const RP_SYSTEM_LINES = {
   config: p => ["rp-warn", "config · " + (p.key && p.key !== p.where ? (p.where || "") + " " + p.key : (p.key || p.where || "?"))
                            + " is no longer read (2.0.0); cousin-migrate tidy removes it"],
   typing_blocked: p => ["rp-warn", "typing blocked · " + (p.what || "?") + (p.screen ? " (" + p.screen + ")" : "")],
+  // the program an embedded cousin runs in took or left it (runner/embedded.py)
+  app: p => [p.connected ? "rp-dim" : "rp-warn", "program " + (p.connected ? "connected" : "gone") + " · " + (p.app || "?")
+             + (p.resumed ? ", session resumed" : "") + (p.why ? " · " + rpCut(p.why, 140) : "")],
   // approvals a restarted runner closed at its start (runner/main.py)
   approvals: p => ["rp-dim", "approvals closed · " + (p.closed || 0) + (p.why ? " · " + rpCut(p.why, 140) : "")],
 };

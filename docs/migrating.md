@@ -249,7 +249,7 @@ See [configuration](configuration.md) for the accounts file.
 ## A cousin with no runner
 
 2.0.0 has no legacy tmux [lane](glossary.md#lane): every cousin names a runner kind in
-`cousin.toml [agent] runner` (`sdk`, `tmux`, `opencode` or `fake`). A cousin
+`cousin.toml [agent] runner` (`sdk`, `tmux`, `opencode`, `embedded` or `fake`). A cousin
 without one is refused by name everywhere it would run, start, receive a
 message or flip, with one line:
 

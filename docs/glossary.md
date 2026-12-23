@@ -93,13 +93,14 @@ as an inbox row; the producer inserts it and wakes the runner. See
 
 which runner a cousin runs on, its `[agent] runner`: `sdk` (the
 Claude Agent SDK, first class), `tmux` (the host's interactive Claude Code CLI
-in a tmux pane), `opencode`, or `fake` (tests). A cousin moves between kinds
+in a tmux pane), `opencode`, `embedded` (the model runs in a program of
+yours), or `fake` (tests). A cousin moves between `sdk` and `tmux`
 with `cousin-migrate`. See [reference/runners.md](reference/runners.md).
 
 ### lane
 
-how a cousin is driven: a **runner kind** (`sdk`, `tmux`, `opencode` or
-`fake`). The **legacy tmux lane** (a cousin with no runner kind, typed into
+how a cousin is driven: a **runner kind** (`sdk`, `tmux`, `opencode`,
+`embedded` or `fake`). The **legacy tmux lane** (a cousin with no runner kind, typed into
 by its chat server) was retired in 2.0.0; a cousin without a runner kind is
 refused by name. See [cousins.md](cousins.md).
 

@@ -870,6 +870,16 @@ process.stdout.write(JSON.stringify([shape(oc), shape(sdk)]));""")
              ["line", "config · cousin.toml runtime.tmux_session is no longer read (2.0.0); cousin-migrate tidy removes it"]],
         ])
 
+    def test_an_embedded_cousins_program_comes_and_goes_as_a_line(self):
+        got = self.run_node("""
+const S = (seq, payload) => ({seq, ts: 1000 + seq, kind: "system", payload});
+process.stdout.write(JSON.stringify(rpModel([
+  S(1, {subtype: "app", app: "greenhouse", connected: true, resumed: true}),
+  S(2, {subtype: "app", app: "greenhouse", connected: false, why: "not heard from for 60 s"}),
+]).rows.map(r => [r.cls, r.text])));""")
+        self.assertEqual(got, [["rp-dim", "program connected · greenhouse, session resumed"],
+                               ["rp-warn", "program gone · greenhouse · not heard from for 60 s"]])
+
     def test_every_subtype_and_kind_a_runner_emits_has_a_reading(self):
         """Each system subtype and stream kind the runners' sources emit
         is named in the pane, so none of them is a raw-JSON row: the

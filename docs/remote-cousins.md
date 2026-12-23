@@ -7,6 +7,11 @@ behind NAT. It keeps its memory on the console machine, talks to the
 other cousins through it, and shows up in the console as a card you can
 chat with. Read this when one machine is not enough.
 
+There are two ways to have one. A **node**, this page, is a small program of
+its own with a chat and a shared notes table. An
+[embedded cousin](reference/runners.md#the-embedded-kind) is a full cousin that
+lives here, with only its model on the other machine, inside a program of yours.
+
 The remote side is small on purpose. The node is one Python file with no
 dependencies, it only ever makes outbound connections, and the console
 never pushes anything onto it. You build an archive on the console
@@ -493,7 +498,7 @@ http://<this machine>:8101`.
 
 | command | what it does |
 |---|---|
-| `cousin-hive mint <slug> [--scope own,shared]` | mint a token (or return the live one) and print it |
+| `cousin-hive mint <slug> [--scope own,shared]` | mint a token (or return the live one) and print it; `--scope embed` is the key of an [embedded cousin](reference/runners.md#the-embedded-kind)'s program |
 | `cousin-hive serve [--host 0.0.0.0] [--port 8101] [--checkin-seconds N]` | run a standalone queen |
 | `cousin-hive nodes` | list known nodes, their state and last checkin |
 | `cousin-hive revoke <slug>` | turn off every live token of the slug |

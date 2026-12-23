@@ -54,16 +54,16 @@ SCHEMA = {
                 "hint": "the credentials the runner uses (config/accounts.toml)"},
     "auto_start": {"type": "bool", "lanes": ALL, "default": True,
                    "hint": "the supervisor starts this runner with itself"},
-    "model": {"type": "model", "lanes": ("sdk", "opencode", "tmux"),
+    "model": {"type": "model", "lanes": ("sdk", "opencode", "tmux", "embedded"),
               "hint": "sdk, tmux: a model name; opencode: \"<provider>/<model>\""},
-    "effort": {"type": "effort", "lanes": ("sdk", "tmux")},
-    "rollover_at_percent": {"type": "percent", "lanes": ("sdk", "opencode"),
+    "effort": {"type": "effort", "lanes": ("sdk", "tmux", "embedded")},
+    "rollover_at_percent": {"type": "percent", "lanes": ("sdk", "opencode", "embedded"),
                             "min": 1, "max": 100,
                             "hint": "context use at which the session rolls over"},
-    "reply_gate": {"type": "bool", "lanes": ("sdk", "opencode"), "default": True,
+    "reply_gate": {"type": "bool", "lanes": ("sdk", "opencode", "embedded"), "default": True,
                    "hint": "a turn on operator or person chat that ends without reply"
                            " is sent back once to answer or confirm"},
-    "peer_gate": {"type": "bool", "lanes": ("sdk", "opencode"), "default": True,
+    "peer_gate": {"type": "bool", "lanes": ("sdk", "opencode", "embedded"), "default": True,
                   "hint": "a turn on a peer cousin's message that ends without send"
                           " is sent back once to answer or confirm"},
     "sessions": {"type": "sessions", "lanes": ("sdk",),
@@ -115,14 +115,14 @@ SCHEMA = {
     # runner/cost_cap.py: read from cousin.toml at every turn start. The
     # lanes whose runner writes usage.db (cost_usd); the tmux kind writes
     # none, so it has nothing to measure the cap against.
-    "daily_cost_cap_usd": {"type": "usd", "lanes": ("sdk", "opencode", "fake"), "default": 0,
+    "daily_cost_cap_usd": {"type": "usd", "lanes": ("sdk", "opencode", "fake", "embedded"), "default": 0,
                            "restart": False,
                            "hint": "US dollars a UTC day (usage.db's cost_usd); over it only"
                                    " chat from a person runs. 0 is off"},
     # upkeep.alarm: the loops daemon measures the last 7 days hourly; over
     # this share of the spend on upkeep plus the cousin's own schedules and
     # job notices, a `upkeep:<slug>` health row fails. Lanes that write usage.
-    "upkeep_alarm_percent": {"type": "percent", "lanes": ("sdk", "opencode", "fake"),
+    "upkeep_alarm_percent": {"type": "percent", "lanes": ("sdk", "opencode", "fake", "embedded"),
                              "default": 0, "min": 0, "max": 100, "restart": False,
                              "hint": "share of the last 7 days' spend on upkeep plus its own"
                                      " schedules over which health fails. 0 is off"},
@@ -458,10 +458,10 @@ def _choices(key, lane, root):
 def _suggestions(key, lane, root, agent):
     """(suggestions, their source) for [agent] `key` on `lane`: the model
     list fetched for the cousin's account when one is cached ("account",
-    model_catalog), else the harness catalogue on sdk and tmux
+    model_catalog), else the harness catalogue on the Claude lanes
     ("catalogue") or the account's "<provider>/" on opencode ("providers").
     (None, None) for any key but model."""
-    if key != "model" or lane not in ("sdk", "tmux", "opencode"):
+    if key != "model" or lane not in SCHEMA["model"]["lanes"]:
         return None, None
     try:
         account = _account(root, agent, None)

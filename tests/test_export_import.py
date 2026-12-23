@@ -6,6 +6,7 @@ is read from its disk. bundle_boot.py runs as a person runs it, in a
 process of its own, with the network parts (git's origin, the package
 install) left out."""
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -78,6 +79,8 @@ class BundleCase(HermeticCase):
         (raw / "2026-12-01.jsonl").write_text('{"topic": "roses"}\n{"topic": "torn')
 
     def export(self, **kw):
+        if kw.get("passphrase") == PASS and not importlib.util.find_spec("cryptography"):
+            self.skipTest("needs the sdk extra")
         return export_home.export(self.home, self.src, self.out, **kw)
 
     def load(self, path, **kw):
@@ -318,6 +321,12 @@ class TestWhatStaysBehind(BundleCase):
         self.assertTrue(any("--secrets-only" in n for n in result["notes"]))
         import_home.import_secrets(path, self.dst, PASS)
         self.assertEqual((self.new / ".secrets" / "ha_token").read_text(), "s3cret-ha")
+
+    def test_without_the_package_secrets_are_refused_and_no_file_is_left(self):
+        with mock.patch.dict(sys.modules, {"cryptography.hazmat.primitives.ciphers.aead": None}):
+            with self.assertRaisesRegex(BundleError, "sdk extra"):
+                export_home.export(self.home, self.src, self.out, passphrase=PASS)
+        self.assertEqual(list(self.out.iterdir()), [])
 
     def test_a_short_passphrase_is_refused(self):
         with self.assertRaisesRegex(BundleError, "at least"):

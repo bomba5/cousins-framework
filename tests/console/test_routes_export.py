@@ -2,9 +2,11 @@
 in. The file itself is test_export_import's; here is what the routes
 check, what they start, and that a passphrase stays out of what they
 serve."""
+import importlib.util
 import json
 import tempfile
 import time
+import unittest
 from pathlib import Path
 from unittest import mock
 
@@ -57,6 +59,7 @@ class Move(ConsoleCase):
         from cousin_lib import jobs
         self.assertEqual([(r["kind"], r["status"]) for r in jobs.list_jobs()], [("export", "done")])
 
+    @unittest.skipUnless(importlib.util.find_spec("cryptography"), "needs the sdk extra")
     def test_the_passphrase_is_in_nothing_the_console_keeps(self):
         home = self.cousin("wren")
         (home / ".secrets").mkdir()

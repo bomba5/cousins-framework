@@ -55,6 +55,8 @@ Each command has one class, so you know which ones to learn first:
 | `cousin-watch` | core | a cousin's reasoning, live |
 | `cousin-cache-audit` | optional | the prompt cache hit rate, from the harness transcripts |
 | `cousin-upkeep` | optional | how much of each cousin's spend is upkeep (heartbeats, boots) and how much is work |
+| `cousin-export` | optional | one cousin and the framework as one file that installs itself on another machine |
+| `cousin-import` | optional | take an exported cousin's file into this install |
 | `cousin-chat-import` | optional | import a cousin's chat history from an older install |
 | `cousin-hive` | optional | the queen for cousins on other machines, and its node tokens |
 | `cousin-image` | optional | generate an image ([media](media.md)) |
@@ -864,6 +866,37 @@ mid-turn message at least once and never loses it.
 
 ```
 cousin-backup --home cousins/wren --dest /var/backups/cousins
+```
+
+`cousin-export <slug>` writes one cousin and the framework it runs on as one
+file, `<slug>-<version>-<time>.pyz`. The cousin may keep running. On another
+machine, `python3 <file>` installs both; [Move a
+cousin](operations.md#move-a-cousin) has the steps. `--out` names the folder
+or the file (default: here), `--dry-run` says what would be taken and writes
+nothing. `--exclude PATH` leaves a path of the home out and `--include PATH`
+brings back a folder that is left out by default; `[export]` in
+[cousin.toml](configuration.md#cousintoml) sets both for good. Secrets are
+named and left out, unless `--with-secrets` carries them, encrypted with a
+passphrase it asks for (`--passphrase-file FILE` reads it from the file's
+first line). Exit 0 written, 1 it failed, 2 bad usage or refused.
+
+```
+cousin-export wren --dry-run
+cousin-export wren --out /mnt/usb
+cousin-export wren --out /mnt/usb --exclude chat --with-secrets
+```
+
+`cousin-import <file>` takes such a file into an install that exists; the
+file runs it itself. It leaves the cousin held, and `--start` starts it, for
+when the original is stopped or gone. `--no-schedules` leaves its pending
+schedules out. `--passphrase-file FILE` unpacks the secrets without asking;
+`--secrets-only` unpacks them later, into the cousin already imported. It
+refuses a slug the install has, a damaged file, and a file from a newer
+framework or another major version. Exit codes as above.
+
+```
+cousin-import /mnt/usb/wren-4.29.0-20260101T120000Z.pyz
+cousin-import /mnt/usb/wren-4.29.0-20260101T120000Z.pyz --secrets-only
 ```
 
 `cousin-sweep` runs maintenance over every cousin in turn. Today that is

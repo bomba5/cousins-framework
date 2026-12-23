@@ -1251,6 +1251,22 @@ The same for one cousin (`?all=1` for its history, 100 at most).
 
 `{"dest": "/abs/dir", "slugs": ["wren"] | "all"}`: `cousin-backup` for each cousin, each a long operation (`kind: "backup"`, `GET /api/cousins/<slug>/op`, the `cousin-op` event) and a `backup` row in the jobs store. `dest` must be absolute, an existing directory the console can write, and neither it nor any `<dest>/<slug>` may resolve (symlinks followed) inside the install root at all (`400` otherwise). `<dest>/<slug>` is created `0700` before the snapshot (never through a link, and never when the cousin's own `cousin.toml` names another slug: that op fails and says so), the snapshot is written into exactly that directory (`backup.snapshot(home, target=...)`), and every directory under it ends `0700`, every file `0600`. A copy that resolves anywhere else, or a `<dest>/<slug>` replaced during the copy, fails the op with the exact path where the copy landed, removes nothing, and appends `{"action": "backup-misplaced", "user", "cousin", "expected", "landed"}` to `data/system/audit.jsonl`. A destination other users can write is refused unless it is sticky. A race that swaps `<dest>/<slug>` for a link between the checks and the copy is out of scope: winning it takes write access to the destination, so the operator's own uid, which can already read and write the homes and `config/`; the check after the copy reports it. `202 {"ok": true, "dest", "ops": {slug: op}, "busy": {slug: reason}}`; `409` when every cousin asked for is busy. A snapshot lands in `<dest>/<slug>/<YYYY-MM-DD>/`.
 
+### `POST /api/cousins/<slug>/export`
+
+`{"dest": "/abs/dir", "passphrase"?, "include"?: [path], "exclude"?: [path]}`: `cousin-export` for one cousin, a long operation (`kind: "export"`, `GET /api/cousins/<slug>/op`, the `cousin-op` event) and an `export` row in the jobs store. `dest` is checked as a backup's is (absolute, an existing directory the console can write, outside the install root). A `passphrase` (12 characters or more) carries the cousin's secrets, encrypted; without one they are left out and named. It is in no op, job, stage or error: the op's `params` are `{"dest", "secrets": bool}`. `202 {"ok": true, "op"}`; `400` with the reason; `409` while the cousin has another operation. The finished op's `result` is `{"ok", "path", "bytes", "report": [line]}`, the report as the command prints it.
+
+### `POST /api/system/import/look`
+
+`{"file": "/abs/file"}`: what an exported file on the console's machine says about itself, before anything is checked or written: `{"ok", "slug", "name", "created_at", "host", "version", "secrets": bool, "missing_secrets": [name], "bytes", "exists"}`. `exists` is true when this install has a cousin with that slug. `400` not an absolute path, or not an exported cousin; `404` no such file.
+
+### `POST /api/system/import`
+
+`{"file": "/abs/file", "passphrase"?, "start"?: false}`: `cousin-import` of that file, a long operation (`kind: "import"`) on the slug in it. The cousin is left held; `start: true` starts it, for when the original is stopped or gone. Without the `passphrase` a file's secrets stay packed. `202 {"ok": true, "op"}`; `400`/`404` as for `look`; `409` when this install has the slug already. The finished op's `result` is `{"ok", "slug", "home", "state", "notes": [line], "skills": [name]}`: `state` is `held`, `started`, or a line saying why it did not start or that it starts with the supervisor. A refusal (a damaged file, a newer framework, a wrong passphrase) is the op's `error`, and nothing is left behind.
+
+### `GET /api/system/import/<slug>/op`
+
+`{"ok": true, "op"}`: the import running or last run for that slug, or null. The cousin has no page of its own until its import is done.
+
 ### `GET /api/system/config`
 
 `{"ok": true, "files": {...}}`: the install config files by name, each `{"path", "exists", "error", "applies", "restart"}` plus its values:

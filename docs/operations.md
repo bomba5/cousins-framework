@@ -421,6 +421,76 @@ To restore, stop the cousin and copy the files back into its home, then
 start it again. The console and the loops daemon open a cousin's databases
 when they need them and pick up the restored files.
 
+## Move a cousin
+
+One file carries a cousin to another machine: the framework at the commit
+you run, the cousin's home, its agent CLI memory and its pending schedules.
+The other machine needs `python3` 3.11 or newer, `git`, and the network for
+the Python packages (`uv` is used when it is there). It needs no install.
+
+1. On this machine, stop the cousin. What it says and learns after the
+   export is not in the file. For a copy to keep on a shelf it may run on:
+   its databases are copied safely while it works.
+
+   ```
+   cousin-supervisor stop wren
+   ```
+
+2. Write the file. The command prints what is large in it, what was left
+   out, and which secrets and skills are not in it.
+
+   ```
+   cousin-export wren --out /mnt/usb
+   ```
+
+3. On the other machine, run the file. `--root` is the install to put the
+   cousin into, or a new folder for one (default `~/cousins-framework`).
+
+   ```
+   python3 wren-4.29.0-20260101T120000Z.pyz --root ~/cousins-framework
+   ```
+
+4. Log the machine in, as on any new install ([install](install.md)), and
+   start the supervisor. Then start the cousin:
+
+   ```
+   cousin-spawn wren --start
+   ```
+
+The import leaves the cousin **held**: it starts only when you say so. Two
+live copies of one cousin both answer and both fire their loops, and each
+writes memories the other never sees. `--start` on the file starts it at
+once, for when the original is gone.
+
+The console's System page does both under its backup tab, in **move a
+cousin**: write a file, or look into one and import it.
+
+What the file does not hold, and what to do about it:
+
+| not in the file | on the other machine |
+|---|---|
+| the login | log in there: a login belongs to its machine |
+| secrets: `.secrets/`, files named like keys, credentials in `.mcp.json`, the Telegram token, the account's key | put them back by hand, or export with `--with-secrets` |
+| skills | approve them there: an approval is for one install |
+| the open conversation | nothing: the cousin starts a new session from its state, as after a [rollover](glossary.md#rollover) |
+| `run`, `tmp`, `scratch`, `worktrees`, `legacy`, `.git`, `.venv`, `node_modules` | `--include` carries one when you need it |
+| [plugins](plugins.md) and services outside the home | set them up there; the cousin's own loops are in its `cousin.toml` and come along |
+
+What changes on the way in: paths of the old install in `.mcp.json`, the
+hook settings and the chat's attachments become the new ones. Telegram is
+switched off, because one bot has one reader. An account this install does
+not have is dropped, and the cousin runs on the machine's own login.
+Messages that were waiting are closed: the original answers them. The
+cousin's first [turn](glossary.md#turn) tells it that it was moved, from
+where and when.
+
+The file holds the cousin's memory and chat as they are, in the clear. It
+is written `0700`. Keep it as private as the home. Only the secrets are
+encrypted (scrypt and AES-256-GCM), and nobody can recover the passphrase.
+
+An export is no backup schedule: for daily copies use
+[`cousin-backup`](#backups).
+
 ## The sweep
 
 ```

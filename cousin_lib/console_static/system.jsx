@@ -394,6 +394,86 @@ function SysBackupPanel({ cousins }) {
   </SysPanel>;
 }
 
+// ---- move a cousin: one file out, one file in ------------------------------------------
+
+function SysMovePanel({ cousins }) {
+  const local = (cousins || []).filter(c => !c.remote && c.type !== "remote").map(c => c.slug).sort();
+  const [slug, setSlug] = React.useState("");
+  const [dest, setDest] = React.useState("");
+  const [secrets, setSecrets] = React.useState(false);
+  const [pw, setPw] = React.useState("");
+  const [msg, setMsg] = React.useState(null);
+  const [op] = useLongOp(slug);
+  const small = { fontSize: 10, padding: "2px 8px", minHeight: 18 };
+  const write = async () => {
+    const res = await sysSend("POST", `/api/cousins/${slug}/export`, { dest, ...(secrets ? { passphrase: pw } : {}) });
+    setPw("");
+    setMsg(res.ok ? { ok: true, text: `writing ${slug} into ${res.d.op.params.dest}` } : { ok: false, text: res.d.error || `HTTP ${res.status}` });
+  };
+  const done = op && op.kind === "export" && op.status === "done" && op.result;
+
+  const [file, setFile] = React.useState("");
+  const [about, setAbout] = React.useState(null);
+  const [filePw, setFilePw] = React.useState("");
+  const [start, setStart] = React.useState(false);
+  const [inMsg, setInMsg] = React.useState(null);
+  const [inOp, setInOp] = React.useState(null);
+  const look = async () => {
+    setInOp(null);
+    const res = await sysSend("POST", "/api/system/import/look", { file });
+    setAbout(res.ok ? res.d : null);
+    setInMsg(res.ok ? null : { ok: false, text: res.d.error || `HTTP ${res.status}` });
+  };
+  const follow = async (name) => {
+    const d = await apiGet(`/api/system/import/${name}/op`);
+    if (d) setInOp(d.op);
+    if (!d || (d.op && d.op.status === "running")) setTimeout(() => follow(name), 1000);
+  };
+  const take = async () => {
+    const res = await sysSend("POST", "/api/system/import", { file, start, ...(filePw ? { passphrase: filePw } : {}) });
+    setFilePw("");
+    if (!res.ok) { setInMsg({ ok: false, text: res.d.error || `HTTP ${res.status}` }); return; }
+    setInMsg(null); setAbout(null); follow(about.slug);
+  };
+  return <SysPanel title="move a cousin" sub="cousin-export, cousin-import: a cousin and the framework as one file">
+    <div className="field">
+      <label>write a file</label>
+      <select className="sel" aria-label="cousin to export" value={slug} onChange={e => { setSlug(e.target.value); setMsg(null); }}>
+        <option value="">a cousin</option>
+        {local.map(s => <option key={s} value={s}>{s}</option>)}
+      </select>
+      <input className="txt" aria-label="folder for the file" value={dest} onChange={e => setDest(e.target.value)} placeholder="/an/absolute/directory" />
+      <span className="hint">The cousin keeps running. The file holds its memory and chat: keep it private. On the other machine: python3 &lt;file&gt;</span>
+    </div>
+    <label style={{ fontSize: 11 }}><input type="checkbox" checked={secrets} onChange={e => setSecrets(e.target.checked)} /> carry its secrets, encrypted</label>
+    {secrets && <input className="txt" type="password" autoComplete="new-password" value={pw} onChange={e => setPw(e.target.value)} placeholder="passphrase (12 characters or more)" />}
+    <div><button className="btn primary" style={small} disabled={!slug || !dest.trim() || (secrets && pw.length < 12)} onClick={write}>write the file</button></div>
+    <SysNote msg={msg} />
+    {slug && <LongOpStatus slug={slug} kind="export" />}
+    {done && <ul className="hint" data-export-report="">{done.report.map(line => <li key={line}>{line}</li>)}</ul>}
+
+    <div className="field">
+      <label>take one in</label>
+      <input className="txt" aria-label="file to import" value={file} onChange={e => { setFile(e.target.value); setAbout(null); }} placeholder="/path/on/this/machine/wren-....pyz" />
+      <div><button className="btn" style={small} disabled={!file.trim()} onClick={look}>look</button></div>
+    </div>
+    {about && <div data-import-about="">
+      <div style={{ fontSize: 12 }}><b>{about.name}</b> from {about.host}, {about.created_at}, framework {about.version}</div>
+      {about.exists && <span className="pill red">this install already has a cousin {about.slug}</span>}
+      {about.missing_secrets.length > 0 && <div className="hint">secrets not in the file: {about.missing_secrets.join(", ")}</div>}
+      {about.secrets && <input className="txt" type="password" autoComplete="off" value={filePw} onChange={e => setFilePw(e.target.value)} placeholder="passphrase for its secrets (empty: leave them packed)" />}
+      <label style={{ fontSize: 11, display: "block" }}><input type="checkbox" checked={start} onChange={e => setStart(e.target.checked)} /> start it now: the original is stopped, or gone</label>
+      <button className="btn primary" style={small} disabled={about.exists} onClick={take}>import {about.slug}</button>
+    </div>}
+    <SysNote msg={inMsg} />
+    {inOp && <div data-import-op="">
+      <StatePill state={inOp.status} /> {inOp.error || (inOp.result && `${inOp.result.home}: ${inOp.result.state}`) || "importing"}
+      {inOp.result && <ul className="hint">{inOp.result.notes.map(n => <li key={n}>{n}</li>)}
+        {inOp.result.skills.length > 0 && <li>skills to approve here: {inOp.result.skills.join(", ")}</li>}</ul>}
+    </div>}
+  </SysPanel>;
+}
+
 // ---- harness [agent] defaults ---------------------------------------------------------
 
 function SysAgentDefaultsPanel() {
@@ -1048,7 +1128,7 @@ function SystemView({ cousins, sessionUser, onOpen, loops, auth, setAuth }) {
       {tab === "schedules" && <SchedulesPanel cousins={cousins} />}
       {tab === "faults" && <ToolFaultsPanel />}
       {tab === "users" && <SysUsersPanel />}
-      {tab === "backup" && <SysBackupPanel cousins={cousins} />}
+      {tab === "backup" && <><SysBackupPanel cousins={cousins} /><SysMovePanel cousins={cousins} /></>}
       {tab === "agent" && <SysAgentDefaultsPanel />}
       {tab === "config" && <SysConfigEditors />}
     </div>

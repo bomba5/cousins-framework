@@ -927,6 +927,15 @@ Exactly one of `interval_seconds`, `daily_at` and `cron`. See
 
 The bridge refuses to start when any of these is missing. See [telegram](telegram.md).
 
+`[export]`, read by `cousin-export` ([Move a cousin](operations.md#move-a-cousin)):
+
+| key | default | meaning |
+|---|---|---|
+| `include` | `[]` | paths of the home to carry though they are left out by default, such as `["legacy"]`. A secret stays out either way. |
+| `exclude` | `[]` | paths of the home to leave out, such as `["chat/video"]`. It wins over `include`. |
+
+A path may hold `*`. The command's `--include` and `--exclude` add to these.
+
 ### [agent] runner
 
 `runner` names the cousin's runner kind: `sdk` (the default a new cousin

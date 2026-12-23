@@ -400,7 +400,7 @@ function SysStandbyPanel({ cousins }) {
   const local = (cousins || []).filter(c => !c.remote && c.type !== "remote" && c.type !== "worker").map(c => c.slug).sort();
   const [slug, setSlug] = React.useState("");
   const [data, setData] = React.useState(null);
-  const [form, setForm] = React.useState({ target: "", every_minutes: 15, secrets: false });
+  const [form, setForm] = React.useState({ target: "", every_minutes: 15, secrets: false, best_effort: false });
   const [confirm, setConfirm] = React.useState("");
   const [msg, setMsg] = React.useState(null);
   const [op] = useLongOp(slug);
@@ -440,7 +440,7 @@ function SysStandbyPanel({ cousins }) {
   return <SysPanel title="standby" sub="cousin-standby: a copy of a cousin on another machine, ready to take over">
     <div className="field">
       <label>cousin</label>
-      <select className="sel" aria-label="cousin with a standby" value={slug} onChange={e => { setSlug(e.target.value); setMsg(null); setForm({ target: "", every_minutes: 15, secrets: false }); }}>
+      <select className="sel" aria-label="cousin with a standby" value={slug} onChange={e => { setSlug(e.target.value); setMsg(null); setForm({ target: "", every_minutes: 15, secrets: false, best_effort: false }); }}>
         <option value="">a cousin</option>
         {local.map(s => <option key={s} value={s}>{s}</option>)}
       </select>
@@ -455,6 +455,7 @@ function SysStandbyPanel({ cousins }) {
       <label style={{ fontSize: 11 }}>every <input className="txt" type="number" min="5" max="10080" aria-label="minutes between syncs" style={{ width: 80 }} value={form.every_minutes}
         onChange={e => setForm({ ...form, every_minutes: Number(e.target.value) })} /> minutes</label>
       <label style={{ fontSize: 11 }}><input type="checkbox" checked={form.secrets} onChange={e => setForm({ ...form, secrets: e.target.checked })} /> keep its secrets there too (not encrypted)</label>
+      <label style={{ fontSize: 11 }}><input type="checkbox" checked={form.best_effort} onChange={e => setForm({ ...form, best_effort: e.target.checked })} /> that machine is not always on (no fault until the copy is a week old)</label>
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         <button className="btn primary" style={small} disabled={busy || !form.target.trim()} onClick={() => act(`/api/cousins/${slug}/standby`, form)}>{on ? "save and sync" : "set up"}</button>
         {op && op.kind === "standby" && op.status === "failed" && (op.error || "").includes("--replace") && <button className="btn" style={small} onClick={() => act(`/api/cousins/${slug}/standby`, { ...form, replace: true })}>{slug} lives here now: set the old mirror aside</button>}

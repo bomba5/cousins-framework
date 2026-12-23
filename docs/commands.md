@@ -909,7 +909,9 @@ cousin-import /mnt/usb/wren-4.29.0-20260101T120000Z.pyz --secrets-only
 machine (an ssh destination this host logs in to without a password) and does
 the first sync. `--every` sets the minutes between syncs (default 15),
 `--folder` where the mirrors are kept there, `--install` the framework root
-there, and `--secrets` keeps the cousin's secrets there too. `--replace` sets
+there, and `--secrets` keeps the cousin's secrets there too. `--best-effort` is
+for a machine that is not always on: not reaching it is no fault until the copy
+is a week old. `--replace` sets
 aside a mirror there that was promoted earlier, when the cousin lives here
 again. `sync <slug>`
 syncs now, `status [slug]` says how each one stands, `handover <slug>` stops

@@ -1273,7 +1273,7 @@ The same for one cousin (`?all=1` for its history, 100 at most).
 
 ### `POST /api/cousins/<slug>/standby`
 
-`{"target", "folder"?, "root"?, "every_minutes"?, "secrets"?, "replace"?: false}`: `cousin-standby setup`, a long operation (`kind: "standby"`) that writes the table and does the first sync; when that fails the table goes back to what it was. A mirror there that was promoted earlier fails it, with `--replace` in the `error`; `replace: true` sets that mirror aside. `202 {"ok": true, "op"}`; `400` with the reason for a table that cannot be used; `409` while the cousin has another operation. The op's `result` is the sync's status, and `aside`, the path of a mirror set aside there or null.
+`{"target", "folder"?, "root"?, "every_minutes"?, "secrets"?, "best_effort"?, "replace"?: false}`: `cousin-standby setup`, a long operation (`kind: "standby"`) that writes the table and does the first sync; when that fails the table goes back to what it was. A mirror there that was promoted earlier fails it, with `--replace` in the `error`; `replace: true` sets that mirror aside. `202 {"ok": true, "op"}`; `400` with the reason for a table that cannot be used; `409` while the cousin has another operation. The op's `result` is the sync's status, and `aside`, the path of a mirror set aside there or null.
 
 ### `POST /api/cousins/<slug>/standby/sync`
 

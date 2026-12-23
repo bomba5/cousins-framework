@@ -33,7 +33,8 @@ from tests.test_export_import import REPO, BundleCase
 
 SSH = """#!/bin/sh
 echo "$@" >> "$FAKE_SSH_LOG"
-[ -e "$FAKE_SSH_DOWN" ] && { echo "ssh: connect to host shelf: No route to host" >&2; exit 255; }
+[ -s "$FAKE_SSH_DOWN" ] && { cat "$FAKE_SSH_DOWN" >&2; exit 255; }
+[ -e "$FAKE_SSH_DOWN" ] && { echo "ssh: connect to host shelf port 22: No route to host" >&2; exit 255; }
 while [ "$1" != "--" ]; do shift; done
 HOME="$FAKE_SSH_HOME" FRAMEWORK_ROOT= exec sh -c "$3"
 """
@@ -264,6 +265,21 @@ class TestSync(StandbyCase):
         self.assertIn(b"did not arrive whole", done.stderr)
         self.assertEqual((self.there / "manifest.json").read_text(), before)
         self.assertFalse((self.there / "incoming").exists())
+
+    def test_a_sync_that_goes_silent_frees_the_mirror(self):
+        """As when this machine dies in the middle: nobody closes the pipe."""
+        self.setup_standby()
+        program = self.there.parent / "standby.py"
+        shutil.copy(program, program.with_name("real.py"))
+        program.write_text("import sys\nimport real\nreal.SILENT_S = 0.5\nsys.exit(real.main())\n")
+        far = self.far_popen("receive", "wren", stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(far.stderr.close)
+        self.addCleanup(far.stdin.close)
+        far.stdin.write(b"PK\x03\x04cut")
+        far.stdin.flush()
+        self.assertEqual(far.wait(30), 1)
+        self.assertIn(b"the sync stopped", far.stderr.read())
+        self.assertEqual(self.far_program("promote", "wren", "--force").returncode, 0)
 
     def receive(self, manifest):
         """A sync with nothing in it but this manifest, sent by hand."""
@@ -956,10 +972,79 @@ class TestLoopsAndSettings(StandbyCase):
         self.assertEqual(len([e for _s, e in report["standbys"] if e and "cannot reach" in e]), 2)
         self.assertFalse(standby.due(self.home, time.time() + 60))
 
+    def ticked(self, after):
+        """A tick of the daemon `after` seconds from now: is there a fault?"""
+        report, now = {"errors": []}, time.time() + after
+        with mock.patch.object(loops.time, "time", lambda: now):
+            loops.schedule_standby(now, report, homes=[("wren", self.home)], root=self.src,
+                                   background=False)
+        return [bool(error) for _slug, error in report["standbys"]]
+
+    def test_a_machine_that_may_be_away_is_a_fault_after_a_week(self):
+        self.setup_standby(best_effort=True)
+        with mock.patch.object(standby, "pack", side_effect=OSError("no space left")):
+            self.assertEqual(self.ticked(3600), [True])         # it was there: a real fault
+        self.down.touch()
+        self.assertEqual(self.ticked(86400), [False])
+        self.assertFalse(standby.status(self.home)["ok"])       # `status` still says it
+        self.assertEqual(self.ticked(8 * 86400), [True])
+
+    def test_only_a_machine_that_is_not_there_may_be_quiet(self):
+        self.setup_standby(best_effort=True)
+        away = ("ssh: connect to host shelf port 22: Connection timed out",
+                "ssh: Could not resolve hostname shelf: Name or service not known",
+                "Timeout, server shelf not responding.",
+                "client_loop: send disconnect: Broken pipe",
+                "Read from remote host shelf: Connection reset by peer",
+                "Connection to shelf closed by remote host.",
+                "channel 0: open failed: connect failed: No route to host\r\nstdio forwarding failed\r\n"
+                "Connection closed by UNKNOWN port 65535",
+                "Connection timed out during banner exchange\r\n"
+                "Connection to UNKNOWN port 65535 timed out")
+        there = ("ana@shelf: Permission denied (publickey).", "Host key verification failed.",
+                 "ssh: connect to host shelf port 22: Connection refused",
+                 "/etc/ssh/ssh_config: terminating, 1 bad configuration options",
+                 "kex_exchange_identification: read: Connection reset by peer\r\n"
+                 "Connection reset by 192.0.2.7 port 22",
+                 "Connection timed out during banner exchange\r\nConnection to 192.0.2.7 port 22 timed out",
+                 "\n")
+        for n, said in enumerate(away + there, 1):
+            with self.subTest(said=said):
+                self.down.write_text(said + "\r\n")
+                self.assertEqual(self.ticked(3600 * n), [said in there])
+        with mock.patch.object(subprocess, "run", side_effect=subprocess.TimeoutExpired("ssh", 90)) as run:
+            self.assertEqual(self.ticked(86400), [True])        # ssh lives, so that machine does
+        self.assertGreater(run.call_args.kwargs["timeout"], 75)     # ssh gives up on a dead link first
+        self.assertIn("ControlPath=none", run.call_args.args[0])
+
+    def test_a_machine_without_a_copy_is_never_quiet(self):
+        table = '\n[standby]\ntarget = "%s"\nfolder = "%s"\nbest_effort = true\n'
+        toml = self.home / "cousin.toml"
+        plain = toml.read_text()
+        self.down.touch()
+        toml.write_text(plain + table % ("ana@shelf", "~/mirrors"))
+        self.assertEqual(self.ticked(0), [True])                # it never had one
+        toml.write_text(plain)
+        self.down.unlink()
+        self.setup_standby(best_effort=True)
+        self.down.touch()
+        path = self.home / standby.STATUS
+        synced, home = json.loads(path.read_text()), ("ana@shelf", "~/cousins-standby")
+        older = {key: value for key, value in synced.items() if key != "folder"}      # 4.30's
+        for was, steps in ((synced, [home]), (synced, [("ana@attic", home[1])]),
+                           (synced, [(home[0], "~/mirrors")]), (older, [home, (home[0], "~/mirrors")])):
+            path.write_text(json.dumps(was))
+            for n, where in enumerate(steps, 1):
+                with self.subTest(where=where, folder=was.get("folder")):
+                    toml.write_text(plain + table % where)
+                    self.assertEqual(self.ticked(3600 * n), [where != home])
+                    self.assertEqual("synced_at" in standby.status(self.home), where == home)
+
     def test_what_a_table_may_say(self):
         for table in ({}, {"target": "-oProxyCommand=x"}, {"target": "a b"},
                       {"target": "a@b", "every_minutes": 1}, {"target": "a@b", "every_minutes": True},
                       {"target": "a@b", "folder": "relative"}, {"target": "a@b", "sekrets": True},
+                      {"target": "a@b", "best_effort": "yes"},
                       {"target": "a@b", "folder": "~bob/x"},
                       {"target": "a@b", "folder": "~/cousins-framework/x"}):
             with self.assertRaises(standby.StandbyError, msg=table):

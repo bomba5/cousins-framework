@@ -47,6 +47,7 @@ import hashlib
 import json
 import os
 import re
+import select
 import shutil
 import signal
 import socket
@@ -72,6 +73,7 @@ PARTS = {"framework.bundle": "framework.bundle", "install.json": "install.json",
          "harness-memory.tar.gz": "harness-memory.tar.gz", "secrets.tar.gz": "secrets.tar.gz",
          BOOT: "__main__.py"}
 QUIET_AT_LEAST = 300          # seconds without a sync before a promote needs no --force
+SILENT_S = 120                # a sync that sends nothing for so long is over
 
 
 class MirrorError(Exception):
@@ -260,13 +262,26 @@ def install_there(root):
     return {"root": str(root), "version": "?"}
 
 
+def arrive(out):
+    """stdin into `out`. A machine that dies or falls asleep in the middle
+    never closes it, and sshd notices only hours later. Until then the
+    lock would keep a promote out."""
+    fd = sys.stdin.fileno()
+    while select.select([fd], [], [], SILENT_S)[0]:
+        data = os.read(fd, 1 << 20)
+        if not data:
+            return
+        out.write(data)
+    raise MirrorError("the sync stopped: nothing came for %g s" % SILENT_S)
+
+
 def cmd_receive(args):
     """Take one sync from stdin: a zip of what changed."""
     with locked(args.slug, create=True) as (folder, _lock):
         packed, incoming = folder / "incoming.zip", folder / "incoming"
         try:
             with open(os.open(packed, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "wb") as fh:
-                shutil.copyfileobj(sys.stdin.buffer, fh, 1 << 20)
+                arrive(fh)
             incoming.mkdir(mode=0o700)
             unpack(folder, packed, incoming)
         except (OSError, zipfile.BadZipFile, tarfile.TarError, KeyError, EOFError,

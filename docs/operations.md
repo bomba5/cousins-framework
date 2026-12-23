@@ -648,8 +648,17 @@ cousin-standby setup wren ana@shelf --replace
 It is refused while the cousin on that machine is not stopped. A
 [worker](glossary.md#worker) has no standby; move it with `cousin-export`.
 
-A failed sync shows in [health](#health) as `standby:<slug>`. The console's
-System page has all of it under the backup tab.
+A failed sync shows in [health](#health) as `standby:<slug>`. For a machine that
+is not always on, such as a laptop, set `best_effort = true` (`setup
+--best-effort`): not reaching it is then no fault until the copy there is a week
+old. That is only for a machine that is off, asleep or off the network. One that
+answers and refuses, such as a key it no longer takes, is a fault at once.
+A wrong host name and a firewall that lets nothing through look the same as a
+machine that is off, so they are quiet for that week too.
+`status` still says that the last try failed, and the first sync after it is
+back sends everything that changed. `setup` needs the machine to be on; while it
+is off, write the line into the `cousin.toml` yourself. The console's System page
+has all of it under the backup tab.
 
 ## The sweep
 

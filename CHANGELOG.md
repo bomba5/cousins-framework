@@ -3,6 +3,27 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.32.0 - 2026-12-23
+
+### Added
+
+- **A standby on a machine that is not always on.** `[standby] best_effort = true`
+  (`cousin-standby setup --best-effort`, and a checkbox in the console) says that
+  the other machine may be off. While it is, a failed sync is no fault in health
+  until the copy there is a week old. Any other failed sync is a fault as before,
+  also one where that machine answers and refuses. See
+  [a standby](docs/operations.md#a-standby).
+
+### Fixed
+
+- When the first machine died in the middle of a sync, the mirror stayed locked
+  until sshd noticed, by default after more than two hours, and a promote was
+  refused all that time. A sync that sends nothing for two minutes now ends.
+- A `[standby]` changed by hand to another machine or folder kept the date of the
+  last sync to the old one.
+- A sync opens its own ssh connection. One shared through `ControlMaster` hangs
+  after the other machine slept.
+
 ## 4.31.1 - 2026-12-23
 
 ### Fixed

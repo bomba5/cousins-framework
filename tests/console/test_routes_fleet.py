@@ -11,7 +11,7 @@ import tomllib
 import unittest
 from unittest import mock
 
-from cousin_lib import loops
+from cousin_lib import loops, supervisor
 from cousin_lib.console import longop
 from tests.console._harness import ConsoleCase
 
@@ -232,6 +232,20 @@ class TestStartStopRestart(ConsoleCase):
         self.assertFalse(self.tmux_log.exists() and self.tmux_log.read_text())
         self.assertFalse((home / "data" / "chat-server.pid").exists())
         self.assertEqual(self.post("/api/cousins/nobody/stop")[0], 404)
+
+    def test_a_held_worker_reads_stopped_and_its_start_lets_it_go(self):
+        home = self.cousin("wren", ctype="worker")
+        supervisor.hold(home, "cousin-import")
+        self.serve()
+
+        def status():
+            return next(c["status"] for c in self.get("/api/cousins")[1]["cousins"] if c["slug"] == "wren")
+        self.assertEqual(status(), "stopped")
+        code, body = self.post("/api/cousins/wren/start")
+        self.assertEqual((code, body["status"]), (200, "started"), body)
+        self.assertFalse(supervisor.is_held(home))
+        self.assertEqual(status(), "running")
+        self.assertEqual(self.post("/api/cousins/wren/start")[0], 409)
 
     def test_a_workers_stop_is_a_no_op_that_says_so(self):
         self.cousin("wren", ctype="worker")

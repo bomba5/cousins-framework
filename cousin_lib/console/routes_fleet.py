@@ -324,7 +324,7 @@ def fleet_row(server, config, defaults=None, snap=_UNREAD, plugins=None, decisio
         active = bool(runner["alive"]) and runner["state"] in ("running",
                                                                 "waiting_permission")
     elif config.type == "worker":
-        status = "running"
+        status = "stopped" if supervisor.is_held(config.home) else "running"
         active = False
     elif config.chat_host:
         status = "running" if chat == "ok" else "stopped"
@@ -501,6 +501,10 @@ def _start(server, slug):
     config = load_cousin(server, slug)
     if spawn.runner_lane(config.home):
         return _start_runner(server, slug, config)
+    if spawn.is_worker(config.home) and supervisor.is_held(config.home):
+        spawn.start_cousin(config.home, root=server.root)      # its loops run again
+        server.emit("cousin-status", {"slug": slug, "status": "started"})
+        return {"ok": True, "slug": slug, "status": "started"}
     # 2.0.0 has no legacy tmux lane: a cousin with no runner kind is
     # refused by name, before any tmux call and with no chat server
     raise HttpError(409, delivery.lane_refusal(config.home))

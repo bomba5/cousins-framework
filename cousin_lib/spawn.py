@@ -482,6 +482,11 @@ def _foreign_runner(home, root):
     return not (isinstance(row, dict) and row.get("pid"))
 
 
+def is_worker(home):
+    from cousin_lib import delivery
+    return ((delivery._cousin_toml(home) or {}).get("cousin") or {}).get("type") == "worker"
+
+
 def runner_lane(home):
     """The cousin runs on cousin-runner (`[agent] runner` is one of RUNNER_KINDS),
     the test every runner-lane caller uses; its start and stop are the
@@ -1058,11 +1063,16 @@ def start_cousin(home, *, root=None):
     derives (_supervisor_root). No supervisor is NoSupervisor; a refused
     start is a SpawnError with its reason.
 
-    A cousin with no runner kind is refused with delivery.lane_refusal
+    A worker has no session to start; one that is held (an import leaves it
+    so) is let go, and the loops daemon runs its loops again. Any other
+    cousin with no runner kind is refused with delivery.lane_refusal
     before anything runs: 2.0.0 has no legacy tmux lane."""
     if runner_lane(home):
         return _start_runner(home, root)
-    from cousin_lib import delivery
+    from cousin_lib import delivery, supervisor
+    if is_worker(home) and supervisor.is_held(home):
+        supervisor.release(home)
+        return None
     raise SpawnError(delivery.lane_refusal(home))
 
 
@@ -1282,6 +1292,12 @@ def spawn_main(argv=None):
             return 2
     if start_existing and on_runner:
         return _start_existing_runner(root, args.slug)
+    if start_existing and is_worker(root / "cousins" / args.slug):
+        from cousin_lib import supervisor
+        if supervisor.is_held(root / "cousins" / args.slug):
+            start_cousin(root / "cousins" / args.slug, root=root)
+            print("%s is a worker: cousin-loops runs its loops from now on" % args.slug)
+            return 0
     if args.start and not on_runner:
         # 2.0.0 has no legacy tmux lane: nothing is created or started
         # for a cousin with no runner kind.

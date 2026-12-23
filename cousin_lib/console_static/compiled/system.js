@@ -350,6 +350,66 @@ function SysBackupPanel({ cousins }) {
   const small = { fontSize: 10, padding: "2px 8px", minHeight: 18 };
   return /* @__PURE__ */ React.createElement(SysPanel, { title: "backup", sub: "cousin-backup: databases, memory and core files" }, /* @__PURE__ */ React.createElement("div", { className: "field" }, /* @__PURE__ */ React.createElement("label", null, "destination"), /* @__PURE__ */ React.createElement("input", { className: "txt", value: dest, onChange: (e) => setDest(e.target.value), placeholder: "/an/absolute/directory" }), /* @__PURE__ */ React.createElement("span", { className: "hint" }, "absolute, an existing directory the console can write; never inside the install's cousins/, config/ or .secrets/. Each cousin lands in <dest>/<slug>/<date>/.")), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 10, flexWrap: "wrap" } }, local.map((slug) => /* @__PURE__ */ React.createElement("label", { key: slug, className: "mono", style: { fontSize: 11 } }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: chosen.includes(slug), onChange: () => toggle(slug) }), " ", slug))), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("button", { className: "btn primary", style: small, disabled: !dest.trim() || !chosen.length, onClick: run }, "back up now")), /* @__PURE__ */ React.createElement(SysNote, { msg }), started.map((slug) => /* @__PURE__ */ React.createElement("div", { key: slug }, /* @__PURE__ */ React.createElement("span", { className: "mono", style: { fontSize: 11 } }, slug), /* @__PURE__ */ React.createElement(LongOpStatus, { slug, kind: "backup" }))));
 }
+function SysMovePanel({ cousins }) {
+  const local = (cousins || []).filter((c) => !c.remote && c.type !== "remote").map((c) => c.slug).sort();
+  const [slug, setSlug] = React.useState("");
+  const [dest, setDest] = React.useState("");
+  const [secrets, setSecrets] = React.useState(false);
+  const [pw, setPw] = React.useState("");
+  const [msg, setMsg] = React.useState(null);
+  const [op] = useLongOp(slug);
+  const small = { fontSize: 10, padding: "2px 8px", minHeight: 18 };
+  const write = async () => {
+    const res = await sysSend("POST", `/api/cousins/${slug}/export`, { dest, ...secrets ? { passphrase: pw } : {} });
+    setPw("");
+    setMsg(res.ok ? { ok: true, text: `writing ${slug} into ${res.d.op.params.dest}` } : { ok: false, text: res.d.error || `HTTP ${res.status}` });
+  };
+  const done = op && op.kind === "export" && op.status === "done" && op.result;
+  const [file, setFile] = React.useState("");
+  const [about, setAbout] = React.useState(null);
+  const [filePw, setFilePw] = React.useState("");
+  const [start, setStart] = React.useState(false);
+  const [inMsg, setInMsg] = React.useState(null);
+  const [inOp, setInOp] = React.useState(null);
+  const look = async () => {
+    setInOp(null);
+    const res = await sysSend("POST", "/api/system/import/look", { file });
+    setAbout(res.ok ? res.d : null);
+    setInMsg(res.ok ? null : { ok: false, text: res.d.error || `HTTP ${res.status}` });
+  };
+  const here = React.useRef(true);
+  React.useEffect(() => () => {
+    here.current = false;
+  }, []);
+  const follow = async (name, failed = 0) => {
+    const d = await apiGet(`/api/system/import/${name}/op`);
+    if (!here.current) return;
+    if (d) setInOp(d.op);
+    if (!d && failed >= 9) {
+      setInMsg({ ok: false, text: "the console does not answer; look again later" });
+      return;
+    }
+    if (!d || d.op && d.op.status === "running") setTimeout(() => follow(name, d ? 0 : failed + 1), 1e3);
+  };
+  const take = async () => {
+    const res = await sysSend("POST", "/api/system/import", { file, start, ...filePw ? { passphrase: filePw } : {} });
+    setFilePw("");
+    if (!res.ok) {
+      setInMsg({ ok: false, text: res.d.error || `HTTP ${res.status}` });
+      return;
+    }
+    setInMsg(null);
+    setAbout(null);
+    follow(about.slug);
+  };
+  return /* @__PURE__ */ React.createElement(SysPanel, { title: "move a cousin", sub: "cousin-export, cousin-import: a cousin and the framework as one file" }, /* @__PURE__ */ React.createElement("div", { className: "field" }, /* @__PURE__ */ React.createElement("label", null, "write a file"), /* @__PURE__ */ React.createElement("select", { className: "sel", "aria-label": "cousin to export", value: slug, onChange: (e) => {
+    setSlug(e.target.value);
+    setMsg(null);
+  } }, /* @__PURE__ */ React.createElement("option", { value: "" }, "a cousin"), local.map((s) => /* @__PURE__ */ React.createElement("option", { key: s, value: s }, s))), /* @__PURE__ */ React.createElement("input", { className: "txt", "aria-label": "folder for the file", value: dest, onChange: (e) => setDest(e.target.value), placeholder: "/an/absolute/directory" }), /* @__PURE__ */ React.createElement("span", { className: "hint" }, "The cousin keeps running. The file holds its memory and chat: keep it private. On the other machine: python3 <file>")), /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11 } }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: secrets, onChange: (e) => setSecrets(e.target.checked) }), " carry its secrets, encrypted"), secrets && /* @__PURE__ */ React.createElement("input", { className: "txt", type: "password", autoComplete: "new-password", value: pw, onChange: (e) => setPw(e.target.value), placeholder: "passphrase (12 characters or more)" }), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("button", { className: "btn primary", style: small, disabled: !slug || !dest.trim() || secrets && pw.length < 12, onClick: write }, "write the file")), /* @__PURE__ */ React.createElement(SysNote, { msg }), slug && /* @__PURE__ */ React.createElement(LongOpStatus, { slug, kind: "export" }), done && /* @__PURE__ */ React.createElement("ul", { className: "hint", "data-export-report": "" }, done.report.map((line) => /* @__PURE__ */ React.createElement("li", { key: line }, line))), /* @__PURE__ */ React.createElement("div", { className: "field" }, /* @__PURE__ */ React.createElement("label", null, "take one in"), /* @__PURE__ */ React.createElement("input", { className: "txt", "aria-label": "file to import", value: file, onChange: (e) => {
+    setFile(e.target.value);
+    setAbout(null);
+  }, placeholder: "/path/on/this/machine/wren-....pyz" }), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("button", { className: "btn", style: small, disabled: !file.trim(), onClick: look }, "look"))), about && /* @__PURE__ */ React.createElement("div", { "data-import-about": "" }, /* @__PURE__ */ React.createElement("div", { style: { fontSize: 12 } }, /* @__PURE__ */ React.createElement("b", null, about.name), " from ", about.host, ", ", about.created_at, ", framework ", about.version), about.exists && /* @__PURE__ */ React.createElement("span", { className: "pill red" }, "this install already has a cousin ", about.slug), about.missing_secrets.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "hint" }, "secrets not in the file: ", about.missing_secrets.join(", ")), about.secrets && /* @__PURE__ */ React.createElement("input", { className: "txt", type: "password", autoComplete: "off", value: filePw, onChange: (e) => setFilePw(e.target.value), placeholder: "passphrase for its secrets (empty: leave them packed)" }), /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11, display: "block" } }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: start, onChange: (e) => setStart(e.target.checked) }), " start it now: the original is stopped, or gone"), /* @__PURE__ */ React.createElement("button", { className: "btn primary", style: small, disabled: about.exists, onClick: take }, "import ", about.slug)), /* @__PURE__ */ React.createElement(SysNote, { msg: inMsg }), inOp && /* @__PURE__ */ React.createElement("div", { "data-import-op": "" }, /* @__PURE__ */ React.createElement(StatePill, { state: inOp.status }), " ", inOp.error || inOp.result && `${inOp.result.home}: ${inOp.result.state}` || "importing", inOp.result && /* @__PURE__ */ React.createElement("ul", { className: "hint" }, inOp.result.notes.map((n) => /* @__PURE__ */ React.createElement("li", { key: n }, n)), inOp.result.skills.length > 0 && /* @__PURE__ */ React.createElement("li", null, "skills to approve here: ", inOp.result.skills.join(", ")))));
+}
 function SysAgentDefaultsPanel() {
   const [st, setSt] = React.useState(null);
   const [failed, setFailed] = React.useState(false);
@@ -828,7 +888,7 @@ function SystemView({ cousins, sessionUser, onOpen, loops, auth, setAuth }) {
   const tabs = systemTabs();
   const slotTab = tabs.find((t) => t.id === tab && t.entry);
   const own = tab === "loops" || tab === "settings" || !!slotTab;
-  return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "wrap-pad system-view", style: { maxWidth: 1100, paddingBottom: own ? 0 : void 0 } }, /* @__PURE__ */ React.createElement("div", { className: "radio-row" }, tabs.map((t) => /* @__PURE__ */ React.createElement("button", { key: t.id, className: tab === t.id ? "sel" : "", onClick: () => pick(t.id) }, t.label))), tab === "services" && /* @__PURE__ */ React.createElement(SysSupervisorPanel, null), tab === "schedules" && /* @__PURE__ */ React.createElement(SchedulesPanel, { cousins }), tab === "faults" && /* @__PURE__ */ React.createElement(ToolFaultsPanel, null), tab === "users" && /* @__PURE__ */ React.createElement(SysUsersPanel, null), tab === "backup" && /* @__PURE__ */ React.createElement(SysBackupPanel, { cousins }), tab === "agent" && /* @__PURE__ */ React.createElement(SysAgentDefaultsPanel, null), tab === "config" && /* @__PURE__ */ React.createElement(SysConfigEditors, null)), tab === "loops" && /* @__PURE__ */ React.createElement(LoopsView, { loops: loops || [] }), tab === "settings" && /* @__PURE__ */ React.createElement(SettingsView, { auth, setAuth }), slotTab && /* @__PURE__ */ React.createElement(SlotBoundary, { label: "system/" + slotTab.id }, /* @__PURE__ */ React.createElement(SlotEntry, { entry: slotTab.entry, props: { cousins, sessionUser, onOpen } })));
+  return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "wrap-pad system-view", style: { maxWidth: 1100, paddingBottom: own ? 0 : void 0 } }, /* @__PURE__ */ React.createElement("div", { className: "radio-row" }, tabs.map((t) => /* @__PURE__ */ React.createElement("button", { key: t.id, className: tab === t.id ? "sel" : "", onClick: () => pick(t.id) }, t.label))), tab === "services" && /* @__PURE__ */ React.createElement(SysSupervisorPanel, null), tab === "schedules" && /* @__PURE__ */ React.createElement(SchedulesPanel, { cousins }), tab === "faults" && /* @__PURE__ */ React.createElement(ToolFaultsPanel, null), tab === "users" && /* @__PURE__ */ React.createElement(SysUsersPanel, null), tab === "backup" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(SysBackupPanel, { cousins }), /* @__PURE__ */ React.createElement(SysMovePanel, { cousins })), tab === "agent" && /* @__PURE__ */ React.createElement(SysAgentDefaultsPanel, null), tab === "config" && /* @__PURE__ */ React.createElement(SysConfigEditors, null)), tab === "loops" && /* @__PURE__ */ React.createElement(LoopsView, { loops: loops || [] }), tab === "settings" && /* @__PURE__ */ React.createElement(SettingsView, { auth, setAuth }), slotTab && /* @__PURE__ */ React.createElement(SlotBoundary, { label: "system/" + slotTab.id }, /* @__PURE__ */ React.createElement(SlotEntry, { entry: slotTab.entry, props: { cousins, sessionUser, onOpen } })));
 }
 registerView({ id: "system", label: "System", icon: I.host, order: 60, render: (props) => /* @__PURE__ */ React.createElement(SystemView, { ...props }) });
 registerSlot("inspector.panels", {

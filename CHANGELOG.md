@@ -3,6 +3,22 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.29.0 - 2026-12-23
+
+### Added
+
+- **A cousin as one file.** `cousin-export <slug>` writes the framework and the
+  cousin's home into one file. On another machine `python3 <file>` installs
+  both, or adds the cousin to an install that is there (`cousin-import`). The
+  cousin may keep running while the file is written. Its secrets are named and
+  left out, unless `--with-secrets` carries them encrypted; a rule decides what
+  is one, so read the report. The login and the approved skills never travel. The
+  imported cousin is held until you start it, so two live copies never answer at
+  once, and it is told that it was moved. An import that fails is undone.
+  `cousin.toml` `[export]` says what to carry or leave out for good. The
+  console's System page has it under the backup tab, and
+  [operations](docs/operations.md#move-a-cousin) has the steps.
+
 ## 4.28.4 - 2026-12-22
 
 ### Fixed

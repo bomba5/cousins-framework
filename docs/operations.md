@@ -421,6 +421,141 @@ To restore, stop the cousin and copy the files back into its home, then
 start it again. The console and the loops daemon open a cousin's databases
 when they need them and pick up the restored files.
 
+## Move a cousin
+
+One file carries a cousin to another machine: the framework at the commit
+you run, the cousin's home, its agent CLI memory and its pending schedules.
+The other machine needs `python3` 3.11.4 or newer, `git`, and the network for
+the Python packages. It needs no install. On Debian and Ubuntu it also needs
+the `python3-venv` package, unless `uv` is there, which is used when found.
+
+1. On this machine, stop the cousin. What it says and learns after the
+   export is not in the file. For a copy to keep on a shelf it may run on:
+   its databases are copied safely while it works.
+
+   ```
+   cousin-supervisor stop wren
+   ```
+
+2. See what would go into the file, then write it. The report names what is
+   large, what is left out, and every secret and skill that is not in it.
+   Read the secrets line before the file leaves this machine
+   ([what counts as a secret](#what-counts-as-a-secret)).
+
+   ```
+   cousin-export wren --dry-run
+   cousin-export wren --out /mnt/usb
+   ```
+
+3. On the other machine, run the file. `--root` is the install to put the
+   cousin into, or a new folder for one (default `~/cousins-framework`).
+
+   ```
+   python3 wren-4.29.0-20260101T120000Z.pyz --root ~/cousins-framework
+   ```
+
+   A run that fails leaves no cousin behind. After a wrong passphrase, or
+   when the network went away in the package install, run the same command
+   again: it goes on from where it stopped.
+
+4. On a new install, finish it as [install](install.md) says: install Claude
+   Code, log in with it, make a console user (`cousin-console adduser`) and
+   start the supervisor. The commands are in the install's own environment:
+
+   ```
+   source ~/cousins-framework/.venv/bin/activate
+   ```
+
+5. Start the cousin:
+
+   ```
+   cousin-spawn wren --start
+   ```
+
+The import leaves the cousin **held**: it starts only when you say so. Two
+live copies of one cousin both answer and both fire their loops, and each
+writes memories the other never sees. `--start` on the file starts it at
+once, for when the original is gone. A [worker](glossary.md#worker) is held too: its
+loops fire nothing until you start it.
+
+**Import only a file you trust.** It holds code, not only data: the framework
+itself, and the cousin's hooks, MCP servers and loops. All of it runs as you.
+
+The console's System page does both under its backup tab, in **move a
+cousin**: write a file, or look into one and import it.
+
+What the file does not hold, and what to do about it:
+
+| not in the file | on the other machine |
+|---|---|
+| the login | log in there: a login belongs to its machine |
+| [secrets](#what-counts-as-a-secret), the Telegram token and the account's key among them | put them back by hand, or export with `--with-secrets` |
+| skills | approve them there: an approval is for one install |
+| the open conversation | nothing: the cousin starts a new session from its state, as after a [rollover](glossary.md#rollover) |
+| `run`, `tmp`, `scratch`, `worktrees`, `legacy`, `.git`, `.venv`, `node_modules` | `--include` carries one when you need it |
+| [plugins](plugins.md) and services outside the home | set them up there; the cousin's own loops are in its `cousin.toml` and come along |
+| the install's other settings: `embedding.toml`, `media.toml`, `accounts.toml`, the console's users | set them there. A new install gets only the law, `harness.toml` and the shared rules from the file; an existing one keeps its own |
+
+What changes on the way in: paths of the old install in `cousin.toml`,
+`.mcp.json`, the hook settings and the chat's attachments become the new
+ones. A path in `cousin.toml` that the new machine does not have is named in
+the import's notes. An account this install does not have is dropped, and the
+cousin runs on the machine's own login. Messages that were waiting are
+closed: the original answers them. The cousin's first
+[turn](glossary.md#turn) tells it that it was moved, from where and when.
+
+Telegram is switched off, because one bot has one reader. After a real move,
+with the original stopped, put the token back if the file did not carry it and
+switch the bridge on in the inspector's Telegram panel ([telegram](telegram.md)).
+Without the console, set `enabled = true` under `[telegram]` in the cousin's
+`cousin.toml` and run `cousin-supervisor reload`.
+
+The file holds the cousin's memory and chat as they are, in the clear. It
+is written `0700`. Keep it as private as the home. Only the secrets are
+encrypted (scrypt and AES-256-GCM), and nobody can recover the passphrase.
+
+### What counts as a secret
+
+No list of secrets is complete, so the rule is wide, and the report names
+each one it found. A secret is:
+
+- a file or folder that `cousin.toml` or `.mcp.json` names under a credential's
+  name, such as `token_file` or `key_path`;
+- everything in `.secrets`, `.ssh`, `.gnupg`, `.aws`, `.azure`, `.gcloud`,
+  `.config/gcloud`, `.mcp-auth` or `.password-store`, and in `secrets` or
+  `credentials` at the top of the home;
+- a file with a secret's name: `.env`, `.npmrc`, `*.key`, `*.pem`, `*_token`,
+  `*-password`, `credentials.json`, `auth.json`, `secrets.yaml`, `rclone.conf`
+  and the like;
+- what a link inside one of those folders points to;
+- in `.mcp.json` and `.claude/settings*.json`, each value that is a credential
+  by its name or its form. The file is carried with those values emptied. When
+  a permission rule holds one, the whole settings file stays behind. When the
+  file is a link, the one it points to stays behind;
+- a copy of such a file, or a git config (`.git/config`, `.gitconfig`, a
+  submodule's), when it holds a credential.
+
+A link counts as a name too. With `.config` linked to `dotfiles/config`, the
+file `dotfiles/config/gh/hosts.yml` is also `.config/gh/hosts.yml`, and so a
+secret. It stays one when the link, or the folder the link is in, is left out.
+
+A credential anywhere else is **carried in the clear**: a password typed in
+the chat, written in a note or put inside a script. So read the report. For a
+file it should have named and did not, use `--exclude`, or move the
+credential to `.secrets/`. A home with a credential inside `cousin.toml` (a
+password in a URL, or a key such as `api_key = "..."`), or with a `.mcp.json`
+that is not valid JSON, is refused until you repair it.
+
+`--with-secrets` carries all of them, encrypted, but for what `--exclude`
+leaves out. If you skipped the passphrase at the import, `cousin-import
+<file> --secrets-only` puts them in later. It fills only the emptied values
+of `.mcp.json` and the settings, and keeps what changed there since. A
+settings file that stayed behind whole comes back whole; the one the import
+made in its place is kept beside it as `settings.json.before-secrets`.
+
+An export is no backup schedule: for daily copies use
+[`cousin-backup`](#backups).
+
 ## The sweep
 
 ```

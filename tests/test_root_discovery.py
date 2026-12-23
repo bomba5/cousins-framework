@@ -310,6 +310,8 @@ COMMANDS = {
     "cousin-upkeep": ([], SHARED_MESSAGE),
     "cousin-artifact": (["list"], SHARED_MESSAGE),
     "cousin-doctor": ([], SHARED_MESSAGE),
+    "cousin-export": (["wren", "--out", "{tmp}", "--dry-run"], SHARED_MESSAGE),
+    "cousin-import": (["{tmp}/none.pyz"], SHARED_MESSAGE),
     "cousin-cycle": (["state"], _HOME),
     "cousin-session": (["status"], _HOME),
     "cousin-callback": (["list"], _HOME),

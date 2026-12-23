@@ -15,7 +15,7 @@ except ImportError:
 
 from cousin_lib import boot, limits
 from cousin_lib.delivery import Item
-from cousin_lib.runner import prompt, rollover, tools
+from cousin_lib.runner import prompt, rollover, sdk, tools
 from cousin_lib.runner.sdk import SdkRunner
 from cousin_lib.server.storage import ChatStore
 from tests._hermetic import HermeticCase
@@ -141,6 +141,37 @@ class TestRollover(RolloverCase):
         self.assertIn("the ledger is half reconciled", handoff)        # from the store's tail
         self.assertGreaterEqual(self.clients[0].interrupts, 1)         # the turn was interrupted
         self.assertEqual(len(self.clients), 2)
+
+    def why(self, next_by):
+        """The reason of the emergency handoff when `next_by(real, ...)` reads its answer."""
+        real = sdk._next_by
+
+        async def read(it, deadline, overrun, *kind):
+            if overrun != "handoff deadline":
+                return await real(it, deadline, overrun, *kind)
+            return await next_by(real, it, deadline, overrun, *kind)
+        r = self.build(handoff=False, deadline=0.5); r.start(); self.work(r)
+        with mock.patch.object(sdk, "_next_by", read):
+            self.assertEqual(r.rollover("max_age")["handoff"], "emergency")
+        return [e["payload"]["why"] for e in r.events()
+                if e["kind"] == "rollover" and "why" in e["payload"]]
+
+    def test_a_handoff_past_its_deadline_is_a_timeout_also_after_a_stalled_loop(self):
+        async def stalled(real, it, deadline, *rest):
+            left = deadline - time.monotonic()
+
+            async def silent():     # its wake-up falls due in the stall, ahead of both timers
+                asyncio.get_running_loop().call_later(left - 0.1, time.sleep, 0.3)
+                await asyncio.sleep(left - 0.05)
+                yield await asyncio.sleep(60)
+            return await real(silent(), deadline, *rest)
+        self.assertEqual(self.why(stalled), ["handoff timeout (0s)"])
+
+    def test_a_stream_that_ends_in_the_handoff_is_a_failed_turn_not_a_timeout(self):
+        async def ended(real, it, *rest):
+            return sdk._END
+        self.assertEqual(self.why(ended),
+                         ["handoff turn failed: RunnerError: stream ended during the handoff"])
 
     def test_an_emergency_handoff_quotes_the_operators_last_words_verbatim(self):
         r = self.build(handoff=False, deadline=0.5)

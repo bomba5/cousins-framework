@@ -872,7 +872,8 @@ embedding service. Every cousin's indexes
 (keyword and, with an embedding service, vectors) are kept level with its
 files by the loops daemon: each home is checked every 5 minutes and only
 what changed is embedded, one home at a time, so the embedding service is
-never hit by several homes at once. A search still refreshes the index
+never hit by several homes at once. What could not be embedded, because the
+service was down, is tried again at the next check. A search still refreshes the index
 itself if it finds it behind, so you rarely need `reindex`.
 
 ### Chat history
@@ -1060,8 +1061,8 @@ Only one refresh runs per cousin at a time (a lock on
 running doesn't start a second one: it ranks against the index as it
 stands and says so in its notice. `reindex` waits its turn instead. A
 long refresh saves what it has every 32 embedded chunks, so a pass
-that dies partway (a killed process, a proactive recall past its
-budget) leaves its work behind for the next one.
+that dies partway (a killed process) leaves its work behind for the
+next one.
 
 On a CPU-only host an embedding service can take every core for each
 request. The `[options]` table in `config/embedding.toml` is passed to
@@ -1207,6 +1208,12 @@ thresholds are the `[recall]` table in `config/embedding.toml`
 proactive_recall = true        # false turns it off for this cousin
 recall_keyword_only = false
 ```
+
+A recall has 4 seconds, so it searches both indexes as they stand and
+leaves bringing them up to date to the loops daemon, which looks every 5
+minutes. What was written since then is not recalled yet, while a search
+finds it at once. A new cousin recalls nothing until the daemon's first look. In a memory of more than 1,000 chunks a recall compares
+the message only with the 1,000 likeliest; a search compares it with all.
 
 Every proactive recall leaves a receipt in `data/recall-receipts.jsonl`,
 one JSON line: the message it searched for (the first 200 characters), what

@@ -3,6 +3,20 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.29.1 - 2026-12-23
+
+### Fixed
+
+- **Recall answers in time.** A recall has 4 seconds, and it spent them
+  bringing the search index up to date: one call to the embedding service for
+  each thing written since the last lookup. On one install a third of all
+  recalls ran out of time. A recall now searches the index as it stands, and
+  the loops daemon keeps that up to date, also after the embedding service was
+  down. In a memory of more than
+  1,000 chunks it scores only the likeliest 1,000, which took a warm lookup
+  over 11,000 chunks from 2 to 3 seconds down to 0.4. The memory tool's search still
+  updates the index first and compares everything.
+
 ## 4.29.0 - 2026-12-23
 
 ### Added

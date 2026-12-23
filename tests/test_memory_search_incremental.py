@@ -10,6 +10,7 @@ fake embedder is real HTTP on loopback; only the vectors are scripted.
 """
 import array
 import contextlib
+import fcntl
 import hashlib
 import json
 import math
@@ -550,9 +551,133 @@ class TestOneProcessManyLookups(unittest.TestCase):
                                    " read and unpack the store once")
         self._write_raw("2026-10-26", "heron roost",
                         "The heron sleeps in the reeds by the sluice.")
+        memory_search.refresh_if_stale(self.home, self.root)   # the daemon's next pass
         kept = self._recall()
         self.assertTrue(any(k.startswith("heron roost (raw:") for k in kept),
                         kept)
+
+    def test_a_recall_embeds_its_question_and_nothing_else(self):
+        """Bringing the index level first took it past the runner's 4 s
+        budget; the loops daemon does that, and so does a search."""
+        memory_search.ensure_index(self.home, self.config, root=self.root)
+        for i in range(5):
+            self._write_raw("2026-10-26", "heron %d" % i, "The heron sleeps in the reeds, %d." % i)
+        memory_search.refresh_if_stale(self.home, self.root)
+        self.assertTrue(self._recall())
+        self._write_raw("2026-10-26", "sluice", "The heron left the sluice.")
+        embedded = []
+        real = memory_search._embed
+
+        def embed(text, config):
+            embedded.append(text)
+            return real(text, config)
+        with mock.patch.object(memory_search, "_embed", embed), \
+                mock.patch.object(memory_search, "build_index") as built:
+            self._recall()
+        self.assertEqual((embedded, built.called), ([QUERY], False))
+        hits, notice = memory_search.search(QUERY, top=20, home=self.home, root=self.root,
+                                            record=False)
+        self.assertIsNone(notice)
+        self.assertTrue(any("sluice" in h["snippet"] for h in hits), hits)
+
+    def _behind(self, count=30):
+        """An index that is level, then `count` new entries."""
+        memory_search.ensure_index(self.home, self.config, root=self.root)
+        memory_search.refresh_if_stale(self.home, self.root)
+        for i in range(count):
+            self._write_raw("2026-10-26", "heron %d" % i, "The heron sleeps in the reeds, %d." % i)
+
+    def _vectors(self):
+        return sum(bool(e.get("vector")) for e in memory_search._load_index(self.home).values())
+
+    def _daemon_finishes(self):
+        chunks = len(memory_search._chunks(self.home, self.config, self.root))
+        self.assertLess(self._vectors(), chunks)
+        memory_search.refresh_if_stale(self.home, self.root)
+        self.assertEqual(self._vectors(), chunks)
+        self.assertIsNone(memory_search.refresh_if_stale(self.home, self.root))
+
+    def test_the_daemon_embeds_what_a_search_left_at_its_budget(self):
+        self._behind()
+        self._semantic()
+        memory_search.build_index(self.home, self.root)
+        self._daemon_finishes()
+
+    def test_the_daemon_embeds_what_a_pass_under_a_held_lock_left(self):
+        self._behind()
+        with open(memory_search._lock_path(self.home), "a") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            self.assertTrue(memory_search.refresh_if_stale(self.home, self.root)["busy"])
+        self._daemon_finishes()
+
+    def test_the_daemon_stops_at_a_service_that_is_down_and_comes_back(self):
+        self._behind()
+        with mock.patch.object(memory_search, "_embed", side_effect=OSError("down")) as asked, \
+                mock.patch.object(memory_search, "_write_index") as wrote:
+            report = memory_search.refresh_if_stale(self.home, self.root)
+        self.assertEqual((report["failed"], asked.call_count, wrote.called), (1, 2, False))
+        self._daemon_finishes()
+
+    def test_one_chunk_the_service_refuses_costs_only_itself(self):
+        self._behind()
+        real = memory_search._embed
+
+        def embed(text, config):
+            if "reeds, 3." in text:
+                raise OSError("too odd")
+            return real(text, config)
+        with mock.patch.object(memory_search, "_embed", embed):
+            report = memory_search.refresh_if_stale(self.home, self.root)
+        self.assertEqual((report["embedded"], report["failed"]), (29, 1))
+        self._daemon_finishes()
+
+    def test_a_chunk_that_takes_the_service_down_blocks_no_other(self):
+        self._behind()
+        real, down = memory_search._embed, []
+
+        def embed(text, config):
+            if down:
+                raise OSError(down.pop())
+            if "reeds, 3." in text:
+                down.append("and the word after it too")
+                raise OSError("too heavy")
+            return real(text, config)
+        chunks = len(memory_search._chunks(self.home, self.config, self.root))
+        with mock.patch.object(memory_search, "_embed", embed):
+            for _look in range(60):
+                memory_search.refresh_if_stale(self.home, self.root)
+        self.assertEqual(self._vectors(), chunks - 1)
+
+    def test_an_answer_without_a_vector_is_a_failed_one(self):
+        self._behind(1)
+        with mock.patch.object(memory_search, "_embed", return_value=[]), \
+                mock.patch.object(memory_search, "_write_index") as wrote:
+            report = memory_search.refresh_if_stale(self.home, self.root)
+        self.assertEqual((report["embedded"], report["failed"], wrote.called), (0, 1, False))
+
+    def test_a_recall_of_a_large_memory_scores_the_nearest_chunks_only(self):
+        self.config = self._configure(_scattered)
+        for i in range(60):
+            self._write_raw("2026-10-26", "entry %d" % i, "fact number %d" % i)
+        memory_search.ensure_index(self.home, self.config, root=self.root)
+        exact = self._semantic(top=3)
+        scored = []
+        real = memory_search._cosine_normed
+
+        def cosine(*args):
+            scored.append(1)
+            return real(*args)
+        with mock.patch.object(memory_search, "RECALL_SCORED", 40), \
+                mock.patch.object(memory_search, "_cosine_normed", cosine):
+            near = memory_search._semantic_search(QUERY, self.home, 3, self.config,
+                                                  root=self.root, catch_up=False)[0]
+            self.assertEqual(len(scored), 40)
+            self._semantic()
+        self.assertGreater(len(scored), 100, "a search scores them all")
+        self.assertEqual(near[0], exact[0])
+
+    def test_the_signs_of_a_vector(self):
+        self.assertEqual(memory_search._signs([1.0, -2.0, 0.5, -0.25]), 0b0101)
 
     def test_an_unchanged_raw_file_is_not_read_again(self):
         raw = self.home / "memory" / "raw"

@@ -111,6 +111,12 @@ class TestEndToEnd(RecallCase):
         self._configure_embedding(self._serve_fake())
         config = self._boot()
         message = "tell me again about the sunrise over the ridge"
+        # a new home has no vectors, and a recall makes none: not until
+        # the loops daemon has been by
+        self._send(config, message)
+        self.assertEqual(self._delivered(), message)
+        self.calls.clear()
+        memory_search.refresh_if_stale(self.home, self.root)
         status, _ = self._send(config, message)
         self.assertEqual(status, 200)
         delivered = self._delivered()

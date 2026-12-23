@@ -52,10 +52,12 @@ import fcntl
 import gzip
 import array
 import hashlib
+import heapq
 import json
 import math
 import operator
 import os
+import random
 import re
 import sqlite3
 import threading
@@ -486,25 +488,46 @@ def _index_stale(home, root=None):
 
 def index_stale(home, root=None):
     """Either index behind its sources: the keyword index by its own
-    rule, the vector index when a source is newer than embeddings.json
-    (or it is missing while an embedding service is configured)."""
+    rule, the vector index when a source is newer than the store, when
+    a chunk has no vector in it for its current text, or when it is
+    missing (all only while an embedding service is configured)."""
     home = Path(home)
     if _index_stale(home, root):
         return True
-    if _embedding_config(root) in (None, "broken"):
+    config = _embedding_config(root)
+    if config in (None, "broken"):
         return False
     try:
         built = _index_path(home).stat().st_mtime
     except OSError:
         return True
-    return any(p.stat().st_mtime > built for _, p, _r in _sources(home, root))
+    return any(p.stat().st_mtime > built for _, p, _r in _sources(home, root)) \
+        or _unembedded(home, config, root)
+
+
+def _unembedded(home, config, root=None):
+    """Some chunk has no vector for its current text: a search embedded up
+    to its budget, the service was down, or another pass held the lock. A
+    recall embeds nothing, so only the daemon's next look finds it."""
+    try:
+        conn = sqlite3.connect(_index_path(home))
+        try:
+            held = dict(conn.execute(
+                "SELECT key, text_hash FROM vectors WHERE vector IS NOT NULL"))
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        return True                    # no store a lookup can read: rebuild it
+    return any(held.get(key) != _text_hash(text)
+               for key, (_c, _p, text) in _chunks(home, config, root).items())
 
 
 def refresh_if_stale(home, root=None):
     """Bring both indexes level with the sources, embedding only what
     changed; the unattended counterpart of the refresh a search does.
     Returns what it did, or None when both were fresh. Never waits on a
-    pass another process holds: that pass is doing this work already."""
+    pass another process holds: that pass is doing this work already.
+    Stops when the service is down: the next look tries again."""
     home = Path(home)
     if not index_stale(home, root):
         return None
@@ -513,7 +536,7 @@ def refresh_if_stale(home, root=None):
         report["files"] = build_index(home, root)
     config = _embedding_config(root)
     if config not in (None, "broken"):
-        out = ensure_index(home, config, root=root, wait=False)
+        out = ensure_index(home, config, root=root, wait=False, stop_when_down=True)
         report.update(embedded=out["embedded"], failed=out["failed"],
                       busy=out["busy"])
     return report
@@ -531,8 +554,8 @@ def _sanitize(query, max_tokens=32):
     return " OR ".join('"%s"' % t for t in tokens)
 
 
-def _keyword_search(query, home, top, collection=None, root=None):
-    if _index_stale(home, root):
+def _keyword_search(query, home, top, collection=None, root=None, catch_up=True):
+    if not _fts_path(home).exists() or catch_up and _index_stale(home, root):
         build_index(home, root)
     match = _sanitize(query)
     if not match:
@@ -771,14 +794,16 @@ class _VectorIndex:
     gives them, except that each vector is a float32 array: the store's
     own bytes, so the same numbers _unpack gives, in a quarter of a
     list's memory. `norms`: a vector's norm by key, worked out the first
-    time a lookup scores it. Shared between threads: entries never
-    change once built, and norms only gain keys, under _CACHE_LOCK."""
+    time a lookup scores it; `signs`: its _signs, likewise. Shared between
+    threads: entries never change once built, and norms and signs only
+    gain keys, under _CACHE_LOCK."""
 
-    __slots__ = ("entries", "norms")
+    __slots__ = ("entries", "norms", "signs")
 
-    def __init__(self, entries, norms=None):
+    def __init__(self, entries, norms=None, signs=None):
         self.entries = entries
         self.norms = {} if norms is None else norms
+        self.signs = {} if signs is None else signs
 
 
 def _index_from_rows(rows, previous=None):
@@ -787,8 +812,10 @@ def _index_from_rows(rows, previous=None):
     for one new chunk is unpacked for one row, not every row."""
     held = previous.entries if previous is not None else {}
     held_norms = previous.norms if previous is not None else {}
+    held_signs = previous.signs if previous is not None else {}
     entries = {}
     norms = {}
+    signs = {}
     for key, mtime, text_hash, blob in rows:
         entry = {"mtime": mtime, "text_hash": text_hash}
         if blob:
@@ -797,11 +824,13 @@ def _index_from_rows(rows, previous=None):
                 entry["vector"] = prior
                 if key in held_norms:
                     norms[key] = held_norms[key]
+                if key in held_signs:
+                    signs[key] = held_signs[key]
             else:
                 entry["vector"] = array.array("f")
                 entry["vector"].frombytes(blob)
         entries[key] = entry
-    return _VectorIndex(entries, norms)
+    return _VectorIndex(entries, norms, signs)
 
 
 def _index_sig(path):
@@ -852,6 +881,25 @@ def _index_norms(index, keys):
             if key not in index.norms:
                 index.norms[key] = _norm(index.entries[key]["vector"])
         return index.norms
+
+
+def _signs(vector):
+    """One bit per number of `vector`, set when it is negative: the top
+    bit of each float32's last byte. Two vectors that point the same way
+    differ in few bits, and an int compares them all at once."""
+    return int(array.array("f", vector).tobytes()[3::4].translate(_SIGN), 2)
+
+
+def _nearest(query_vector, index, rows, count):
+    """The `count` of `rows` (each with its key first) whose vectors agree
+    with the query's in the most signs."""
+    query = _signs(query_vector)
+    with _CACHE_LOCK:
+        for row in rows:
+            if row[0] not in index.signs:
+                index.signs[row[0]] = _signs(row[-1])
+        away = [(query ^ index.signs[row[0]]).bit_count() for row in rows]
+    return [rows[i] for i in heapq.nsmallest(count, range(len(rows)), key=away.__getitem__)]
 
 
 def _forget_index(home):
@@ -924,10 +972,15 @@ def _lock_path(home):
 # chunks, and a first query against an unembedded store can sit
 # over three minutes with the embedding service pinned.
 FOREGROUND_BUDGET = 24
+# A recall scores this many chunks, the nearest by _signs. Every one of
+# 11,000 took 1 s on a quiet host and 3 s on a busy one. For 75 real
+# messages over four homes, 300 gave the same first three as all of them.
+RECALL_SCORED = 1000
+_SIGN = bytes(48 + (byte >> 7) for byte in range(256))      # a byte's top bit as "0" or "1"
 
 
 def ensure_index(home, config, *, force=False, root=None, wait=True,
-                 budget=None):
+                 budget=None, stop_when_down=False):
     """Bring <home>/memory/embeddings.json up to date, embedding only
     what changed, and report what the pass did:
 
@@ -938,8 +991,9 @@ def ensure_index(home, config, *, force=False, root=None, wait=True,
        "stale_reason": why any work was needed, or None,
        "busy": True when another pass held the index and this one
                did nothing (only with wait=False),
-       "incomplete": True when the pass stopped at its budget with
-               work left, so a caller knows the index is still behind,
+       "incomplete": True when the pass stopped at its budget, or at a
+               service that is down (stop_when_down), with work left,
+               so a caller knows the index is still behind,
        "ranked": current chunks the store holds a vector for whose
                stored text_hash still matches, i.e. what the semantic
                leg ranks on current text; a carried-over or failed
@@ -960,7 +1014,9 @@ def ensure_index(home, config, *, force=False, root=None, wait=True,
     vector when there is one (stale beats invisible) and stores nothing
     otherwise, so a dead service never poisons the index with empty
     vectors. The file is rewritten only when something changed, and
-    every _CHECKPOINT_CHUNKS embeddings along the way."""
+    every _CHECKPOINT_CHUNKS embeddings along the way. stop_when_down:
+    after a failed embed one word is tried, and when that fails too the
+    pass ends, instead of waiting timeout_s for every chunk."""
     home = Path(home)
     lock_path = _lock_path(home)
     lock_path.parent.mkdir(parents=True, exist_ok=True)
@@ -974,12 +1030,20 @@ def ensure_index(home, config, *, force=False, root=None, wait=True,
                     "incomplete": True, "ranked": None, "total": None}
         try:
             return _refresh_index(home, config, force=force, root=root,
-                                  budget=budget)
+                                  budget=budget, stop_when_down=stop_when_down)
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
 
 
-def _refresh_index(home, config, *, force, root, budget=None):
+def _answers(config):
+    try:
+        _embed("ok", config)
+        return True
+    except Exception:  # noqa: BLE001 - whatever is wrong, it does not embed
+        return False
+
+
+def _refresh_index(home, config, *, force, root, budget=None, stop_when_down=False):
     chunks = _chunks(home, config, root)
     # The cached store: what _load_index would read, shared, so `old`
     # and its entries are only ever read here.
@@ -1000,11 +1064,16 @@ def _refresh_index(home, config, *, force, root, budget=None):
     digests = {}
     embedded = reused = failed = 0
     fresh = 0
-    incomplete = False
-    for key, (_collection, path, text) in chunks.items():
-        if budget is not None and embedded >= budget:
-            # Out of budget: carry every key not reached, so a bounded
-            # pass adds what it paid for and never drops the rest.
+    incomplete = down = False
+    todo = list(chunks.items())
+    if stop_when_down:
+        # a chunk that takes the service down ends the pass: in one fixed
+        # order it would keep everything after it out for good
+        random.shuffle(todo)
+    for key, (_collection, path, text) in todo:
+        if down or budget is not None and embedded >= budget:
+            # Out of budget, or no service: carry every key not reached, so
+            # a bounded pass adds what it paid for and never drops the rest.
             incomplete = True
             for rest, entry in old.items():
                 index.setdefault(rest, entry)
@@ -1024,10 +1093,13 @@ def _refresh_index(home, config, *, force, root, budget=None):
         fresh += 1
         try:
             vector = _embed(text, config)
+            if not vector:
+                raise ValueError("no vector in the answer")
         except Exception:
             failed += 1
             if prev and prev.get("vector"):
                 index[key] = prev
+            down = stop_when_down and not _answers(config)
             continue
         embedded += 1
         index[key] = {"mtime": mtime, "vector": vector,
@@ -1042,8 +1114,8 @@ def _refresh_index(home, config, *, force, root, budget=None):
     dropped = 0 if incomplete else len(set(old) - set(chunks))
     if reason is None and (fresh or dropped):
         reason = "%d new or changed chunk(s), %d gone" % (fresh, dropped)
-    if missing or fresh or dropped or index != old:
-        _write_index_atomic(home, index)
+    if missing or embedded or dropped or index != old:
+        _write_index_atomic(home, index)       # not for a chunk that only failed again
     # What the semantic leg can rank against ON CURRENT TEXT. A vector
     # alone is not enough: the budget break carries old entries over
     # untouched, and a failed embed keeps the prior vector, so a chunk
@@ -1068,7 +1140,8 @@ def _first_line(text):
     return ""
 
 
-def _semantic_search(query, home, top, config, collection=None, root=None):
+def _semantic_search(query, home, top, config, collection=None, root=None,
+                     catch_up=True):
     """Embed the query, bring the index up to date, cosine-rank every
     chunk and keep the best chunk per file. The query is embedded
     FIRST: a dead service fails once here instead of once per file,
@@ -1078,10 +1151,12 @@ def _semantic_search(query, home, top, config, collection=None, root=None):
     embed. The vectors, their norms and the chunks come from this
     process's cache (_cached_index, _chunks): a lookup over an unchanged
     memory reads neither the store nor a raw file again, and scores
-    each chunk with one dot product."""
+    each chunk with one dot product. catch_up=False, a recall: the index
+    is ranked as it stands, and of a large one only the RECALL_SCORED
+    chunks nearest by _signs are scored."""
     query_vector = _embed(query, config)
     report = ensure_index(home, config, wait=False, root=root,
-                          budget=FOREGROUND_BUDGET)
+                          budget=FOREGROUND_BUDGET) if catch_up else {"failed": 0}
     index = _cached_index(home) or _VectorIndex({})
     chunks = _chunks(home, config, root)
     scored = []
@@ -1092,6 +1167,8 @@ def _semantic_search(query, home, top, config, collection=None, root=None):
         if not entry or not entry.get("vector"):
             continue
         scored.append((key, coll, path, text, entry["vector"]))
+    if not catch_up and len(scored) > RECALL_SCORED:
+        scored = _nearest(query_vector, index, scored, RECALL_SCORED)
     norms = _index_norms(index, [row[0] for row in scored])
     query_norm = _norm(query_vector)
     best = {}
@@ -1157,7 +1234,7 @@ def _fuse(keyword_hits, semantic_hits, top, bonuses=None):
 _CURATED = ("memory", "harness")
 
 
-def _curated_floor(ranked, top, query, home, root=None):
+def _curated_floor(ranked, top, query, home, root=None, catch_up=True):
     """Keep one curated hit in the result when the ranking would drop
     every one of them.
 
@@ -1175,7 +1252,7 @@ def _curated_floor(ranked, top, query, home, root=None):
         return ranked
     have = {h["path"] for h in ranked}
     for collection in _CURATED:
-        for hit in _keyword_search(query, home, 1, collection, root):
+        for hit in _keyword_search(query, home, 1, collection, root, catch_up):
             if hit["path"] not in have:
                 return ranked[:top - 1] + [hit]
     return ranked
@@ -1206,7 +1283,8 @@ def _record(home, query, hits):
         pass
 
 
-def search(query, *, top=5, home=None, collection=None, root=None, record=True):
+def search(query, *, top=5, home=None, collection=None, root=None, record=True,
+           catch_up=True):
     """Ranked hits plus the degrade notice: (hits, notice). Each hit is
     {"path", "collection", "score", "snippet", "chunk", "similarity"}.
     collection limits both legs to one of memory, notes, harness.
@@ -1216,7 +1294,9 @@ def search(query, *, top=5, home=None, collection=None, root=None, record=True):
     return that carries hits applies the usage bonus and records the
     surfaced paths, the keyword-only ones included, unless record=False
     (a recall or a replay is not a search the cousin made, and must not
-    reinforce what it measures). `root`: None
+    reinforce what it measures). catch_up=False searches both indexes as
+    they stand, and embeds nothing but the query: a recall has seconds,
+    and the loops daemon keeps the indexes level. `root`: None
     discovers the framework root (the CLI, the tmux lane); a path is
     used as given and the environment is never read (the runner).
     The chat history is not one of these collections: it is searched by
@@ -1230,7 +1310,7 @@ def search(query, *, top=5, home=None, collection=None, root=None, record=True):
         from cousin_lib import memory
         memory.try_backfill(home)   # decisions only the old log holds reach raw first
     depth = max(FUSION_DEPTH_MIN, FUSION_DEPTH_FACTOR * top)
-    keyword_hits = _keyword_search(query, home, depth, collection, root)
+    keyword_hits = _keyword_search(query, home, depth, collection, root, catch_up)
     config = _embedding_config(root)
     semantic_hits = []
     notice = None
@@ -1240,7 +1320,7 @@ def search(query, *, top=5, home=None, collection=None, root=None, record=True):
     elif config is not None:
         try:
             semantic_hits, report = _semantic_search(
-                query, home, depth, config, collection, root)
+                query, home, depth, config, collection, root, catch_up)
         except Exception as err:
             notice = ("embedding service unreachable (%s); keyword-only"
                       " results" % err)
@@ -1279,7 +1359,7 @@ def search(query, *, top=5, home=None, collection=None, root=None, record=True):
     hits = _fuse(keyword_hits, semantic_hits, top,
                  _bonuses(home, keyword_hits[:top], semantic_hits[:top]))
     if collection is None:
-        hits = _curated_floor(hits, top, query, home, root)
+        hits = _curated_floor(hits, top, query, home, root, catch_up)
     if record:
         _record(home, query, hits)
     return hits, notice
@@ -1421,7 +1501,11 @@ def recall_hits(home, text, *, config=None, root=None):
     if len(text.strip()) < int(thresholds["min_chars"]):
         _receipt(home, text, gate="shorter than [recall] min_chars")
         return [], []
-    hits, _notice = search(text, top=int(thresholds["top"]), home=home, root=root)
+    # as they stand: embedding what was written since the last lookup, one
+    # piece at a time, took recall past the runner's RECALL_BUDGET_S. With no
+    # service the keyword index is all there is, and cheap to bring level.
+    hits, _notice = search(text, top=int(thresholds["top"]), home=home, root=root,
+                           catch_up=not configured)
     kept, returned, excluded, items = [], [], [], []
     for hit in hits:
         row = _receipt_row(home, hit, root)

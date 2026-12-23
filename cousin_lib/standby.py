@@ -9,6 +9,7 @@ another machine, kept over ssh with the host's own keys:
     root = "~/cousins-framework"     # the install a promote puts it into
     every_minutes = 15
     secrets = false                  # true: its secrets are kept there too
+    best_effort = false              # true: that machine is not always on
 
 The loops daemon syncs it (loops.schedule_standby): what changed since
 the last sync, read as an export reads it (export_home.py: databases by
@@ -58,7 +59,7 @@ from cousin_lib.config import CousinConfig, FrameworkConfig, MissingConfigError
 from cousin_lib.trace import traced_cli
 
 DEFAULTS = {"folder": "~/cousins-standby", "root": "~/cousins-framework", "every_minutes": 15,
-            "secrets": False}
+            "secrets": False, "best_effort": False}
 MINUTES = (5, 10080)
 PROGRAM = "standby.py"
 STATUS = "run/standby.json"        # this side's last sync and what the other side said
@@ -69,10 +70,19 @@ SYNC_S = 3600
 VERIFY_EVERY = 86400               # seconds between two full readings of the mirror
 PREPARE_S = 900
 FENCE_S = 12
+AWAY_S = 7 * 86400                 # `best_effort`: a copy older than this is a fault all the same
 # user@host, a host, or a name from ~/.ssh/config: never an option
 _TARGET = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.@:\[\]-]*\Z")
 _PATH = re.compile(r"(~(?=/|\Z)|/)[^\x00-\x1f]*\Z")            # no ~bob: that is a name there
 PROMOTING_AGAIN = 60               # seconds until a sync asks again about an unfinished promote
+# ssh's words for a machine that is not there, or went away in the middle. Any
+# other failure is Unreachable only: a key refused, a port closed, no banner
+_AWAY = re.compile(
+    r"^ssh: Could not resolve hostname |^Timeout, server |^Connection to .* closed by remote host"
+    r"|^Connection to UNKNOWN port 65535 timed out"     # no answer behind a jump host
+    r"|(connect to host .*|connect failed|Read from remote host .*|send disconnect|Connection to .*): "
+    r"(No route to host|Network is unreachable|Host is down|(Connection|Operation) timed out"
+    r"|Broken pipe|Connection reset)", re.M)
 
 
 class StandbyError(Exception):
@@ -81,6 +91,10 @@ class StandbyError(Exception):
 
 class Unreachable(StandbyError):
     """ssh got no answer: nothing is known about the other side."""
+
+
+class Away(Unreachable):
+    """No machine answered: it is off, asleep or not on the network."""
 
 
 class Promoted(StandbyError):
@@ -138,8 +152,9 @@ def check(table):
     if isinstance(every, bool) or not isinstance(every, int) or not \
             MINUTES[0] <= every <= MINUTES[1]:
         raise StandbyError("[standby] every_minutes must be a number from %d to %d" % MINUTES)
-    if not isinstance(conf["secrets"], bool):
-        raise StandbyError("[standby] secrets must be true or false")
+    for key in ("secrets", "best_effort"):
+        if not isinstance(conf[key], bool):
+            raise StandbyError("[standby] %s must be true or false" % key)
     return conf
 
 
@@ -152,9 +167,13 @@ def there(path):
     return '"$HOME"/' + shlex.quote(path[2:]) if path.startswith("~/") else shlex.quote(path)
 
 
-def ssh(conf, command, *, stdin=None, timeout=60):
-    """Run `command` there. Unreachable when ssh itself failed."""
+def ssh(conf, command, *, stdin=None, timeout=90):
+    """Run `command` there. Unreachable when ssh itself failed, Away when
+    that was because no machine answered. A command over its time is not
+    Away: ssh gives up on a dead link after about 75 s."""
     argv = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=%d" % CONNECT_S,
+            "-o", "LogLevel=INFO",             # QUIET in ~/.ssh/config would hide why
+            "-o", "ControlPath=none",          # a shared connection hangs once that machine slept
             "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4", "--",
             conf["target"], command]
     try:
@@ -165,12 +184,13 @@ def ssh(conf, command, *, stdin=None, timeout=60):
     except FileNotFoundError:
         raise StandbyError("ssh is not installed here")
     if done.returncode == 255:
-        said = done.stderr.decode("utf-8", "replace").strip().splitlines()
-        raise Unreachable("cannot reach %s: %s" % (conf["target"], said[-1] if said else "ssh failed"))
+        said = done.stderr.decode("utf-8", "replace").strip()
+        raise (Away if _AWAY.search(said) else Unreachable)("cannot reach %s: %s" % (
+            conf["target"], said.splitlines()[-1] if said else "ssh failed"))
     return done
 
 
-def call(conf, *args, stdin=None, timeout=60):
+def call(conf, *args, stdin=None, timeout=90):
     """One command of standby.py there; its JSON answer."""
     command = "python3 %s %s" % (there(conf["folder"] + "/" + PROGRAM),
                                  " ".join(shlex.quote(a) for a in args))
@@ -350,12 +370,14 @@ def sync(home, root, *, step=True):
     if conf is None:
         raise StandbyError("%s has no [standby] (cousin-standby setup)" % home.name)
     started, was = time.time(), status(home)
+    if (was.get("target"), was.get("folder", conf["folder"])) != (conf["target"], conf["folder"]):
+        was = {}                       # of another mirror: this one has no copy yet
     with _locked(home):
         for left in (home / "run").glob("standby-*/"):    # a killed sync's, secrets and all
             shutil.rmtree(left, ignore_errors=True)
         try:
             _no_worker(home)
-            out = _sync(home, root, conf, started)
+            out = _sync(home, root, conf, started, was)
         except Exception as err:  # noqa: BLE001 - a locked database too: on record, and its turn waits
             tried, said = started, str(err)
             if isinstance(err, Promoting):
@@ -363,7 +385,7 @@ def sync(home, root, *, step=True):
             elif not isinstance(err, (StandbyError, BundleError, OSError)):
                 said = "%s: %s" % (type(err).__name__, err)
             atomic.write_text(home / STATUS, json.dumps(dict(
-                was, target=conf["target"], tried_at=tried, ok=False, error=said,
+                was, target=conf["target"], folder=conf["folder"], tried_at=tried, ok=False, error=said,
                 promoted=err.info if isinstance(err, Promoted) else None)))
             if isinstance(err, Promoted) and step:
                 step_down(home, root, err)
@@ -373,8 +395,8 @@ def sync(home, root, *, step=True):
     return out
 
 
-def _sync(home, root, conf, started):
-    slug, last = CousinConfig.load(home).slug, status(home)
+def _sync(home, root, conf, started, last):
+    slug = CousinConfig.load(home).slug
     verify = started - (last.get("verified_at") or 0) >= VERIFY_EVERY
     state = remote_state(conf, slug, verify)
     promoted = _promoted(slug, state["state"])
@@ -395,7 +417,7 @@ def _sync(home, root, conf, started):
         except StandbyError as err:
             warning = "the framework there is not ready: %s" % err
     warning = warning or _install_warning(install, manifest)
-    out = {"target": conf["target"], "host": state["host"], "tried_at": started,
+    out = {"target": conf["target"], "folder": conf["folder"], "host": state["host"], "tried_at": started,
            "synced_at": started, "ok": True, "error": None, "warning": warning,
            "verified_at": started if verify else last["verified_at"],
            "seconds": round(time.time() - started, 1), "files": packed, "bytes": size,
@@ -463,6 +485,20 @@ def due(home, now):
     if conf is None or last.get("promoted"):
         return False
     return now - (last.get("tried_at") or 0) >= 60 * conf["every_minutes"]
+
+
+def fault(home, err, now):
+    """What a failed sync tells health: its text. None when the other
+    machine is Away and `best_effort` says it may be, until the copy
+    there is AWAY_S old."""
+    if isinstance(err, Away):
+        try:
+            conf = settings(home) or DEFAULTS
+        except StandbyError:
+            conf = DEFAULTS
+        if conf["best_effort"] and now - (status(home).get("synced_at") or 0) < AWAY_S:
+            return None
+    return str(err) or type(err).__name__
 
 
 # ------------------------------------------------------------ the commands
@@ -687,6 +723,9 @@ def standby_main(argv=None):
     p.add_argument("--every", type=int, default=DEFAULTS["every_minutes"], metavar="MINUTES")
     p.add_argument("--secrets", action="store_true",
                    help="keep its secrets there too, readable by that account")
+    p.add_argument("--best-effort", action="store_true",
+                   help="that machine is not always on: not reaching it is no fault until the copy"
+                        " is a week old")
     p.add_argument("--replace", action="store_true",
                    help="the mirror there was promoted earlier and the cousin lives here again:"
                         " set that mirror aside")
@@ -720,7 +759,8 @@ def standby_main(argv=None):
         if args.command == "setup":
             aside = setup(home, root, {
                 "target": args.target, "folder": args.folder, "root": args.install,
-                "every_minutes": args.every, "secrets": args.secrets}, replace=args.replace)["aside"]
+                "every_minutes": args.every, "secrets": args.secrets,
+                "best_effort": args.best_effort}, replace=args.replace)["aside"]
             if aside:
                 print("the mirror that was there is kept in %s" % aside)
         else:

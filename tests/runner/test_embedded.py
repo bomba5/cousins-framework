@@ -415,7 +415,8 @@ class TestACutTurn(EmbeddedCase):
                           again.count(BEGUN)), (1, 1, 2))
         self.assertEqual([s for s, _ in app.brain.started], [None, "model-1"])     # it went on in it
         self.assertEqual([lines for _, lines in got if line in lines], [got[0][1]])
-        self.assertEqual(got[0][0], "done")
+        # the second message may come while the model ends the first: then both answers
+        self.assertIn(got[0][0], ("done", "done\n\ndone"))
 
     def test_a_message_a_person_interrupted_does_not_come_again(self):
         for end in ("opened again", "closed", "the runner stopped"):
@@ -500,6 +501,39 @@ class TestACutTurn(EmbeddedCase):
             status, out = app.raw("done", lease=app.lease, turn=turn, call="d1")
         self.assertEqual((status, out.get("over")), (409, True))
         self.assertIn(BEGUN, self.text(app.next()))
+
+    def test_a_late_done_of_a_turn_a_limit_ended_is_taken_also_in_the_next_one(self):
+        for limit in ("interrupt_grace_s", "idle_timeout_s"):
+            with self.subTest(limit=limit):
+                r = self.runner(**{limit: 0.4})
+                app = Caller(r)
+                app.open()
+                receipt = r.enqueue(_op("water the bed"))
+                turn = app.next()["id"]
+                if limit == "interrupt_grace_s":
+                    self.assertTrue(r.interrupt())
+                self.assertTrue(_wait(lambda: self.state_of(r, receipt) not in ("queued", "claimed")))
+                r.enqueue(_op("and the roses"))
+                self.assertGreater(app.next()["id"], turn)
+                self.assertEqual(app.raw("done", lease=app.lease, turn=turn), (200, {"ok": True}))
+
+    def test_a_program_that_speaks_about_a_turn_it_never_asked_for_has_it(self):
+        for verb, body in (("watch", {}), ("event", {"events": []})):
+            with self.subTest(verb=verb):
+                r = self.runner(idle_timeout_s=1.0)
+                app = Caller(r)
+                app.open()
+                receipt = r.enqueue(_op("water the bed"))
+                self.offered(r, receipt.inbox_id)
+                live = r._live
+                live.active -= 60                               # it was offered a minute ago
+                app.call(verb, turn=live.id, **body)
+                self.assertLess(time.monotonic() - live.active, 30)
+                app.open()                                      # lost with the turn: that counts
+                self.offered(r, receipt.inbox_id)
+                self.assertIn(BEGUN, str(r._live.content))
+                app.call(verb, turn=r._live.id, **body)         # and now it goes quiet
+                self.assertTrue(_wait(lambda: self.state_of(r, receipt) == "failed"))
 
     def test_a_digest_stopped_before_its_session_was_there_is_not_lost(self):
         for taken in (False, True):

@@ -946,6 +946,7 @@ A standby takes the same files.
 | `root` | `"~/cousins-framework"` | the framework root there that a promote puts the cousin into |
 | `every_minutes` | `15` | minutes between syncs, 5 to 10080 |
 | `secrets` | `false` | `true` keeps the cousin's secrets there too, unencrypted, `0600` |
+| `best_effort` | `false` | `true` for a machine that is not always on: while it is off, asleep or off the network, a failed sync is no [health](operations.md#health) fault until the copy there is a week old |
 
 ### [agent] runner
 

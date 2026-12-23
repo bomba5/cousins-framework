@@ -1631,7 +1631,7 @@ def schedule_standby(now, report, *, homes, root, run=_sync_one, background=True
             except standby.Promoted:
                 pass                   # it is held and its operator told: no fault to repeat
             except Exception as err:  # noqa: BLE001 - one sync never stops the rest
-                error = str(err) or type(err).__name__
+                error = standby.fault(home, err, time.time())
             finally:
                 state["inflight"].discard(slug)
             state["done"].append((slug, error))

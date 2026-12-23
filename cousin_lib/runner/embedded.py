@@ -159,7 +159,7 @@ class _Live:
         self.gated = False       # sent back once for a missing reply
         self.more = (None, None) # that `done`'s call id, and what it was answered
         self.told = (None, 0.0)  # what `watch` last handed out, and when
-        self.taken = None        # when `next` handed it out: from then on a model may have it
+        self.taken = None        # when the app got it: from then on a model may have it
         self.acked = False       # the app has spoken about this turn
         self.worked = False      # a tool ran in it
         self.marked = set()      # the rows that were first given to a model in this turn
@@ -375,14 +375,29 @@ class EmbeddedRunner:
         lease.seen = time.monotonic()
         return lease
 
-    def _turn_of(self, body, *, ack=True):
+    def _turn_of(self, body):
         """The live turn this call names; 409 for one that is over."""
         live = self._live
         if live is None or live.over or live.done is not None or live.cut is not None \
                 or body.get("turn") != live.id:
             raise Refused(409, "that turn is over", over=True)
-        live.acked = live.acked or ack
+        self._spoke(live)
         return live
+
+    @staticmethod
+    def _spoke(live):
+        """The app spoke about the turn, so it has it, also when it never
+        asked `next` for it. Under _cv."""
+        live.acked = True
+        if live.taken is None:
+            live.taken = live.active = time.monotonic()
+
+    @staticmethod
+    def _closed_rows(live):
+        """Its messages do not come again: the app ended the turn, or a
+        person's interrupt or a limit did. Under _cv."""
+        return live.done is not None or \
+            (live.cut is not None and live.cut[0] in ("interrupted", "stuck"))
 
     def _take_session(self, named):
         """The app names its model session, in a turn of it: kept, so it can
@@ -499,7 +514,7 @@ class EmbeddedRunner:
                 if live is None or live.over or live.done is not None or live.cut is not None \
                         or live.id != body.get("turn"):
                     return {"over": True, "interrupt": False, "messages": []}
-                live.acked = True
+                self._spoke(live)
                 self._see(live, seen)
                 waiting = [{"id": i, "thread": r["thread_id"], "content": c}
                            for i, (r, c) in live.folded.items() if i not in live.seen]
@@ -631,8 +646,8 @@ class EmbeddedRunner:
             raise Refused(400, "call must be an id of this one call, " + ID_FORM)
         with self._cv:
             live, last = self._live, self._last
-            if last is not None and last.done is not None and body.get("turn") == last.id:
-                return {"ok": True}                 # its answer was lost, and the next turn began
+            if last is not None and body.get("turn") == last.id and self._closed_rows(last):
+                return {"ok": True}                 # late, or its answer was lost: the next turn began
             if live is not None and body.get("turn") == live.id \
                     and (live.over or live.done is not None or live.cut is not None):
                 if live.done is None and live.cut[0] == "stop":
@@ -645,8 +660,8 @@ class EmbeddedRunner:
                 if live.done is None and not live.handoff \
                         and live.cut[0] in ("interrupted", "stuck"):
                     self._take_session(named)       # ended here first: its session goes on
-                if live.done is not None or live.cut[0] in ("interrupted", "stuck"):
-                    return {"ok": True}             # its rows are closed, as it asks
+                if self._closed_rows(live):
+                    return {"ok": True}             # as it asks
             live = self._turn_of(body)
             self._take_session(named)
             if call is not None and call == live.more[0]:

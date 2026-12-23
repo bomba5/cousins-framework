@@ -20,9 +20,11 @@ import tempfile
 import time
 import unittest
 import zipfile
+from pathlib import Path
 from unittest import mock
 
-from cousin_lib import bundle, export_home, import_home, schedule, spawn, supervisor, version
+from cousin_lib import (bundle, export_home, import_home, schedule, spawn, standby_mirror,
+                        supervisor, version)
 from cousin_lib.bundle import BundleError
 from cousin_lib.delivery import Item
 from cousin_lib.runner.inbox import Inbox
@@ -111,6 +113,33 @@ class TestRoundTrip(BundleCase):
         self.assertEqual(state, "queued")
         self.assertIn("You were moved", body)
         self.assertIn(str(self.home), body)
+
+    def test_it_is_marked_until_all_of_it_is_in(self):
+        """What a promote that was cut goes by (standby_mirror.left_behind)."""
+        path, mark, seen, real = self.export()["path"], self.new / import_home.IMPORTING, [], \
+            import_home._schedules
+        self.assertEqual(import_home.IMPORTING, standby_mirror.IMPORTING)
+        self.assertEqual(import_home.NOT_STARTED, standby_mirror.NOT_STARTED)
+
+        def last(*args):
+            seen.append(mark.exists())
+            if len(seen) == 1:
+                raise OSError("disk full")
+            return real(*args)
+
+        def killed(folder, *args, **kw):          # in the middle of taking the home away again
+            if (Path(folder) / "home" / "cousin.toml").exists():
+                raise KeyboardInterrupt
+            return rmtree(folder, *args, **kw)
+        rmtree = import_home.shutil.rmtree
+        with mock.patch.object(import_home, "_schedules", last):
+            with mock.patch.object(import_home.shutil, "rmtree", killed), \
+                    self.assertRaises(KeyboardInterrupt):
+                self.load(path)
+            self.assertFalse(self.new.exists())   # no half home under its name
+            self.load(path)
+        self.assertEqual((seen, mark.exists()), ([True, True], False))
+        self.assertEqual([p.name for p in self.new.parent.iterdir()], ["wren"])
 
     def test_the_notice_is_read_before_any_message_and_remembered(self):
         self.load(self.export()["path"])
@@ -966,12 +995,13 @@ class TestTheFileRuns(BundleCase):
         uv.parent.mkdir()
         uv.write_text("""#!/bin/sh
 [ -e "%s/broken" ] && kill -9 $PPID && exit 1
+[ "$1" = pip ] && [ -e "%s/nonet" ] && exit 1
 [ "$1" = venv ] || exit 0
 for last; do :; done
-mkdir -p "$last/bin"
+rm -rf "$last"; mkdir -p "$last/bin"
 printf '#!/bin/sh\\nPYTHONPATH=%s exec %s -m cousin_lib.import_home "$@"\\n' > "$last/bin/cousin-import"
 chmod 755 "$last/bin/cousin-import"
-""" % (self.base, REPO, sys.executable))
+""" % (self.base, self.base, REPO, sys.executable))
         uv.chmod(0o755)
         self.root = self.base / "new" / "root"
         return {"PATH": "%s:%s" % (uv.parent, os.environ["PATH"]), "FRAMEWORK_ROOT": "",
@@ -1009,6 +1039,64 @@ chmod 755 "$last/bin/cousin-import"
         (self.base / "broken").unlink()
         self.arrived_whole(self.run_file(path, *good, **env))
 
+    def test_a_prepared_install_follows_the_file_until_a_cousin_is_in_it(self):
+        env, code, later = self.a_new_machine(), self.base / "code", self.base / "later.bundle"
+        first = self.export()["path"]
+        for argv in (("clone", "-q", _CODE["path"], code),
+                     ("-C", code, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c",
+                      "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "later"),
+                     ("-C", code, "bundle", "create", "-q", later, "HEAD")):
+            subprocess.run(["git", *map(str, argv)], check=True, capture_output=True)
+
+        def head(where):
+            return subprocess.run(["git", "-C", str(where), "rev-parse", "HEAD"], check=True,
+                                  capture_output=True, text=True).stdout.strip()
+
+        def newer(out):
+            shutil.copyfile(later, out)
+            return dict(_CODE["says"], commit=head(code))
+        with mock.patch.object(export_home, "framework_part", newer):
+            second = export_home.export(self.home, self.src, self.out / "second.pyz")["path"]
+        for path, commit in ((first, _CODE["says"]["commit"]), (second, head(code))):
+            r = self.run_file(path, "--framework-only", "--root", self.root, **env)
+            self.assertEqual((r.returncode, head(self.root)), (0, commit), r.stderr)
+            self.assertFalse((self.root / "cousins").exists())
+        self.assertIn("is current", self.run_file(second, "--framework-only", "--root", self.root,
+                                                  **env).stdout)
+        # without a network the packages stay behind: owed, and no less usable
+        (self.base / "nonet").touch()
+        prepare = (first, "--framework-only", "--root", self.root)
+        kept = self.root / ".venv" / "kept"
+        kept.touch()
+        self.assertEqual(self.run_file(*prepare, **env).returncode, 2)
+        self.assertEqual(head(self.root), _CODE["says"]["commit"])
+        self.assertTrue(standby_mirror.install_there(str(self.root))["pending"])
+        self.assertTrue(kept.exists())
+        (self.base / "nonet").unlink()
+        self.assertIn("packages", self.run_file(*prepare, **env).stdout)
+        self.assertFalse(standby_mirror.install_there(str(self.root))["pending"])
+        (self.base / "nonet").touch()
+        self.assertEqual(self.run_file(second, "--root", self.root, **env).returncode, 0)
+        self.assertTrue((self.root / "config" / "law.md").is_file())
+        r = self.run_file(first, "--framework-only", "--root", self.root, **env)
+        self.assertIn("is in use", r.stdout)
+        self.assertEqual(head(self.root), head(code))
+
+    def test_an_install_someone_works_in_is_left_at_its_commit(self):
+        env, path = self.a_new_machine(), self.export()["path"]
+        prepare = (path, "--framework-only", "--root", self.root)
+        self.assertEqual(self.run_file(*prepare, **env).returncode, 0)
+        self.assertNotIn("is in use", self.run_file(*prepare, **env).stdout)
+        spawned = self.root / "cousins" / "robin" / "cousin.toml"
+        spawned.parent.mkdir(parents=True)
+        spawned.touch()
+        self.assertIn("is in use", self.run_file(*prepare, **env).stdout)
+        spawned.unlink()
+        subprocess.run(["git", "-C", str(self.root), "-c", "user.name=t", "-c",
+                        "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q",
+                        "--allow-empty", "-m", "own work"], check=True, capture_output=True)
+        self.assertIn("is in use", self.run_file(*prepare, **env).stdout)
+
     def test_nothing_is_laid_down_from_a_damaged_file(self):
         env = self.a_new_machine()
         path = pathlib.Path(self.export()["path"])
@@ -1027,6 +1115,7 @@ chmod 755 "$last/bin/cousin-import"
     def test_the_mark_of_a_first_import_is_the_same_on_both_sides(self):
         from cousin_lib import bundle_boot
         self.assertEqual(bundle_boot.FIRST, bundle.FIRST)
+        self.assertEqual((standby_mirror.FIRST, standby_mirror.HELD), (bundle.FIRST, supervisor.HELD))
 
     def test_a_folder_that_is_no_install_is_left_alone(self):
         other = self.base / "photos"

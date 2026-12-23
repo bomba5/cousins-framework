@@ -61,6 +61,7 @@ fallback when a tool is missing.
 | `cousin-reason` | retired: reasoning capsules (`list` still reads the old ones); record reasoning with the `memory` tool's decide | `cousin-reason list --n 5` |
 | `cousin-backup` | snapshot your databases and memory into a directory | `cousin-backup --dest <dir>` (operator-run; the destination is always explicit) |
 | `cousin-export` / `cousin-import` | one cousin and the framework as one file, to move it to another machine | operator-run; the file holds your memory and chat: never send it anywhere |
+| `cousin-standby` | a copy of a cousin on another machine, kept in sync and ready to take over | operator-run; `cousin-standby status` shows it; never promote, hand over or switch one off unasked |
 | `cousin-sync-state` | deprecated: does nothing; STATUS.md is the one copy of the open loops | none |
 | `cousin-image` / `cousin-voice` / `cousin-video` | media generation, if a provider is configured | `cousin-image chat "<prompt>" --user <name>`; off until config/media.toml declares a provider |
 | `cousin-telegram` | bridge your chat to Telegram, if configured | per-cousin `[telegram]` in cousin.toml; off until a token and operator are set |

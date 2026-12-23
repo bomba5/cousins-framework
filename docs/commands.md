@@ -57,6 +57,7 @@ Each command has one class, so you know which ones to learn first:
 | `cousin-upkeep` | optional | how much of each cousin's spend is upkeep (heartbeats, boots) and how much is work |
 | `cousin-export` | optional | one cousin and the framework as one file that installs itself on another machine |
 | `cousin-import` | optional | take an exported cousin's file into this install |
+| `cousin-standby` | optional | keep a copy of a cousin on another machine, ready to take over |
 | `cousin-chat-import` | optional | import a cousin's chat history from an older install |
 | `cousin-hive` | optional | the queen for cousins on other machines, and its node tokens |
 | `cousin-image` | optional | generate an image ([media](media.md)) |
@@ -892,12 +893,38 @@ when the original is stopped or gone. `--no-schedules` leaves its pending
 schedules out. `--passphrase-file FILE` unpacks the secrets without asking;
 `--secrets-only` unpacks them later, into the cousin already imported, and
 keeps what changed in its settings since. An import that fails is undone. It
-refuses a slug the install has, a damaged file, and a file from a newer
+refuses a slug the install has (`--replace` sets the old home aside, under
+`data/replaced/`, when that cousin is stopped), a damaged file, and a file from a newer
 framework or another major version. Exit codes as above.
 
 ```
 cousin-import /mnt/usb/wren-4.29.0-20260101T120000Z.pyz
 cousin-import /mnt/usb/wren-4.29.0-20260101T120000Z.pyz --secrets-only
+```
+
+`cousin-standby` keeps a mirror of a cousin on another machine
+([A standby](operations.md#a-standby)). `setup <slug> <target>` names the
+machine (an ssh destination this host logs in to without a password) and does
+the first sync. `--every` sets the minutes between syncs (default 15),
+`--folder` where the mirrors are kept there, `--install` the framework root
+there, and `--secrets` keeps the cousin's secrets there too. `--replace` sets
+aside a mirror there that was promoted earlier, when the cousin lives here
+again. `sync <slug>`
+syncs now, `status [slug]` says how each one stands, `handover <slug>` stops
+the cousin here and promotes its standby, `off <slug>` ends the syncs and
+leaves the mirror. Exit 0 done, 1 it failed, 2 bad usage or no such cousin.
+
+```
+cousin-standby setup wren ana@shelf
+cousin-standby status
+cousin-standby handover wren
+```
+
+On the other machine, with the first one gone:
+
+```
+python3 ~/cousins-standby/standby.py list
+python3 ~/cousins-standby/standby.py promote wren
 ```
 
 `cousin-sweep` runs maintenance over every cousin in turn. Today that is

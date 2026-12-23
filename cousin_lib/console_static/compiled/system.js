@@ -350,6 +350,70 @@ function SysBackupPanel({ cousins }) {
   const small = { fontSize: 10, padding: "2px 8px", minHeight: 18 };
   return /* @__PURE__ */ React.createElement(SysPanel, { title: "backup", sub: "cousin-backup: databases, memory and core files" }, /* @__PURE__ */ React.createElement("div", { className: "field" }, /* @__PURE__ */ React.createElement("label", null, "destination"), /* @__PURE__ */ React.createElement("input", { className: "txt", value: dest, onChange: (e) => setDest(e.target.value), placeholder: "/an/absolute/directory" }), /* @__PURE__ */ React.createElement("span", { className: "hint" }, "absolute, an existing directory the console can write; never inside the install's cousins/, config/ or .secrets/. Each cousin lands in <dest>/<slug>/<date>/.")), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 10, flexWrap: "wrap" } }, local.map((slug) => /* @__PURE__ */ React.createElement("label", { key: slug, className: "mono", style: { fontSize: 11 } }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: chosen.includes(slug), onChange: () => toggle(slug) }), " ", slug))), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("button", { className: "btn primary", style: small, disabled: !dest.trim() || !chosen.length, onClick: run }, "back up now")), /* @__PURE__ */ React.createElement(SysNote, { msg }), started.map((slug) => /* @__PURE__ */ React.createElement("div", { key: slug }, /* @__PURE__ */ React.createElement("span", { className: "mono", style: { fontSize: 11 } }, slug), /* @__PURE__ */ React.createElement(LongOpStatus, { slug, kind: "backup" }))));
 }
+function SysStandbyPanel({ cousins }) {
+  const local = (cousins || []).filter((c) => !c.remote && c.type !== "remote" && c.type !== "worker").map((c) => c.slug).sort();
+  const [slug, setSlug] = React.useState("");
+  const [data, setData] = React.useState(null);
+  const [form, setForm] = React.useState({ target: "", every_minutes: 15, secrets: false });
+  const [confirm, setConfirm] = React.useState("");
+  const [msg, setMsg] = React.useState(null);
+  const [op] = useLongOp(slug);
+  const small = { fontSize: 10, padding: "2px 8px", minHeight: 18 };
+  const load = React.useCallback(async () => {
+    if (!slug) {
+      setData(null);
+      return;
+    }
+    const d = await apiGet(`/api/cousins/${slug}/standby`);
+    setData(d);
+    if (d && d.settings) setForm(d.settings);
+  }, [slug]);
+  React.useEffect(() => {
+    load();
+  }, [load, op && op.status]);
+  const act = async (path, body) => {
+    const res = await sysSend("POST", path, body || {});
+    setConfirm("");
+    setMsg(res.ok ? res.d.mirror ? { ok: true, text: `no more syncs; the mirror stays in ${res.d.mirror}` } : null : { ok: false, text: res.d.error || `HTTP ${res.status}` });
+    load();
+  };
+  const on = data && data.settings, last = data && data.status || {};
+  const busy = op && op.status === "running";
+  const [kept, setKept] = React.useState(null);
+  const [keptOp, setKeptOp] = React.useState(null);
+  const loadKept = React.useCallback(async () => setKept(await apiGet("/api/system/standbys")), []);
+  React.useEffect(() => {
+    loadKept();
+  }, [loadKept]);
+  const follow = async (name) => {
+    const d = await apiGet(`/api/system/standbys/${name}/op`);
+    if (d) setKeptOp({ slug: name, ...d.op });
+    if (!d || d.op && d.op.status === "running") setTimeout(() => follow(name), 1e3);
+    else loadKept();
+  };
+  const promote = async (row, force) => {
+    const res = await sysSend("POST", `/api/system/standbys/${row.slug}/promote`, { force });
+    if (res.ok) follow(row.slug);
+    else setKeptOp({ slug: row.slug, status: "failed", error: res.d.error || `HTTP ${res.status}` });
+  };
+  return /* @__PURE__ */ React.createElement(SysPanel, { title: "standby", sub: "cousin-standby: a copy of a cousin on another machine, ready to take over" }, /* @__PURE__ */ React.createElement("div", { className: "field" }, /* @__PURE__ */ React.createElement("label", null, "cousin"), /* @__PURE__ */ React.createElement("select", { className: "sel", "aria-label": "cousin with a standby", value: slug, onChange: (e) => {
+    setSlug(e.target.value);
+    setMsg(null);
+    setForm({ target: "", every_minutes: 15, secrets: false });
+  } }, /* @__PURE__ */ React.createElement("option", { value: "" }, "a cousin"), local.map((s) => /* @__PURE__ */ React.createElement("option", { key: s, value: s }, s)))), slug && data && /* @__PURE__ */ React.createElement(React.Fragment, null, data.error && /* @__PURE__ */ React.createElement("div", { className: "longop-error" }, data.error), /* @__PURE__ */ React.createElement("div", { className: "field" }, /* @__PURE__ */ React.createElement("label", null, "the other machine"), /* @__PURE__ */ React.createElement("input", { className: "txt", "aria-label": "ssh destination", value: form.target, onChange: (e) => setForm({ ...form, target: e.target.value }), placeholder: "user@host" }), /* @__PURE__ */ React.createElement("span", { className: "hint" }, "an ssh destination this machine logs in to without a password; it needs python3 and git")), /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11 } }, "every ", /* @__PURE__ */ React.createElement(
+    "input",
+    {
+      className: "txt",
+      type: "number",
+      min: "5",
+      max: "10080",
+      "aria-label": "minutes between syncs",
+      style: { width: 80 },
+      value: form.every_minutes,
+      onChange: (e) => setForm({ ...form, every_minutes: Number(e.target.value) })
+    }
+  ), " minutes"), /* @__PURE__ */ React.createElement("label", { style: { fontSize: 11 } }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: form.secrets, onChange: (e) => setForm({ ...form, secrets: e.target.checked }) }), " keep its secrets there too (not encrypted)"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, flexWrap: "wrap" } }, /* @__PURE__ */ React.createElement("button", { className: "btn primary", style: small, disabled: busy || !form.target.trim(), onClick: () => act(`/api/cousins/${slug}/standby`, form) }, on ? "save and sync" : "set up"), op && op.kind === "standby" && op.status === "failed" && (op.error || "").includes("--replace") && /* @__PURE__ */ React.createElement("button", { className: "btn", style: small, onClick: () => act(`/api/cousins/${slug}/standby`, { ...form, replace: true }) }, slug, " lives here now: set the old mirror aside"), on && /* @__PURE__ */ React.createElement("button", { className: "btn", style: small, disabled: busy, onClick: () => act(`/api/cousins/${slug}/standby/sync`) }, "sync now"), on && /* @__PURE__ */ React.createElement("button", { className: "btn", style: small, disabled: busy, onClick: () => act(`/api/cousins/${slug}/standby/off`) }, "turn off")), on && last.synced_at && /* @__PURE__ */ React.createElement("div", { "data-standby-status": "", style: { fontSize: 12 } }, /* @__PURE__ */ React.createElement(StatePill, { state: last.ok ? "done" : "failed" }), " synced ", fmtAgo(Date.now() / 1e3 - last.synced_at), " to ", last.host || last.target, ": ", last.files, " of ", last.total_files, " files, ", (last.bytes / 1e6).toFixed(1), " MB, ", last.seconds, " s", last.error && /* @__PURE__ */ React.createElement("div", { className: "longop-error" }, last.error), last.warning && /* @__PURE__ */ React.createElement("div", { className: "hint" }, last.warning), (last.missing_secrets || []).length > 0 && /* @__PURE__ */ React.createElement("div", { className: "hint" }, "secrets not kept there: ", last.missing_secrets.join(", "))), on && /* @__PURE__ */ React.createElement("div", { style: { display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" } }, /* @__PURE__ */ React.createElement("input", { className: "txt", style: { width: 160 }, "aria-label": "slug to confirm the handover", value: confirm, onChange: (e) => setConfirm(e.target.value), placeholder: `type ${slug}` }), /* @__PURE__ */ React.createElement("button", { className: "btn", style: small, disabled: busy || confirm !== slug, onClick: () => act(`/api/cousins/${slug}/standby/handover`, { confirm }) }, "hand over"), /* @__PURE__ */ React.createElement("span", { className: "hint" }, "stops ", slug, " here and starts it there")), /* @__PURE__ */ React.createElement(LongOpStatus, { slug, kind: "standby" }), /* @__PURE__ */ React.createElement(LongOpStatus, { slug, kind: "handover" })), /* @__PURE__ */ React.createElement(SysNote, { msg }), kept && kept.mirrors.length > 0 && /* @__PURE__ */ React.createElement("div", { className: "field", "data-standby-mirrors": "" }, /* @__PURE__ */ React.createElement("label", null, "kept here for other machines"), kept.mirrors.map((row) => row.error ? /* @__PURE__ */ React.createElement("div", { key: row.slug, className: "longop-error" }, row.slug, ": ", row.error) : /* @__PURE__ */ React.createElement("div", { key: row.slug, style: { display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", fontSize: 12 } }, /* @__PURE__ */ React.createElement("b", null, row.name), /* @__PURE__ */ React.createElement("span", null, "from ", row.source.host, ", synced ", fmtAgo(Date.now() / 1e3 - row.synced_ts), ", framework ", row.version), row.promoted && !row.promoted.done && /* @__PURE__ */ React.createElement("span", { className: "pill" }, "a promote began ", row.promoted.at, " and is not finished"), row.promoted && row.promoted.done ? /* @__PURE__ */ React.createElement("span", { className: "pill" }, "promoted ", row.promoted.at) : /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("button", { className: "btn", style: small, onClick: () => promote(row, false) }, "promote"), keptOp && keptOp.slug === row.slug && keptOp.status === "failed" && (keptOp.error || "").includes("--force") && /* @__PURE__ */ React.createElement("button", { className: "btn", style: small, onClick: () => promote(row, true) }, "the original is stopped: promote anyway"))))), keptOp && /* @__PURE__ */ React.createElement("div", { "data-standby-promote": "" }, /* @__PURE__ */ React.createElement(StatePill, { state: keptOp.status }), " ", keptOp.error || `${keptOp.slug}: ${keptOp.status === "done" ? "it lives here now" : "promoting"}`, keptOp.result && keptOp.result.warning && /* @__PURE__ */ React.createElement("div", { className: "longop-error" }, keptOp.result.warning)));
+}
 function SysMovePanel({ cousins }) {
   const local = (cousins || []).filter((c) => !c.remote && c.type !== "remote").map((c) => c.slug).sort();
   const [slug, setSlug] = React.useState("");
@@ -888,7 +952,7 @@ function SystemView({ cousins, sessionUser, onOpen, loops, auth, setAuth }) {
   const tabs = systemTabs();
   const slotTab = tabs.find((t) => t.id === tab && t.entry);
   const own = tab === "loops" || tab === "settings" || !!slotTab;
-  return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "wrap-pad system-view", style: { maxWidth: 1100, paddingBottom: own ? 0 : void 0 } }, /* @__PURE__ */ React.createElement("div", { className: "radio-row" }, tabs.map((t) => /* @__PURE__ */ React.createElement("button", { key: t.id, className: tab === t.id ? "sel" : "", onClick: () => pick(t.id) }, t.label))), tab === "services" && /* @__PURE__ */ React.createElement(SysSupervisorPanel, null), tab === "schedules" && /* @__PURE__ */ React.createElement(SchedulesPanel, { cousins }), tab === "faults" && /* @__PURE__ */ React.createElement(ToolFaultsPanel, null), tab === "users" && /* @__PURE__ */ React.createElement(SysUsersPanel, null), tab === "backup" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(SysBackupPanel, { cousins }), /* @__PURE__ */ React.createElement(SysMovePanel, { cousins })), tab === "agent" && /* @__PURE__ */ React.createElement(SysAgentDefaultsPanel, null), tab === "config" && /* @__PURE__ */ React.createElement(SysConfigEditors, null)), tab === "loops" && /* @__PURE__ */ React.createElement(LoopsView, { loops: loops || [] }), tab === "settings" && /* @__PURE__ */ React.createElement(SettingsView, { auth, setAuth }), slotTab && /* @__PURE__ */ React.createElement(SlotBoundary, { label: "system/" + slotTab.id }, /* @__PURE__ */ React.createElement(SlotEntry, { entry: slotTab.entry, props: { cousins, sessionUser, onOpen } })));
+  return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("div", { className: "wrap-pad system-view", style: { maxWidth: 1100, paddingBottom: own ? 0 : void 0 } }, /* @__PURE__ */ React.createElement("div", { className: "radio-row" }, tabs.map((t) => /* @__PURE__ */ React.createElement("button", { key: t.id, className: tab === t.id ? "sel" : "", onClick: () => pick(t.id) }, t.label))), tab === "services" && /* @__PURE__ */ React.createElement(SysSupervisorPanel, null), tab === "schedules" && /* @__PURE__ */ React.createElement(SchedulesPanel, { cousins }), tab === "faults" && /* @__PURE__ */ React.createElement(ToolFaultsPanel, null), tab === "users" && /* @__PURE__ */ React.createElement(SysUsersPanel, null), tab === "backup" && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(SysBackupPanel, { cousins }), /* @__PURE__ */ React.createElement(SysStandbyPanel, { cousins }), /* @__PURE__ */ React.createElement(SysMovePanel, { cousins })), tab === "agent" && /* @__PURE__ */ React.createElement(SysAgentDefaultsPanel, null), tab === "config" && /* @__PURE__ */ React.createElement(SysConfigEditors, null)), tab === "loops" && /* @__PURE__ */ React.createElement(LoopsView, { loops: loops || [] }), tab === "settings" && /* @__PURE__ */ React.createElement(SettingsView, { auth, setAuth }), slotTab && /* @__PURE__ */ React.createElement(SlotBoundary, { label: "system/" + slotTab.id }, /* @__PURE__ */ React.createElement(SlotEntry, { entry: slotTab.entry, props: { cousins, sessionUser, onOpen } })));
 }
 registerView({ id: "system", label: "System", icon: I.host, order: 60, render: (props) => /* @__PURE__ */ React.createElement(SystemView, { ...props }) });
 registerSlot("inspector.panels", {

@@ -37,7 +37,8 @@ PACKAGES = ("agent", "migrate", "accounts", "mcp", "system", "skills", "language
             "decisions")
 PACKAGE_ROUTES = ("routes_agent", "routes_migrate", "routes_lifecycle",
                   "routes_accounts", "routes_mcp", "routes_system", "routes_skills",
-                  "routes_language", "routes_decisions", "routes_export")
+                  "routes_language", "routes_decisions", "routes_export",
+                  "routes_standby")
 
 
 class RouteSeam(unittest.TestCase):

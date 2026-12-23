@@ -327,7 +327,8 @@ def classify_exit(kind, code):
     if kind == "runner" and code == RUNNER_LOGIN_EXIT:
         return "stopped", "login required (exit %d)" % code
     if kind == "runner" and code == RUNNER_BUSY_EXIT:
-        return "busy", "another runner holds its lock (exit %d)" % code
+        return "busy", ("another runner holds its lock, or its standby is being promoted (exit %d)"
+                        % code)
     if kind == "loops" and code == LOOPS_BUSY_EXIT:
         return "busy", "another loops daemon holds its lock (exit %d)" % code
     if kind == "console" and code == CONSOLE_RESTART_EXIT:

@@ -94,7 +94,7 @@ Each command has one class, so you know which ones to learn first:
 
 `cousin-spawn` creates a cousin from the template (home, mode 0700, `cousin.toml`,
 `CLAUDE.md`, MCP registration, harness hooks) and can start it. With `--start`
-alone on an existing cousin it starts it; `--runner sdk|fake|opencode|tmux` and `--account <name>` name its runner kind
+alone on an existing cousin it starts it; `--runner sdk|fake|opencode|tmux|embedded` and `--account <name>` name its runner kind
 and account (`[agent] runner` and `account`, defaulting to `COUSIN_DEFAULT_RUNNER`,
 else `sdk`, and `COUSIN_DEFAULT_ACCOUNT`; its `--model` and `--effort` go to `[agent]`
 too, where the runner reads them, and only on a [lane](glossary.md#lane) that reads them; `--runner opencode` is refused before anything is written when the opencode binary is not found); `--start`
@@ -293,7 +293,7 @@ after a stop it does not (see
 SIGTERM or SIGINT, then stops the runner with a 30 second timeout
 (`runner.main.STOP_TIMEOUT_S`). `--once`
 exits instead when the inbox is drained and no turn is running, on SIGTERM or
-SIGINT, or when the runner gives up. `--runner sdk|fake|opencode|tmux` overrides the
+SIGINT, or when the runner gives up. `--runner sdk|fake|opencode|tmux|embedded` overrides the
 cousin's `[agent] runner`. `--reap-pane` is the `tmux` kind's cleanup: with no
 runner holding the cousin's lock, it kills that cousin's pane (exit 0 whether
 or not one was there) instead of leaving an unsupervised turn running; with a
@@ -318,7 +318,8 @@ validity), and prints one line. `--validate` (only with `--check-auth`) then
 runs ONE smallest model turn on a bare throwaway client under the account: no
 tools, no MCP server, no hooks, no session store, one turn, a temporary
 directory, a timeout (the SDK lane's turn: for an `opencode` account
-`--check-auth` reports presence only and `--validate` is refused, rc 2). Both run before the lock, the runner and the
+`--check-auth` reports presence only and `--validate` is refused, rc 2). An
+`embedded` cousin's program has a login of its own, which neither checks. Both run before the lock, the runner and the
 environment export, so they work beside a live runner and take nothing from
 it. An install script can gate on `cousin-runner --home H --check-auth`.
 
@@ -818,6 +819,7 @@ console as the queen instead. See
 
 ```
 cousin-hive mint kestrel --scope own,shared
+cousin-hive mint wren --scope embed          # the key of an embedded cousin's program
 ```
 
 `cousin-spawn-node` builds the tarball for a cousin that runs on another
@@ -965,7 +967,7 @@ cousin-doctor
   below the template marker, less any paragraph that is the template's word for
   word: the part the runner puts in the system prompt), `self-portrait.md`, and
   the live open-loops section of `STATUS.md`. Five rules:
-  - `lane`: on a runner lane (`[agent] runner` is sdk, opencode or tmux), a
+  - `lane`: on a runner lane (`[agent] runner` is sdk, opencode, tmux or embedded), a
     `cousin-*` command that a served tool replaces: `cousin-reply` is the
     `reply` tool, and the rest come from the cousin's MCP registry (each
     enabled tool command's CLI and subcommand, so `cousin-chat send` is `send`
@@ -1072,8 +1074,8 @@ cousins to report only those. Tokens
 are usage totals, cache reads included, so a heartbeat in a long session
 shows a large count. On a login lane the dollars are the API-equivalent
 estimate the tokens page shows: read them as a share. The console's Tokens
-page shows the same split (`GET /api/tokens/upkeep`). Only the `sdk` and
-`opencode` runners write the `usage` events it reads, so a `tmux` cousin
+page shows the same split (`GET /api/tokens/upkeep`). Only the `sdk`,
+`opencode` and `embedded` runners write the `usage` events it reads, so a `tmux` cousin
 always shows no costed turns.
 
 ```

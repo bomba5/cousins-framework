@@ -59,6 +59,7 @@ RUNNER_CLASSES = {
     "fake": "cousin_lib.runner.fake:FakeRunner",
     "opencode": "cousin_lib.runner.opencode:OpencodeRunner",
     "tmux": "cousin_lib.runner.tmux_runner:TmuxRunner",
+    "embedded": "cousin_lib.runner.embedded:EmbeddedRunner",
 }
 
 PAGE = Path("docs") / "reference" / "runners.md"

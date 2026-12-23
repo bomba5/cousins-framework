@@ -12,7 +12,8 @@ directory that holds everything it is, and a **kind**, `[agent] runner` in
 [runner](glossary.md#runner), `cousin-runner`, started and kept up by `cousin-supervisor`: `sdk` (the
 default) and `opencode` with no tmux at all; `tmux` drives the host's
 interactive Claude Code in a tmux pane on the framework's own socket; `fake`
-exercises the [lane](glossary.md#lane) itself. A cousin with no `[agent] runner` is refused by
+exercises the [lane](glossary.md#lane) itself; `embedded` leaves the model to
+[a program of yours](reference/runners.md#the-embedded-kind). A cousin with no `[agent] runner` is refused by
 name ([migrating](migrating.md#a-cousin-with-no-runner)). See
 [runners](reference/runners.md) for the kinds themselves.
 
@@ -78,7 +79,7 @@ Every option:
 | `--effort` | `[agent] effort`: `low`, `medium`, `high`, `xhigh`, `max` (the `sdk` and `tmux` kinds) |
 | `--heartbeat` | `[heartbeat] context_beat_seconds` (default 3600) |
 | `--memory-scope` | `[memory] scope`: `private` (default) or `shared` (may propose memories to the [shared tier](glossary.md#shared-tier); the retired `both` is read as `shared`) |
-| `--runner` | `[agent] runner`: `sdk`, `tmux`, `opencode` or `fake`; absent, `COUSIN_DEFAULT_RUNNER` applies, and unset means `sdk` |
+| `--runner` | `[agent] runner`: `sdk`, `tmux`, `opencode`, `embedded` or `fake`; absent, `COUSIN_DEFAULT_RUNNER` applies, and unset means `sdk` |
 | `--account` | `[agent] account`, one of `config/accounts.toml`'s (or `host`); absent, `COUSIN_DEFAULT_ACCOUNT` applies, else `host` |
 | `--start` | start it after creating; on an existing cousin without `--role`/`--voice`, only start it. The start asks the running [supervisor](glossary.md#supervisor); with none the start fails, exit 1. A cousin with no `[agent] runner` is refused, exit 2 |
 | `--sync-template` | create nothing; show how an existing cousin's CLAUDE.md framework part differs from the current template (see [the CLAUDE.md template](#the-claudemd-template)) |

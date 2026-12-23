@@ -276,8 +276,8 @@ for it, and each page says so at the top.
 - **Jobs and loops beyond the defaults**: recurring prompts of your own,
   one-shot schedules (`cousin-schedule`), background jobs (`cousin-job`)
   and the tracker (`cousin-tracker`) ([jobs and loops](jobs-and-loops.md)).
-- **Other runner kinds**: the `tmux` pane and opencode beside the default
-  `sdk`, and moving a cousin between them with `cousin-migrate`
+- **Other runner kinds**: the `tmux` pane, opencode and a cousin embedded in
+  your own program beside the default `sdk`
   ([runners](reference/runners.md)).
 - **Migrating**: bringing in a cousin you already have, chat history
   included, with `cousin-migrate` and `cousin-chat-import`

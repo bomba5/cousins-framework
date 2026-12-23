@@ -580,6 +580,11 @@ function CousinAccountPanel({ cousin }) {
             ? <>{c.account}{account ? ` · ${account.kind}` : ""}</>
             : <span style={{ color: "var(--amber)" }}>[agent] api_key_file (deprecated: move the key to an account)</span>}
         </div>
+        {c.lane === "embedded" && (
+          <span style={{ fontSize: 11, color: "var(--fg-2)" }}>
+            its program has a login of its own, which is not checked here; this account pays for dreaming and skill tests
+          </span>
+        )}
         {c.loginRequired && (
           <div className="card-attention" data-login-required>
             {c.loginRequired.reason === "billing" ? "billing stopped" : "login required"}

@@ -87,6 +87,12 @@ class AccountsJsx(unittest.TestCase):
         self.assertIn('c.lane === "sdk"', panel)
         self.assertIn("/check-auth`, { validate }", panel)
 
+    def test_an_embedded_cousins_panel_says_whose_login_it_is(self):
+        panel = _component(self.src, "CousinAccountPanel")
+        said = panel.index('c.lane === "embedded" && (')
+        self.assertIn("its program has a login of its own", panel[said:said + 250])
+        self.assertLess(said, panel.index("check auth</button>"))
+
     def test_the_login_op_is_read_from_the_account_route(self):
         hook = _component(self.src, "useAccountOp")
         self.assertIn("/api/accounts/${encodeURIComponent(name)}/op", hook)

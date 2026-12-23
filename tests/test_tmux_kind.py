@@ -24,7 +24,7 @@ def _accounts(root, text):
 
 class TestTheKind(HermeticCase):
     def test_tmux_is_a_runner_kind(self):
-        self.assertEqual(delivery.RUNNER_KINDS, ("sdk", "fake", "opencode", "tmux"))
+        self.assertIn("tmux", delivery.RUNNER_KINDS)
         self.assertIs(runner_main.KINDS, delivery.RUNNER_KINDS)
 
     def test_on_a_subscription_login_runner_for_builds_the_tmux_runner(self):

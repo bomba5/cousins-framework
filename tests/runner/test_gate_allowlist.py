@@ -397,7 +397,7 @@ class TestLanes(HermeticCase):
         return stderr.getvalue(), found
 
     def test_an_ungated_kind_names_the_gap_at_start(self):
-        for kind in ("opencode", "tmux"):
+        for kind in ("opencode", "tmux", "embedded"):
             with self.subTest(kind=kind):
                 err, found = self._start_as(kind)
                 self.assertIn("no perimeter on this lane", err)

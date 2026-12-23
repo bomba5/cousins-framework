@@ -35,6 +35,9 @@ from cousin_lib.sqlite_util import add_columns, wal
 from secrets import token_urlsafe
 
 SCOPES = ("own", "shared")
+# The one scope of the key an app holds an embedded cousin with
+# (runner/embed_door.py): it opens /hive/embed/ and nothing else.
+EMBED_SCOPE = "embed"
 DEFAULT_CHECKIN_SECONDS = 60
 MIN_CHECKIN_SECONDS = 5
 MAX_INBOX_WAIT_SECONDS = 30.0
@@ -51,6 +54,9 @@ _SLUG_RE = re.compile(r"^[a-z][a-z0-9_-]{1,31}$")
 # Where `cousin-hive send` and `recall` find their token when no
 # --token-file is given: the node's own (node.env sets it).
 TOKEN_ENV = "HIVE_TOKEN"
+
+
+EMBED_PATH = "/hive/embed/"
 
 
 class HiveError(Exception):
@@ -272,12 +278,19 @@ class HiveStore:
         """Mint a bearer token for a node. Idempotent per slug: the
         same slug keeps its live token so re-minting does not orphan a
         deployed node. A slug whose tokens are all revoked gets a new
-        one."""
+        one. A node's token and an embedded cousin's (EMBED_SCOPE) are
+        two kinds: a slug with a live one of the other kind is refused."""
+        scope = sorted(set(scope))              # as one text: drop_embed_key compares it
         with self._lock:
             row = self.conn.execute(
-                "SELECT token FROM tokens WHERE slug=? AND"
+                "SELECT token, scope FROM tokens WHERE slug=? AND"
                 " COALESCE(revoked, 0)=0 ORDER BY rowid LIMIT 1", (slug,)
             ).fetchone()
+            if EMBED_SCOPE in scope and len(scope) > 1:
+                raise ValueError("scope %s stands alone" % EMBED_SCOPE)
+            if row and (EMBED_SCOPE in json.loads(row["scope"])) != (EMBED_SCOPE in scope):
+                raise ValueError("%s already has a live token of another kind:"
+                                 " revoke it first" % slug)
             if row:
                 if name is not None or role is not None:
                     self.conn.execute(
@@ -290,8 +303,7 @@ class HiveStore:
             self.conn.execute(
                 "INSERT INTO tokens (token, slug, scope, revoked, created,"
                 " name, role) VALUES (?, ?, ?, 0, ?, ?, ?)",
-                (token, slug, json.dumps(list(scope)), time.time(), name,
-                 role))
+                (token, slug, json.dumps(scope), time.time(), name, role))
             self.conn.commit()
             return token
 
@@ -325,6 +337,25 @@ class HiveStore:
         if not row:
             return None
         return {"slug": row["slug"], "scope": set(json.loads(row["scope"]))}
+
+    def embed_call(self, slug, verb, body):
+        """An app's call to its embedded cousin: the store lives in
+        <root>/shared/hive, the cousin under that same root."""
+        from cousin_lib.runner import embed_door
+        return embed_door.forward(self.path.parent.parent, slug, verb, body)
+
+    def embed_key(self, slug):
+        """Whether an app may hold this embedded cousin now: a live key."""
+        token = self.token_for(slug)
+        return bool(token) and EMBED_SCOPE in self.resolve(token)["scope"]
+
+    def drop_embed_key(self, slug):
+        """End an embedded cousin's key: 401 from the next call. How many."""
+        with self._lock:
+            cur = self.conn.execute("DELETE FROM tokens WHERE slug=? AND scope=?",
+                                    (slug, json.dumps([EMBED_SCOPE])))
+            self.conn.commit()
+            return cur.rowcount
 
     def token_for(self, slug):
         """The slug's live token, or None. Used by the console to
@@ -405,13 +436,15 @@ class HiveStore:
     def nodes(self):
         """Every node the queen knows: each checked-in node, plus each
         slug with a token and no node row yet ("built, not checked
-        in"). Rows carry token state (live / revoked), never a token."""
+        in"). Rows carry token state (live / revoked), never a token. An
+        embedded cousin's key is no node's."""
         with self._lock:
             node_rows = {r["slug"]: dict(r) for r in self.conn.execute(
                 "SELECT * FROM nodes ORDER BY slug")}
             token_rows = self.conn.execute(
                 "SELECT slug, COALESCE(revoked, 0) AS revoked, created,"
-                " name, role FROM tokens ORDER BY rowid").fetchall()
+                " name, role FROM tokens WHERE scope != ? ORDER BY rowid",
+                (json.dumps([EMBED_SCOPE]),)).fetchall()
         tokens = {}
         for r in token_rows:
             entry = tokens.setdefault(r["slug"], {
@@ -595,6 +628,16 @@ class HiveStore:
 
 # ---- the route logic, shared by every queen host ---------------------------
 
+def drop_embed_key(root, slug):
+    """`HiveStore.drop_embed_key` on an install that may have no hive: the
+    store is never created for it."""
+    folder = Path(root) / "shared" / "hive"
+    if not (folder / "hive.db").is_file():
+        return 0
+    with contextlib.closing(HiveStore(folder)) as store:
+        return store.drop_embed_key(slug)
+
+
 class QueenContext:
     """What `handle_request` needs besides the request: the store,
     the checkin period it hands to nodes, the embedder (a callable
@@ -603,12 +646,15 @@ class QueenContext:
     and an optional `on_checkin(slug, previous_last_seen)` hook the
     console uses to push a card update, and `tell_home(slug, body) ->
     (status, payload)`, the delivery of a node's tell-home (None: the
-    route answers 404, no home cousin is configured)."""
+    route answers 404, no home cousin is configured), and `embed(slug,
+    verb, body) -> (status, payload)`, an app's call to its embedded
+    cousin's runner (default: the runner under the store's own root)."""
 
     def __init__(self, store, *, checkin_seconds=DEFAULT_CHECKIN_SECONDS,
                  embedder=None, min_score=None, on_checkin=None,
-                 embed_in_background=True, tell_home=None):
+                 embed_in_background=True, tell_home=None, embed=None):
         self.store = store
+        self.embed = embed or store.embed_call
         self.tell_home = tell_home
         self.checkin_seconds = checkin_seconds
         self.embedder = embedder or (lambda: None)
@@ -638,6 +684,10 @@ def handle_request(ctx, method, path, query_string, headers, raw_body,
     if identity is None:
         return 401, {"error": "unauthorized"}
     slug = identity["slug"]
+    embedded = path.startswith(EMBED_PATH)
+    if embedded != (EMBED_SCOPE in identity["scope"]):
+        return 403, {"error": "this token runs an embedded cousin: %s only" % EMBED_PATH
+                     if not embedded else "this token does not run an embedded cousin"}
     query = urllib.parse.parse_qs(query_string or "")
     if method == "GET":
         if path == "/hive/inbox":
@@ -682,6 +732,8 @@ def handle_request(ctx, method, path, query_string, headers, raw_body,
         return 400, {"error": "malformed JSON"}
     if not isinstance(body, dict):
         return 400, {"error": "JSON body must be an object"}
+    if embedded:
+        return ctx.embed(slug, path[len(EMBED_PATH):], body)
     if path == "/hive/msg":
         to, msg_id, text = body.get("to"), body.get("id"), body.get("body")
         if not isinstance(to, str) or not to or not isinstance(
@@ -1072,7 +1124,9 @@ def hive_main(argv=None):
     sub = parser.add_subparsers(dest="cmd", required=True)
     m = sub.add_parser("mint")
     m.add_argument("slug")
-    m.add_argument("--scope", default="own,shared")
+    m.add_argument("--scope", default="own,shared",
+                   help="own,shared for a node; embed for the app that runs an"
+                        " embedded cousin")
     s = sub.add_parser("serve")
     s.add_argument("--host", default="0.0.0.0")
     s.add_argument("--port", type=int, default=8101)
@@ -1111,8 +1165,12 @@ def hive_main(argv=None):
     args = parser.parse_args(argv)
     try:
         if args.cmd == "mint":
-            with contextlib.closing(_store_from_env()) as store:
-                token = store.mint_token(args.slug, scope=args.scope.split(","))
+            try:
+                with contextlib.closing(_store_from_env()) as store:
+                    token = store.mint_token(args.slug, scope=args.scope.split(","))
+            except ValueError as err:
+                print("cousin-hive: %s" % err, file=sys.stderr)
+                return 1
             print(token)
             return 0
         if args.cmd == "revoke":

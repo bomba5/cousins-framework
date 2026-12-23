@@ -47,7 +47,7 @@ cousin-chat send kestrel "the deploy is green"
 to start (and refuses each message the same way), and start, stop, [flip](glossary.md#flip) and
 reincarnate refuse it; the console's start and stop answer 409. A
 [worker](glossary.md#worker) (`[cousin] type = "worker"`) has no session to deliver to either.
-The runner kinds are `sdk`, `tmux`, `opencode` and `fake`
+The runner kinds are `sdk`, `tmux`, `opencode`, `embedded` and `fake`
 ([runners](reference/runners.md)).
 
 What a cousin keeps, all under its home:

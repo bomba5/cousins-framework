@@ -22,7 +22,7 @@ import unittest
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BRANCH = re.compile(r"RUNNER_KINDS|runner_lane\(|InboxBackend\)|_runner_kind\(|_is_runner\("
                     r"|runner_cousins\(|_lane_homes\(|lane_refusal\(|RefusedBackend")
-LITERAL = re.compile(r"""(runner"\)|_runner_kind\([^)]*\))\s*[!=]=\s*["'](sdk|fake|opencode|tmux)["']""")
+LITERAL = re.compile(r"""(runner"\)|_runner_kind\([^)]*\))\s*[!=]=\s*["'](sdk|fake|opencode|tmux|embedded)["']""")
 # check's config_mismatches compares a migrated cousin's [agent] with its
 # 1.x [runtime]: it goes with the legacy migration (not in the slim
 # 2.0.0, which keeps that code unreached)
@@ -73,7 +73,7 @@ SITES = (
     ('cousin_lib/console/tokens.py', 'limit = cost_cap.limit_of(home) if _runner_kind(home) in lanes else 0.0', 'kinds'),
     ('cousin_lib/delivery.py', 'A cousin whose `[agent] runner` names a runner kind (`RUNNER_KINDS`)', 'kinds'),
     ('cousin_lib/delivery.py', '`failed`, and `lane_refusal(home)` is the one line every entry point', 'refusal'),
-    ('cousin_lib/delivery.py', 'RUNNER_KINDS = ("sdk", "fake", "opencode", "tmux")', 'kinds'),
+    ('cousin_lib/delivery.py', 'RUNNER_KINDS = ("sdk", "fake", "opencode", "tmux", "embedded")', 'kinds'),
     ('cousin_lib/delivery.py', 'def _runner_kind(home):', 'kinds'),
     ('cousin_lib/delivery.py', 'def lane_refusal(home):', 'refusal'),
     ('cousin_lib/identity_lint.py', 'MODEL_LANES = tuple(k for k in delivery.RUNNER_KINDS if k != "fake")', 'kinds'),
@@ -116,6 +116,7 @@ SITES = (
     ('cousin_lib/runner/contract_table.py', '# runner kind -> "module:Class"; every kind in delivery.RUNNER_KINDS has one', 'kinds'),
     ('cousin_lib/runner/contract_table.py', 'def cells(kinds=RUNNER_KINDS):', 'kinds'),
     ('cousin_lib/runner/contract_table.py', 'def render(kinds=RUNNER_KINDS):', 'kinds'),
+    ('cousin_lib/runner/embed_door.py', 'return agent.get("runner") == "embedded"', 'kinds'),
     ('cousin_lib/runner/main.py', 'from cousin_lib.delivery import RUNNER_KINDS, lane_refusal', 'kinds'),
     ('cousin_lib/runner/main.py', 'KINDS = RUNNER_KINDS      # the runners runner_for builds, one list (delivery)', 'kinds'),
     ('cousin_lib/runner/main.py', 'raise RunnerError(lane_refusal(home))', 'refusal'),

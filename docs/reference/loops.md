@@ -179,7 +179,7 @@ The new hash and output are stored only once the delivery is stored, like every 
 
 **What doesn't run it.** A manual fire, a `<name>.ready` trigger file and the console's fire button send the prompt as written. They don't run the script, and they don't touch the stored output. The context heartbeat does not change.
 
-**Every [lane](../glossary.md#lane).** The daemon decides before anything reaches the cousin. So the `sdk`, `tmux`, `opencode` and `fake` [kinds](../glossary.md#kind) all get the same deliveries. A [worker](../glossary.md#worker) cousin's loop runs its job only on a change, with the block after the prompt in `{prompt}`. Starting the job stores the new output.
+**Every [lane](../glossary.md#lane).** The daemon decides before anything reaches the cousin. So the `sdk`, `tmux`, `opencode`, `embedded` and `fake` [kinds](../glossary.md#kind) all get the same deliveries. A [worker](../glossary.md#worker) cousin's loop runs its job only on a change, with the block after the prompt in `{prompt}`. Starting the job stores the new output.
 
 **What is stored.** `data/loops-state.json` keeps an entry per `slug|loop` under `monitor`:
 

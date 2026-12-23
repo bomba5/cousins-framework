@@ -589,7 +589,7 @@ Token use per cousin per day for the last 14 days (UTC), read from the harness t
 
 `cost_usd` is the day's sum of `cost_usd` in the cousin's `data/usage.db`, in US dollars (`0.0` on a day with no usage); on a login it is the API-equivalent price the Agent SDK reports, an estimate. It is null for a cousin whose runner writes no `usage.db` (the `tmux` kind, a cousin read from transcripts): those carry tokens, no dollars. `cap` is the cousin's [daily cost cap](../configuration.md#agent-daily_cost_cap_usd): `limit` the `[agent] daily_cost_cap_usd` in force, null when it is off or the cousin's lane does not read it; `spent_today` the current UTC day's sum, the figure the cap is checked against, null for a cousin with no dollar measure. A dreaming pass and any other side session that writes no `usage.db` row are in neither.
 
-Each cousin also carries `cache`: the prompt-cache hit rate, `cache_read / (cache_read + cache_creation + input)` from the usage the model reported, `{"rate": <the 14 days>, "days": [{"day", "read", "creation", "input", "rate"}]}`, one row per day oldest first. `rate` is null when the window (or the day) holds no usage; a result that carried no usage adds nothing to either side, so it is left out rather than counted as a miss. A runner cousin on `[agent] runner = "sdk"` or `"opencode"` is read from its own `data/usage.db` only, with no transcript seam needed (an opencode cousin's rows, lane `opencode`, are the tokens its provider reported and the cost opencode reported for them).
+Each cousin also carries `cache`: the prompt-cache hit rate, `cache_read / (cache_read + cache_creation + input)` from the usage the model reported, `{"rate": <the 14 days>, "days": [{"day", "read", "creation", "input", "rate"}]}`, one row per day oldest first. `rate` is null when the window (or the day) holds no usage; a result that carried no usage adds nothing to either side, so it is left out rather than counted as a miss. A runner cousin on `[agent] runner = "sdk"`, `"opencode"` or `"embedded"` is read from its own `data/usage.db` only, with no transcript seam needed (an opencode cousin's rows, lane `opencode`, are the tokens its provider reported and the cost opencode reported for them).
 
 It needs `transcripts_dir` in `config/harness.toml`. Every transcript in the cousin's transcripts directory touched in the window is read, its sessions (a cousin that flips daily has one per day) and their subagents, and each message counts once (the harness writes one line per content block, each repeating the usage). The total adds input, output, cache read and cache creation tokens. Without the config: `{"available": false, "reason": "...", "cousins": []}`. The transcripts are read incrementally, so the first call after a console start is the slow one.
 
@@ -1298,6 +1298,22 @@ Takes `[standby]` out of `cousin.toml`. `200 {"ok": true, "mirror": "<target>:<f
 ### `GET /api/system/standbys/<slug>/op`
 
 `{"ok": true, "op"}`: the promote running or last run for that mirror, or null.
+
+### `GET /api/cousins/<slug>/embed`
+
+For an [embedded cousin](runners.md#the-embedded-kind): `{"hive", "queen", "key", "app"}`: whether the hive is on, its public URL, whether a key exists (never the key), and what its runner says of the program: `{"connected", "app"?, "since"?, "silent_s"?, "turn", "state", "session", "waiting"}`, or null when the runner is not running. `409` for a cousin of another kind.
+
+### `POST /api/cousins/<slug>/embed/key`
+
+`{"replace"?: false}`: make the key a program opens the cousin with. `201 {"ok": true, "slug", "key", "queen", "command"}`, the only answer that ever holds it; `command` runs the shipped program. `409` when there is one already (send `replace` to end it: its program gets `401` from its next call), or when the hive is off.
+
+### `DELETE /api/cousins/<slug>/embed/key`
+
+End the key. `200`; `404` when there was none.
+
+### `GET /api/embed/client`
+
+The program, `cousin_embed.py`, as a download.
 
 ### `GET /api/system/config`
 

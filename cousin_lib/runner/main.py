@@ -347,6 +347,14 @@ def runner_for(home, *, kind=None):
             raise RunnerError(str(exc))
         return TmuxRunner(home, account=account, model=agent.get("model"),
                           effort=effort_of(agent), policy=policy, env_allow=env_allow)
+    if kind == "embedded":
+        if side:
+            raise RunnerError("[agent.sessions] maps %s to \"own\", but side sessions need"
+                              " runner = \"sdk\"" % ", ".join(side))
+        # no preflight: the model and its login are the app's
+        from cousin_lib.runner.embedded import EmbeddedRunner
+        effort_of(agent)
+        return EmbeddedRunner(home, policy=policy)
     if kind == "opencode":
         if side:
             raise RunnerError("[agent.sessions] maps %s to \"own\", but side sessions need"

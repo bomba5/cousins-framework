@@ -129,7 +129,7 @@ ARGUMENT_COMMANDS = ("tee", "rm", "unlink", "truncate", "chmod", "chown",
 # only by the sdk lane's PreToolUse callback (runner.hooks.gate). The
 # runner says so at start (runner.main), so the gap is named where it
 # starts to matter and not only in docs/memory.md.
-UNGATED_KINDS = ("opencode", "tmux")
+UNGATED_KINDS = ("opencode", "tmux", "embedded")
 
 
 def lane_warning(kind):

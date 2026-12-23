@@ -84,7 +84,8 @@ never changes.
 A row that arrives while a turn runs is either folded into that turn (written
 into it at once and closed by the same result) or kept for a turn of its own.
 The rule is `base.FOLDED_KINDS`, the same on every runner that [folds](../glossary.md#fold) (`sdk`,
-`opencode`, `fake`). The `tmux` kind folds nothing (`midturn_fold` is
+`opencode`, `fake`, and `embedded` when its app says it can take a message
+mid-turn). The `tmux` kind folds nothing (`midturn_fold` is
 DECLARED): the pane's CLI queues typed input to the turn's end or interrupts,
 never folds, so every row, an operator's or a peer's included, is claimed at
 idle and waits for the running turn to end. On that kind the operator's
@@ -235,6 +236,7 @@ and `opencode` kinds do not write it. The System page's tool faults tab reads it
 | `fake` | none: a scripted turn that answers at once | none needed | tests, demos and the Docker exit checks: the whole lane (inbox, stream, [supervisor](../glossary.md#supervisor)) with no model |
 | `opencode` | `opencode serve`, driven over HTTP and its event stream (`OpencodeRunner`) | `opencode`, `openrouter` (as the one provider `openrouter`) | another provider's models on its own API key, or a local OpenAI-compatible model. Never a Claude subscription |
 | `tmux` | the host's interactive Claude Code CLI in a tmux pane on the framework's own socket (`run/tmux.sock`), driven by `TmuxRunner`; the CLI's transcript is the source of truth, its hooks only wake the runner | `claude-login` (and `host`) only | the fallback if Agent SDK usage moves off subscription limits. It cannot fold a message into a running turn (`midturn_fold`) |
+| `embedded` | none here: a program on any machine runs the model and takes the turns over the [hive](../remote-cousins.md) (`EmbeddedRunner`) | the program's own login; the account here (a Claude one) pays only for [dreaming](../memory.md#dreaming) and a skill's trigger test | a cousin inside another app: home, memory, tools and chat on this machine, the model in the app ([the embedded kind](#the-embedded-kind)) |
 
 `sdk` and `tmux` on a `claude-login` or `claude-token` account run on a Claude
 subscription, which Anthropic's terms do not clearly allow for a product like
@@ -313,11 +315,13 @@ the CLI's own MCP status names the tools only).
   Docker, the default image carries the `opencode` binary (the slim image,
   `compose.slim.yml`, does not; see [install](../install.md)); on a bare host, put the `opencode` binary on
   `PATH` or name it in `[agent] opencode_bin`.
+- `runner = "embedded"` for a cousin that lives in a program of yours, on this
+  machine or another ([the embedded kind](#the-embedded-kind)).
 - `runner = "fake"` only to exercise the lane itself.
 
-The lanes do not mix: an `opencode` cousin on a Claude account, or an `sdk`
-or `fake` cousin on an `opencode` account, is refused at start (exit 2), and
-so is an `opencode`, `fake` or `tmux` cousin with `[agent.sessions]` mapping a
+The lanes do not mix: an `opencode` cousin on a Claude account, or an `sdk`,
+`fake` or `embedded` cousin on an `opencode` account, is refused at start (exit 2), and
+so is an `opencode`, `fake`, `tmux` or `embedded` cousin with `[agent.sessions]` mapping a
 kind to `"own"` (side sessions are the `sdk` kind's).
 
 **The opencode lane never carries Claude subscription traffic.** No
@@ -359,29 +363,29 @@ not DECLARED against every kind (`tests/runner/contract/test_<kind>.py`; the
 so an IMPLEMENTED or PLUGIN cell is one the suite enforces.
 
 <!-- contract-table:begin (python3 -m cousin_lib.runner.contract_table --write) -->
-| item | what the suite proves | `sdk` | `fake` | `opencode` | `tmux` |
-|---|---|---|---|---|---|
-| `enqueue_receipt` | `enqueue` answers a `Receipt` with an inbox id, outcome `queued` | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
-| `priority_order` | queued rows run in priority order: operator, then schedule, then loop | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
-| `consume_after_start` | a row put while the runner is stopped runs after `start()` | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
-| `interrupt_ends_turn` | `interrupt()` ends the running turn; the runner is idle again | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
-| `turn_events` | every turn emits `turn_start`, then `tool`, then `result` | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
-| `unsupported_list` | `unsupported()` names contract items only | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
-| `midturn_fold` | an operator or peer message put mid-turn is closed by the same `result` | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | DECLARED |
-| `outcome_delivered` | a finished turn closes its row `delivered` | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
-| `outcome_failed` | a failed turn closes its row `failed`, the result an error | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
-| `outcome_interrupted` | an interrupted turn's row is `delivered` (the model had it) | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
-| `failure_recovers` | after a failure (`errored`, then `idle`) the next row runs | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
-| `stop_ends_turn` | `stop()` during a turn ends it within its timeout | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
-| `loop_waits` | a loop row put mid-turn waits for a turn of its own | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
-| `state_events` | every state transition is a `state` event, in order | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
-| `events_after` | `events(after=n)` resumes exactly after event `n` | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
-| `interrupt_idle_false` | `interrupt()` with no turn running answers False | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
-| `enqueue_type_error` | `enqueue` refuses anything but an `Item` (TypeError) | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
-| `rollover_shape` | `rollover()` answers `{ok, reason}` | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
-| `rollover_generation` | a rollover moves the generation and loses no row | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
-| `interrupt_row` | an `interrupt` inbox row ends the live turn and is `delivered` | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
-| `interrupt_row_idle` | an `interrupt` row with no turn running is `failed`, never a turn | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
+| item | what the suite proves | `sdk` | `fake` | `opencode` | `tmux` | `embedded` |
+|---|---|---|---|---|---|---|
+| `enqueue_receipt` | `enqueue` answers a `Receipt` with an inbox id, outcome `queued` | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
+| `priority_order` | queued rows run in priority order: operator, then schedule, then loop | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
+| `consume_after_start` | a row put while the runner is stopped runs after `start()` | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
+| `interrupt_ends_turn` | `interrupt()` ends the running turn; the runner is idle again | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
+| `turn_events` | every turn emits `turn_start`, then `tool`, then `result` | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
+| `unsupported_list` | `unsupported()` names contract items only | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
+| `midturn_fold` | an operator or peer message put mid-turn is closed by the same `result` | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | DECLARED | IMPLEMENTED |
+| `outcome_delivered` | a finished turn closes its row `delivered` | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
+| `outcome_failed` | a failed turn closes its row `failed`, the result an error | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
+| `outcome_interrupted` | an interrupted turn's row is `delivered` (the model had it) | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
+| `failure_recovers` | after a failure (`errored`, then `idle`) the next row runs | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
+| `stop_ends_turn` | `stop()` during a turn ends it within its timeout | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
+| `loop_waits` | a loop row put mid-turn waits for a turn of its own | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
+| `state_events` | every state transition is a `state` event, in order | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
+| `events_after` | `events(after=n)` resumes exactly after event `n` | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
+| `interrupt_idle_false` | `interrupt()` with no turn running answers False | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
+| `enqueue_type_error` | `enqueue` refuses anything but an `Item` (TypeError) | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
+| `rollover_shape` | `rollover()` answers `{ok, reason}` | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
+| `rollover_generation` | a rollover moves the generation and loses no row | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
+| `interrupt_row` | an `interrupt` inbox row ends the live turn and is `delivered` | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
+| `interrupt_row_idle` | an `interrupt` row with no turn running is `failed`, never a turn | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED | IMPLEMENTED |
 <!-- contract-table:end -->
 
 `midturn_fold` on `opencode` is measured, not assumed: a prompt sent while a
@@ -705,3 +709,130 @@ above. Each is stated, none is hidden, and none is a contract item except
   typed again; when the CLI takes the copy under the old nonce, the runner
   says so as a `duplicate_delivery` event. Both need a pane whose pid read
   as none.
+
+## The embedded kind
+
+A regular cousin whose model runs inside a program of yours: a game, a desk
+gadget, a page's backend. The cousin's home stays on the console machine, with
+its memory, inbox, loops, meetings, decisions, handoffs and chat, and the
+framework's tools run there. The program holds the model and nothing else. It
+only calls out, over the [hive](../remote-cousins.md), so it can sit behind a
+router. (A [node](../remote-cousins.md) is the lighter thing: one file with a
+chat and a shared notes table, no home here.)
+
+### Set one up
+
+1. Turn the hive on (`config/hive.toml`, [remote cousins](../remote-cousins.md)).
+2. Spawn the cousin with the lane `embedded` (the console's spawn dialog, or
+   `cousin-spawn <slug> --runner embedded ...`), and start it.
+3. On the cousin's page, the **app** panel: make a key. It is shown once.
+   (`cousin-hive mint <slug> --scope embed` prints the same key.)
+4. On the program's machine, save the key in a file only you can read, take
+   the program from the same panel (`templates/embed/cousin_embed.py`), and run
+   it with Claude logged in there:
+
+```sh
+pip install claude-agent-sdk
+python3 cousin_embed.py --queen https://console.example:8600 \
+    --token-file cousin.token --app greenhouse
+```
+
+That is a whole cousin, with Claude on that machine's login. To put it inside
+your own program, import the same file. This one says a line to the cousin and
+prints what it answers:
+
+```python
+import threading
+from cousin_embed import AgentSdkBrain, Cousin
+
+def answered(text, turn):                  # on the thread of run(), at the end of each such turn
+    print(turn.thread, turn.lines, text or "no answer: %s" % turn.error)
+
+brain = AgentSdkBrain(servers={"pumps": my_mcp_server})   # your program's tools beside the cousin's
+cousin = Cousin("https://console.example:8600", token, "greenhouse", state="cousin.json",
+                tool_prefix=AgentSdkBrain.PREFIX, on_answer=answered)
+stop = threading.Event()
+app = threading.Thread(target=cousin.run, args=(brain, stop))      # until `stop` is set
+app.start()
+
+while app.is_alive() and not cousin.connected:     # it ends by itself when the console says no
+    stop.wait(0.5)
+line = cousin.say("the pump on bed 3 stopped", sender="pump watch", room="bed-3")
+```
+
+- `say` raises `Away` while the cousin is not connected: keep the line and try
+  again later.
+- `on_answer(text, turn)` gets what the cousin said to your program. `turn.lines`
+  holds the numbers `say` returned for the lines it answers, and `turn.thread`
+  is `channel:greenhouse/bed-3`. `text` is what the cousin wrote after its last
+  tool: `""` when it wrote nothing, None when the turn failed (`turn.error`) or
+  was interrupted.
+- `room` keeps conversations apart, one per bed, player or visitor. Without it
+  they share `channel:greenhouse`.
+- `cousin.run` comes back by itself when either side restarts. It raises
+  `Refused` when asking again is no use: a removed key, a wrong name, another
+  program that holds the cousin.
+- A model that can't be started fails no message: the program says why in its log
+  and on the console, waits half a minute and tries again.
+
+`cousin_embed.py` itself needs Python 3.11 and nothing else; `AgentSdkBrain`
+needs the Agent SDK (`pip install claude-agent-sdk`). For another model, write a
+class with `start`, `ask` and `interrupt` in its place: `Brain` in that file says
+what each one gets and returns. A program in another language speaks
+[the protocol](hive-api.md#embedded-cousins).
+
+### What to expect
+
+- **One program at a time.** It holds the cousin while it is heard from, at
+  least every 90 seconds. A second one is refused while the first is alive. After
+  a crash the next one waits until those 90 seconds are over, then takes it.
+- **A line of your program waits its turn.** While the cousin answers somebody
+  else, a line from `say` is not mixed in: it gets a turn of its own afterwards.
+  Only a line for the conversation that is running joins it. (A person's chat
+  message does join a running turn, as on `sdk`.)
+- **No program, no turns.** Messages wait in the inbox, in order, and the panel
+  says how many. A rollover waits too: only the model can write its handoff.
+- **A program that dies in a turn** has the turn's messages put back once, each
+  with a line that says it was already being answered. If that happens again
+  they fail, so one message cannot kill the program for ever. A handoff that it
+  dies in twice becomes an emergency one, written from what the runner knows.
+  Only a turn it had taken counts: a program that dies at its start, while the
+  model loads, costs no message however often it does.
+- **A restart costs no message.** When the cousin's runner stops in a turn, or
+  you stop the program, the turn's messages come again with the same line, as
+  often as it takes. A message that somebody interrupted does not come again.
+- **It goes on where it was.** With `state`, a program that starts again
+  resumes its model session. Without the session the cousin starts a new one
+  from the state digest, as after any lost session.
+- **Rollovers** come from the context use the program reports, at the same
+  `rollover_at_percent`. A brain that reports none is never rolled over by
+  pressure; the console's button and `flip_at` still work.
+- **The cost cap** (`daily_cost_cap_usd`) counts the `cost_usd` the program reports, with
+  or without token counts beside it. A brain that reports no cost is not capped.
+- **`policy.toml` decides on the program's tools too**, when the brain asks.
+  `AgentSdkBrain` asks before each one and takes no answer as a no. Your own
+  brain must call `turn.may(...)`: nothing here can stop a tool it does not ask
+  about. `ask` is enforced as deny.
+- **The key is that one cousin's.** It opens `/hive/embed/` and no other hive
+  route. Change or remove it in the panel and the program is cut off at its next
+  call. A dismissed cousin's key ends with it.
+
+### Known gaps on embedded
+
+- The home's `.mcp.json` servers, [plugin](../plugins.md) tools and
+  [skills](skills.md) do not reach the program: it gets the framework's tools,
+  and brings its own.
+- The [memory perimeter](../memory.md#the-perimeter) is not on a tool gate: a
+  program that runs on the console machine can write what its own tools can
+  reach. The framework's own memory writers still refuse. The runner says so at
+  every start: a `no perimeter on this lane` line on stderr and a `system`
+  `perimeter` event.
+- Memory is what the cousin writes with its tools: the session is the program's,
+  so no turn is mined for memories and the review gate does not run after one.
+- A file a tool names (a picture for `reply`) is a file on the console machine.
+  Pictures people send do travel to the model, up to 3.7 MB each.
+- `cousin-migrate` does not move an existing cousin to or from this kind. Stop
+  it, set `[agent] runner` in its `cousin.toml` and start it: it begins a new
+  session from its digest.
+- The per-turn extras of the `sdk` kind (the skills hint, the note that memory
+  changed during a session) are not sent.

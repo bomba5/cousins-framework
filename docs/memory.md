@@ -340,7 +340,7 @@ they name. A Bash command is checked on its write targets as written
 arguments of `tee`, `rm`, `unlink`, `truncate`, `chmod`, `chown`, `shred`
 and `touch`, `sed -i` files and `dd of=`, in each command of a chain), so
 a path behind a variable, a glob, `find -exec` or a relative `cd` is not
-seen: that half is best-effort. The `opencode` and `tmux` lanes have no
+seen: that half is best-effort. The `opencode`, `tmux` and `embedded` lanes have no
 such gate, and their runner says so at every start: a `no perimeter on
 this lane` line on stderr and a `system` `perimeter` event on the
 [stream](glossary.md#stream).
@@ -364,7 +364,7 @@ written out literally; a variable, a glob, `find -exec` or a relative
 and the cousin's own judgement do. Every cousin runs as the same OS user,
 so the operating system separates none of them.
 
-| Path | Read, any lane | `sdk` primary session: write | `sdk` subagent: write by tool | `sdk` subagent: write by Bash | `opencode`, `tmux`: write |
+| Path | Read, any lane | `sdk` primary session: write | `sdk` subagent: write by tool | `sdk` subagent: write by Bash | `opencode`, `tmux`, `embedded`: write |
 |---|---|---|---|---|---|
 | Its own home (files, memory, notes) | Policy | Policy | Policy | Policy | Policy |
 | Its own configuration (`policy.toml`, `cousin.toml`, `.mcp.json`, `mcp-registry.toml`, `chat-hooks.json`, `.claude/`) | Policy | Policy | Refused | Best-effort | Policy |
@@ -382,7 +382,7 @@ from doing so; closing that needs a separate OS user per cousin (designed,
 not built). **The primary session is never gated**, only its subagents
 are; a `policy.toml` `deny_bash_patterns` rule or `deny_tools`, and the
 framework's own command rules (the git hook bypasses, on the `sdk` and
-`opencode` kinds), are what narrow the primary session. **On `opencode` and `tmux` everything is
+`opencode` kinds), are what narrow the primary session. **On `opencode`, `tmux` and `embedded` everything is
 policy**, and their runner says so at every start. What keeps other users
 on the host out is real: homes are created 0700 and the [supervisor](glossary.md#supervisor) runs
 everything under umask 077.
@@ -1181,8 +1181,8 @@ when the runner stopped first). The reviewing model may keep an entry recorded a
 operator level but never drop one: a drop cannot be undone, so that
 drop is yours, and the entry stays held until you give it. Anything the review did not settle stays
 held for `cousin-memory review`; a later start of the runner offers it to
-the reviewer once more. On the `tmux` and `opencode` kinds nothing runs
-the gate after a turn.
+the reviewer once more. On the `tmux`, `opencode` and `embedded` kinds nothing
+runs the gate after a turn.
 
 ### Proactive recall in chat
 

@@ -79,6 +79,18 @@ class TestOpencodeLane(Fleet):
         self.assertEqual(tokens.series(self.server, home)[-1]["total"], 105)
 
 
+class TestEmbeddedLane(Fleet):
+    def test_what_the_program_reported_is_read_with_its_dollars_and_no_seam(self):
+        home = self._cousin("testa", "embedded")
+        usage.record(home, client_id="c", session_id="s",
+                     result={"usage": _usage(10, 90, 0), "total_cost_usd": 0.25}, lane="embedded")
+        self.assertEqual(tokens.availability(self.root), (True, ""))
+        self.assertTrue(tokens.measures_cost(home))
+        self.assertEqual(tokens.cache_days(self.server, home)[_today()]["rate"], 0.9)
+        today = tokens.day_totals(self.server, home)[_today()]
+        self.assertEqual((today["total"], today["cost_usd"]), (105, 0.25))
+
+
 class TestTmuxLane(Fleet):
     def test_the_transcripts_usage_gives_the_same_rate(self):
         (self.root / "config" / "harness.toml").write_text(

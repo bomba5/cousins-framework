@@ -3,6 +3,23 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.31.0 - 2026-12-23
+
+### Added
+
+- **A cousin inside your own program.** The new runner kind `embedded` is a
+  regular cousin (home, memory, tools, chat, loops, handoffs) whose model runs
+  in a program on any machine. The program calls out over the hive with a key of
+  its own and takes one turn at a time. A restart of either side loses no message,
+  and a program that comes back goes on in its session. `templates/embed/cousin_embed.py`
+  is that program with Claude through the Agent SDK, on its machine's own login,
+  and the library to put a cousin in yours, with any model. The console has the
+  lane in the spawn dialog and the key, the state and the file in the cousin's
+  app panel. See [runners](docs/reference/runners.md#the-embedded-kind) and, for
+  the protocol, the [hive API](docs/reference/hive-api.md#embedded-cousins).
+- Hive tokens have a third scope, `embed`: one cousin's program, and no other
+  hive route. A dismissed cousin's key ends with it.
+
 ## 4.30.0 - 2026-12-23
 
 ### Added

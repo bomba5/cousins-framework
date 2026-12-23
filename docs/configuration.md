@@ -442,7 +442,7 @@ Top-level keys:
 
 | key | default | meaning |
 |---|---|---|
-| `transcripts_dir` | none | where the harness writes session transcripts for a cousin. A path template, see below. Read by `cousin-cache-audit`, and by the console's token counts for a cousin whose kind keeps no usage of its own (an `sdk` or `opencode` cousin's come from its `data/usage.db`, a `tmux` cousin's from its pane's own transcripts). A runner mines its own session store after every turn and does not read this. |
+| `transcripts_dir` | none | where the harness writes session transcripts for a cousin. A path template, see below. Read by `cousin-cache-audit`, and by the console's token counts for a cousin whose kind keeps no usage of its own (an `sdk`, `opencode` or `embedded` cousin's come from its `data/usage.db`, a `tmux` cousin's from its pane's own transcripts). A runner mines its own session store after every turn and does not read this. |
 | `auto_memory_dir` | none | the harness's own memory directory for a cousin. When set, it becomes the `harness` collection in `cousin-memory search`. |
 | `mcp_logs_dir` | Claude Code's `~/.cache/claude-cli-nodejs/{home_encoded}/mcp-logs-{server}` | where the harness writes a log per session per MCP server. `cousin-mcp --last-connection` and the console's `GET /api/cousins/<slug>/mcp/last-connection` read it for the reason a cousin's MCP server failed, which the harness itself does not report. |
 | `default_flip_at` | `04:00` | `"HH:MM"`, the daily [flip](glossary.md#flip) time for every cousin that does not set its own. `"never"` (or `"off"`, `"none"`, `"no"` or `""`, in any case) makes no flip the default. One time for the whole fleet is fine: the daemon fires at most one flip per tick. |
@@ -805,7 +805,7 @@ ignores it. Setup steps are in [telegram](telegram.md).
 | `COUSIN_SLUG` | set by the framework for session hooks, chat hooks and the MCP server |
 | `COUSIN_FILTER_OVERRIDE` | `1` switches the outbound filter off for one command |
 | `COUSIN_SUPERVISED` | `1` in every process `cousin-supervisor` starts (with `PYTHONUNBUFFERED=1` and `FRAMEWORK_ROOT`); set by the [supervisor](glossary.md#supervisor), not by you. It is inherited by whatever those children launch in turn: on a bare host that includes the runners and the tmux kind's panes. Read by the console's restart route (beside systemd's `INVOCATION_ID`) and its supervisor-status route (`GET /api/system/supervisor`), both to report `supervised`; any non-empty value counts |
-| `COUSIN_DEFAULT_RUNNER` | `sdk`, `tmux`, `opencode` or `fake`: the runner kind a new cousin gets when `cousin-spawn --runner` (or the console's `runner`) is not given, written to its `[agent] runner`. Unset or empty: `sdk`. Any other value is refused before anything is created |
+| `COUSIN_DEFAULT_RUNNER` | `sdk`, `tmux`, `opencode`, `embedded` or `fake`: the runner kind a new cousin gets when `cousin-spawn --runner` (or the console's `runner`) is not given, written to its `[agent] runner`. Unset or empty: `sdk`. Any other value is refused before anything is created |
 | `COUSIN_DEFAULT_ACCOUNT` | the `[agent] account` a new runner cousin gets when `--account` is not given: `host` or one of `config/accounts.toml`'s (an unknown name is refused before anything is created). Used for every runner kind, and refused, also before anything is created, when the kind cannot run on it: a `claude-token` or `anthropic-key` account for a tmux cousin, anything but an `opencode` account for an opencode cousin, an `opencode` account for any other kind |
 | `COUSIN_OPENCODE_BIN` | the `opencode` binary an opencode cousin's runner starts when its `[agent] opencode_bin` is not set. The default image sets it to its pinned binary, `/opt/opencode/bin/opencode` (also on its `PATH`); unset (the slim image, a bare host): `opencode` on `PATH`. `cousin-account login <name> --provider <id> --method <label>` reads it too and needs an absolute path there: a relative one is refused |
 | `COUSIN_IMAGE_SRC` | read by the image's entrypoint only: where the framework sits in the image (default `/opt/framework`), the source of `templates/` and the `config/*.example` files. You do not set it in the image; it is there so the entrypoint can run on a host |
@@ -950,7 +950,8 @@ A standby takes the same files.
 ### [agent] runner
 
 `runner` names the cousin's runner kind: `sdk` (the default a new cousin
-gets), `tmux`, `opencode` or `fake`. `cousin-runner` builds that kind and
+gets), `tmux`, `opencode`, `embedded` (its model runs in [a program of
+yours](reference/runners.md#the-embedded-kind)) or `fake`. `cousin-runner` builds that kind and
 serves the cousin's [inbox](glossary.md#inbox); [runners](reference/runners.md)
 compares the kinds. Chat, schedules, loops and meetings all reach a cousin the
 same way: each producer hands its item to the delivery facade without waiting
@@ -982,7 +983,7 @@ process is this cousin's), and refuses the CLI's print-mode flags (`-p`,
 `--print`, `--output-format`, `--input-format`, `--strict-mcp-config`): the
 tmux kind's contract is an interactive pane, never a one-shot call.
 
-A cousin with no `runner`, a value that is not one of the four kinds, or a
+A cousin with no `runner`, a value that is not one of the five kinds, or a
 `cousin.toml` that does not parse is refused, with one line that says why
 (`delivery.lane_refusal`): every delivery to it is `failed`, it is never
 alive, it is never flipped, and `cousin-runner` refuses it, exit 2 (unless
@@ -1012,7 +1013,7 @@ exit 2; a missing secret file is let through as a login to do, see
 [accounts.toml](#accountstoml)). The terms risk of running a cousin on a login is the
 user's: see [Claude logins and Anthropic's terms](terms-risk.md).
 
-`cousin-spawn --runner sdk|fake|opencode|tmux [--account <name>]` (or the console's spawn
+`cousin-spawn --runner sdk|fake|opencode|tmux|embedded [--account <name>]` (or the console's spawn
 with `runner` and `account`) writes both keys when the cousin is created, and
 `COUSIN_DEFAULT_RUNNER` / `COUSIN_DEFAULT_ACCOUNT` supply them when the flags
 are left out (see [Environment variables](#environment-variables)); with
@@ -1067,8 +1068,8 @@ runner starts and stay as they are until it restarts, since each is part of
 the cached prompt; the runner's head `runner` stream event says what they are
 (`cli_extras`). A bad value is refused at runner start, exit 2.
 
-`rollover_at_percent` (number, default 80) applies to the `sdk` and `opencode`
-lanes only; the `tmux` kind has no automatic context-pressure rollover (only
+`rollover_at_percent` (number, default 80) applies to the `sdk`, `opencode` and
+`embedded` lanes only; the `tmux` kind has no automatic context-pressure rollover (only
 an explicit flip or the daily cadence moves it).
 It is the context percentage at which
 the runner rolls the cousin over at its next idle: it asks the model for its
@@ -1085,8 +1086,8 @@ the model does not write within 5 minutes becomes an emergency handoff built
 from the session transcript (the operator's last messages verbatim, then the
 session's tail) and marked `degraded_state: true`; the generation still ends.
 
-`reply_gate` (`true` or `false`, default `true`) applies to the `sdk` and
-`opencode` lanes; the `tmux` lane has no reply gate. When a turn that answers
+`reply_gate` (`true` or `false`, default `true`) applies to the `sdk`,
+`opencode` and `embedded` lanes; the `tmux` lane has no reply gate. When a turn that answers
 an operator or person [thread](glossary.md#thread) is about to end without a
 successful `reply` on that thread, the runner sends the model back once, in
 the same session and the same turn, with the reason: answer now with `reply`,
@@ -1251,7 +1252,7 @@ pass on demand whatever the setting.
 
 | key | default | meaning |
 |---|---|---|
-| `upkeep_alarm_percent` | `0` | `0` is off. A percent, 0-100: once an hour the loops daemon measures the cousin's last 7 days (`cousin-upkeep`), and when upkeep plus its own schedules and job notices is more than this share of a spend of at least $1, the `upkeep:<slug>` health row fails with the numbers. The `sdk`, `opencode` and `fake` lanes (the ones that write `usage.db`). Read from `cousin.toml` at each check, so a change needs no restart. Between two checks a failing row shows "not seen since" in `cousin-health`: that is the hourly cadence, not a check that stopped. The console's Tokens page marks a cousin over its alarm on its 7-day view (the alarm's own window). |
+| `upkeep_alarm_percent` | `0` | `0` is off. A percent, 0-100: once an hour the loops daemon measures the cousin's last 7 days (`cousin-upkeep`), and when upkeep plus its own schedules and job notices is more than this share of a spend of at least $1, the `upkeep:<slug>` health row fails with the numbers. The `sdk`, `opencode`, `embedded` and `fake` lanes (the ones that write `usage.db`). Read from `cousin.toml` at each check, so a change needs no restart. Between two checks a failing row shows "not seen since" in `cousin-health`: that is the hourly cadence, not a check that stopped. The console's Tokens page marks a cousin over its alarm on its 7-day view (the alarm's own window). |
 
 ### [agent] daily_cost_cap_usd
 
@@ -1260,7 +1261,7 @@ set it.
 
 | key | default | meaning |
 |---|---|---|
-| `daily_cost_cap_usd` | `0` | US dollars a UTC day; `0` is off. A number, `0` or more (the console refuses anything else); a value in `cousin.toml` that is not one reads as off, and the cousin's `cap:<slug>` health row says why. The `sdk`, `opencode` and `fake` lanes. |
+| `daily_cost_cap_usd` | `0` | US dollars a UTC day; `0` is off. A number, `0` or more (the console refuses anything else); a value in `cousin.toml` that is not one reads as off, and the cousin's `cap:<slug>` health row says why. The `sdk`, `opencode`, `embedded` and `fake` lanes. |
 
 The measure is the sum of `cost_usd` over the day's rows of the cousin's
 `data/usage.db`, the same figure the console's tokens view shows per day. On

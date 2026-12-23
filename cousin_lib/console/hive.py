@@ -162,7 +162,10 @@ def serve(handler, method, path, query, raw_body):
     except Exception as err:  # noqa: BLE001 - the wire needs a body
         status, payload = 500, {"error": "%s: %s"
                                          % (type(err).__name__, err)}
-    handler.send_json(status, payload)
+    try:
+        handler.send_json(status, payload)
+    except (BrokenPipeError, ConnectionResetError):
+        handler.close_connection = True     # it left while its call waited
 
 
 # ---- one-time archive downloads ------------------------------------------

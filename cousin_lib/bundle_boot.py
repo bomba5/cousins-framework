@@ -92,7 +92,7 @@ def lay_down(archive, manifest, root):
         if fw.get("origin"):
             run(["git", "-C", tree, "remote", "add", "origin", fw["origin"]],
                 "origin for later upgrades")
-        (tree / FIRST).touch()
+        (tree / FIRST).write_text(fw["commit"])
         os.rename(tree, root)
     try:
         environment(root)
@@ -101,15 +101,58 @@ def lay_down(archive, manifest, root):
         raise
 
 
-def environment(root):
+def head(root):
+    done = subprocess.run(["git", "-C", str(root), "rev-parse", "HEAD"], capture_output=True,
+                          text=True, check=False)
+    return done.stdout.strip() if done.returncode == 0 else None
+
+
+def untouched(root):
+    """An install this program laid down, with no cousin in it yet and
+    still at a commit it was given (4.29.0 left the mark empty): no
+    person's work."""
+    try:
+        given = (root / FIRST).read_text().split()
+    except OSError:
+        return False
+    return (not given or head(root) in given) and not any((root / "cousins").glob("*/cousin.toml"))
+
+
+def refresh(archive, manifest, root):
+    """Bring an untouched install to the file's commit (a standby's waits
+    for its promote), and finish a package install that stopped. Any other
+    one is its operator's to upgrade. The mark names both commits until the
+    packages are in too. They go into the environment that is there: when
+    they cannot be had, the old ones still work."""
+    commit, was, mark = manifest["framework"]["commit"], head(root), root / FIRST
+    if was != commit:
+        with tempfile.TemporaryDirectory(prefix=".cousin-bundle-", dir=root.parent) as tmp:
+            bundle = Path(tmp) / "framework.bundle"
+            with archive.open("framework.bundle") as src, open(bundle, "wb") as dst:
+                shutil.copyfileobj(src, dst)
+            run(["git", "-C", root, "fetch", "-q", bundle, "HEAD"], "code from the file")
+            mark.write_text("%s %s" % (was, commit))
+            run(["git", "-C", root, "-c", "advice.detachedHead=false", "checkout", "-q", commit],
+                "commit %s" % commit[:8])
+    elif importer(root) and len(mark.read_text().split()) < 2:
+        print("  %s is current" % root)
+        return
+    environment(root, keep=importer(root) is not None)
+    mark.write_text(commit)
+
+
+def environment(root, keep=False):
     venv, target = root / ".venv", "%s[mcp,sdk]" % root
-    uv = shutil.which("uv")
+    # ssh runs a command without the login shell's PATH
+    uv = shutil.which("uv") or shutil.which("uv", path=os.path.expanduser("~/.local/bin"))
     if uv:
-        run([uv, "venv", "-q", "--clear", "--python", sys.executable, venv], "environment (uv)")
+        if not keep:
+            run([uv, "venv", "-q", "--clear", "--python", sys.executable, venv], "environment (uv)")
         run([uv, "pip", "install", "-q", "--python", venv / "bin" / "python", "-e", target],
             "packages")
     else:
-        run([sys.executable, "-m", "venv", "--clear", venv], "environment")
+        if not keep:
+            run([sys.executable, "-m", "venv", "--clear", venv], "environment")
         run([venv / "bin" / "python", "-m", "pip", "install", "-q", "-e", target], "packages")
 
 
@@ -129,6 +172,7 @@ def main(argv=None):
                                  " directory (default %s)" % DEFAULT_ROOT)
         parser.add_argument("--list", action="store_true",
                             help="say what is in the file and install nothing")
+        parser.add_argument("--framework-only", action="store_true", help=argparse.SUPPRESS)
         args, rest = parser.parse_known_args(argv)
         if args.list:
             print(json.dumps(manifest, indent=2, sort_keys=True))
@@ -139,9 +183,17 @@ def main(argv=None):
             if root.exists():
                 root.rmdir()
             lay_down(archive, manifest, root)
-        elif (root / FIRST).exists() and importer(root) is None:
-            print("framework in %s: the package install did not finish" % root, flush=True)
-            environment(root)                      # the machine went down in it
+        elif untouched(root):
+            try:
+                refresh(archive, manifest, root)       # a standby's, or one that did not finish
+            except SystemExit:
+                if args.framework_only or importer(root) is None:
+                    raise
+                print("  %s stays as it is" % root)     # an import can still go in: it checks
+        elif args.framework_only:
+            print("  %s is in use: upgrade it there (cousin-upgrade)" % root)
+        if args.framework_only:
+            return 0
     command = importer(root)
     if command is None:
         fail("%s has no cousin-import: not a framework install, or one older than this file"

@@ -44,7 +44,8 @@ its restart button answers 202 too and starts the runner again once it is
 down. A child that exits five times inside a minute is `failing` and left
 down; `status` shows the reason, and `start <slug>` (or `start --name
 console`, `start --name loops`) tries again once you've fixed it. A runner
-that exits 5 found another runner holding its cousin's lock and is restarted
+that exits 5 found another runner holding its cousin's lock, or its
+[standby](#a-standby) being promoted, and is restarted
 with backoff; a runner's configuration error (exit 2) is `failing` at once.
 A runner whose account is not logged in does not exit: it says so in the
 console and waits, and resumes once the credentials change. The console's
@@ -514,6 +515,9 @@ The file holds the cousin's memory and chat as they are, in the clear. It
 is written `0700`. Keep it as private as the home. Only the secrets are
 encrypted (scrypt and AES-256-GCM), and nobody can recover the passphrase.
 
+To take a cousin back to a machine that still has its old home, stop the old
+one and add `--replace`: that home is set aside under `data/replaced/`.
+
 ### What counts as a secret
 
 No list of secrets is complete, so the rule is wide, and the report names
@@ -554,7 +558,98 @@ settings file that stayed behind whole comes back whole; the one the import
 made in its place is kept beside it as `settings.json.before-secrets`.
 
 An export is no backup schedule: for daily copies use
-[`cousin-backup`](#backups).
+[`cousin-backup`](#backups). For a second machine that is always ready, set
+up a standby.
+
+## A standby
+
+A standby is a mirror of one cousin on another machine, synced every few
+minutes over ssh. When the first machine is gone, one command there makes the
+mirror the live cousin.
+
+```
+cousin-standby setup wren ana@shelf
+```
+
+This host must log in to that machine with a key and no password, and the
+machine needs `python3` 3.11.4 or newer and `git`. The setup writes
+`[standby]` into the cousin's `cousin.toml`, sends the first copy, and lays
+the framework down there so that a promote needs no network. Log that
+machine in once (`claude auth login`), or the promoted cousin waits for a
+login. From then on the loops daemon sends what changed. An unchanged file is
+not even read.
+
+The mirror is a folder of files, `~/cousins-standby/wren`. It is no cousin of
+that machine, so nothing there can start by accident. A sync that is cut
+leaves the mirror as it was before it. Once a day every file in it is read
+and a damaged one is sent again.
+
+**The machine is gone.** On the standby machine:
+
+```
+python3 ~/cousins-standby/standby.py promote wren
+```
+
+The cousin comes up as of the last sync, with the messages that were waiting,
+and its first [turn](glossary.md#turn) tells it so. What happened after the
+last sync is lost. A message it had answered in that time may be answered
+again. When the last sync is young the command asks for `--force`, because
+the original is then probably alive.
+
+The promote goes on when your terminal closes or the ssh breaks;
+`standby.py list` says whether it is done, and `promote.log` in the mirror has
+its words. If the machine goes down in the middle of it, run the same command
+again. When the cousin is in and could not be started, the last line begins
+with `NOT started` and says what to do.
+
+**Planned work.** On the machine where it runs:
+
+```
+cousin-standby handover wren
+```
+
+It syncs, stops the cousin, syncs the rest and promotes the standby. Nothing
+of what it knew is lost. A message that reaches the stopped cousin here while
+that runs stays here, so send it none until the handover is done. If anything
+fails, the cousin starts here again, and the command says so. When nobody can
+tell whether it was promoted there, it stays stopped here and the command says
+how to find out.
+
+**Two live copies.** A promoted mirror says that it was promoted. The first
+machine asks for that at every sync and each time the cousin starts; when it
+is so, the copy there stays stopped and says why in its chat. While a promote
+is not finished, a start there waits and tries again by itself, because the
+promote may still fail. One gap stays:
+while the first machine runs but cannot reach the standby, it cannot know. So
+stop it first when you can. A mirror that no cousin syncs to any more, after
+`off` or a setup to another machine, is asked by nobody: promoting it makes a
+second live copy. Delete such a mirror.
+
+**What it does not have.** [Secrets](#what-counts-as-a-secret) stay on the first machine unless you set
+`secrets = true`; `cousin-standby status` names what is missing. With it they
+lie on the standby machine unencrypted, `0600`, for that account to read. The
+login and the approved skills are never copied, as in
+[Move a cousin](#move-a-cousin). An install there that has its own cousins is
+yours to upgrade: `status` warns when it is older than the cousin.
+
+**Going back.** Give the promoted cousin a standby on the first machine and
+hand it over. The old stopped home there is set aside under `data/replaced/`,
+with its agent CLI memory beside it. One-shot schedules that still waited there
+are cancelled, because the cousin brings its own.
+
+Once it is home, the old mirror on the second machine still says that it was
+promoted, so a new `setup` there is refused. Add `--replace` to set that mirror
+aside, under `.replaced/` beside the others:
+
+```
+cousin-standby setup wren ana@shelf --replace
+```
+
+It is refused while the cousin on that machine is not stopped. A
+[worker](glossary.md#worker) has no standby; move it with `cousin-export`.
+
+A failed sync shows in [health](#health) as `standby:<slug>`. The console's
+System page has all of it under the backup tab.
 
 ## The sweep
 

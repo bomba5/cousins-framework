@@ -1267,6 +1267,38 @@ The same for one cousin (`?all=1` for its history, 100 at most).
 
 `{"ok": true, "op"}`: the import running or last run for that slug, or null. The cousin has no page of its own until its import is done.
 
+### `GET /api/cousins/<slug>/standby`
+
+`{"ok": true, "settings", "error", "status"}`: the cousin's `[standby]` table with its defaults (null when there is none), why it cannot be used, and its last sync as `run/standby.json` has it: `{"target", "host", "tried_at", "synced_at", "ok", "error", "warning", "seconds", "files", "bytes", "total_files", "install": {"root", "version", "pending"}, "promoted": null | {"at", "root", "host", "done", "was"}, "secrets": bool, "missing_secrets": [name]}`, or `{}` before the first one.
+
+### `POST /api/cousins/<slug>/standby`
+
+`{"target", "folder"?, "root"?, "every_minutes"?, "secrets"?, "replace"?: false}`: `cousin-standby setup`, a long operation (`kind: "standby"`) that writes the table and does the first sync; when that fails the table goes back to what it was. A mirror there that was promoted earlier fails it, with `--replace` in the `error`; `replace: true` sets that mirror aside. `202 {"ok": true, "op"}`; `400` with the reason for a table that cannot be used; `409` while the cousin has another operation. The op's `result` is the sync's status, and `aside`, the path of a mirror set aside there or null.
+
+### `POST /api/cousins/<slug>/standby/sync`
+
+A sync now, a long operation (`kind: "standby"`), its `result` the status. `409` when the cousin has no `[standby]`.
+
+### `POST /api/cousins/<slug>/standby/handover`
+
+`{"confirm": "<slug>"}`, the slug typed again: `cousin-standby handover`, a long operation (`kind: "handover"`) with the stages `sync`, `stop`, `last sync` and `promote there`. The op's `result` is `{"ok", "said", "warning"}`; `warning` is null, or the line that says why the cousin does not run there and how to start it. `400` without the confirmation; `409` when the cousin has no `[standby]`.
+
+### `POST /api/cousins/<slug>/standby/off`
+
+Takes `[standby]` out of `cousin.toml`. `200 {"ok": true, "mirror": "<target>:<folder>/<slug>"}`, the mirror that stays there; `409` when there was none.
+
+### `GET /api/system/standbys`
+
+`{"ok": true, "folder", "mirrors": [...]}`: the mirrors that other machines keep on this one, in `~/cousins-standby`, each `{"slug", "name", "version", "source": {"host", "home", "root"}, "synced_at", "synced_ts", "every_minutes", "root", "promoted"?: {"at", "root", "host", "done", "was"}}`. `done` is false while a promote runs, or after one that was killed: promote again to finish it. A mirror whose state cannot be read is `{"slug", "error"}`.
+
+### `POST /api/system/standbys/<slug>/promote`
+
+`{"force"?: false}`: `standby.py promote` for that mirror into this console's install, a long operation (`kind: "promote"`). Without `force` a young last sync is refused, and the op's `error` says so. Its `result` is `{"ok", "said": [line], "warning"}`, `warning` as for a handover. `404` no such mirror; `409` when this install has a running cousin of that name.
+
+### `GET /api/system/standbys/<slug>/op`
+
+`{"ok": true, "op"}`: the promote running or last run for that mirror, or null.
+
 ### `GET /api/system/config`
 
 `{"ok": true, "files": {...}}`: the install config files by name, each `{"path", "exists", "error", "applies", "restart"}` plus its values:

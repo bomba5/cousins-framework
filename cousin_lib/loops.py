@@ -1588,6 +1588,65 @@ def schedule_skills_check(now, report, *, root, run=None, background=True):
     state["thread"].start()
 
 
+# Standbys (standby.py): a cousin with a [standby] table is synced to its
+# other machine every `every_minutes`, one at a time, in a thread: a sync
+# reads databases and waits on ssh. A sync's outcome lands in
+# report["standbys"] on the next tick, as (slug, error or None).
+_standby_worker = {"thread": None, "queue": [], "inflight": set(), "done": []}
+
+
+def _sync_one(home, root):
+    from cousin_lib import standby
+    return standby.sync(home, root)
+
+
+def schedule_standby(now, report, *, homes, root, run=_sync_one, background=True):
+    """Queue each home whose sync is due and make sure one worker drains
+    the queue."""
+    import threading
+    from cousin_lib import standby
+
+    state = _standby_worker
+    report.setdefault("standbys", [])
+    while state["done"]:
+        report["standbys"].append(state["done"].pop(0))
+    for slug, home in homes:
+        if slug in state["inflight"]:
+            continue
+        try:
+            is_due = standby.due(home, now)
+        except standby.StandbyError as err:        # a [standby] that cannot be used
+            report["standbys"].append((slug, str(err)))
+            continue
+        if is_due:
+            state["inflight"].add(slug)
+            state["queue"].append((slug, home))
+
+    def drain():
+        while state["queue"]:
+            slug, home = state["queue"].pop(0)
+            error = None
+            try:
+                run(home, root)
+            except standby.Promoted:
+                pass                   # it is held and its operator told: no fault to repeat
+            except Exception as err:  # noqa: BLE001 - one sync never stops the rest
+                error = str(err) or type(err).__name__
+            finally:
+                state["inflight"].discard(slug)
+            state["done"].append((slug, error))
+
+    if not background:
+        drain()
+        while state["done"]:
+            report["standbys"].append(state["done"].pop(0))
+        return
+    thread = state["thread"]
+    if state["queue"] and (thread is None or not thread.is_alive()):
+        state["thread"] = threading.Thread(target=drain, name="standby", daemon=True)
+        state["thread"].start()
+
+
 DREAM_OK = ("done", "no_change", "budget")
 
 
@@ -1670,7 +1729,8 @@ def _check_upkeep(slug, home, state, now, report):
 
 
 def tick(*, deliver, is_alive, now=None, do_flip=_default_do_flip,
-         index_refresh=False, dreams=False, skills=False, monitor_background=False):
+         index_refresh=False, dreams=False, skills=False, standbys=False,
+         monitor_background=False):
     """One scheduler tick, per docs/reference/loops.md: per-cousin
     exception isolation, liveness gate, coalesced delivery,
     commit-after-delivery, request consumption, one-shot firing
@@ -1685,7 +1745,8 @@ def tick(*, deliver, is_alive, now=None, do_flip=_default_do_flip,
     fails), `requests`, `schedules`, `index-refresh` and `index:<slug>`,
     `dream-due:<slug>` and `dreaming:<slug>` (a finished pass: error or
     lost fails, done, no_change and budget are ok), `skills-check` (a
-    staleness run of the approved skills, skills_check.py), `outbox`,
+    staleness run of the approved skills, skills_check.py),
+    `standby:<slug>` (a sync to its other machine, standby.py), `outbox`,
     `meetings`, `chat-redelivery`.
 
     A loop with `monitor` runs its script first (_monitor_gate) and is
@@ -1859,6 +1920,18 @@ def tick(*, deliver, is_alive, now=None, do_flip=_default_do_flip,
             failed = [out.get("error") for out in report.get("skills_checked", [])
                       if isinstance(out, dict) and out.get("error")]
             _health(report, "skills-check", not failed, failed[0] if failed else None)
+    if standbys:
+        try:
+            root = FrameworkConfig.from_env().root
+            schedule_standby(now, report, root=root, homes=[
+                (c.slug, root / "cousins" / c.slug)
+                for c in FrameworkConfig.from_env().list_cousins()
+                if c.type != "worker"])
+        except Exception as err:
+            report["errors"].append("standby: %s" % err)
+            _health(report, "standby", False, err)
+        for slug, error in report.get("standbys", []):
+            _health(report, "standby:" + slug, not error, error)
     try:
         from cousin_lib import outbox
         # its own clock, never the tick's start: the outbox's deadline and
@@ -2124,7 +2197,8 @@ def loops_main(argv=None):
             try:
                 report = tick(deliver=_default_deliver,
                               is_alive=_default_is_alive, index_refresh=True,
-                              dreams=True, skills=True, monitor_background=True)
+                              dreams=True, skills=True, standbys=True,
+                              monitor_background=True)
             except Exception as err:
                 # The tick's own failure is the one the daemon dies of:
                 # on record before the supervisor restarts it.

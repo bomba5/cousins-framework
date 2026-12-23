@@ -81,7 +81,7 @@ ERRORED_GIVE_UP_S = 10.0
 STOP_TIMEOUT_S = 30.0
 
 RUN_DIR_MODE = 0o700  # <home>/run/ when hold_lock creates it
-LOCK_HELD_EXIT = 5    # another runner holds <home>/run/runner.lock
+LOCK_HELD_EXIT = 5    # another runner holds <home>/run/runner.lock, or its standby is being promoted
 LOCK_TAKE_S = 1.0     # hold_lock retries this long: an older probe (flock) holds the lock for microseconds
 
 # struct flock (fcntl(2)) for the open-file-description lock on
@@ -554,6 +554,10 @@ def runner_main(argv=None):
     except RunnerError as err:
         print("cousin-runner: %s" % err, file=sys.stderr)
         return 2
+    elsewhere = _promoted_elsewhere(args.home)
+    if elsewhere:
+        print("cousin-runner: %s" % elsewhere[0], file=sys.stderr)
+        return elsewhere[1]
     try:
         with hold_lock(args.home):
             export_environment(args.home)
@@ -578,6 +582,28 @@ def runner_main(argv=None):
     except RunnerError as err:
         print("cousin-runner: %s" % err, file=sys.stderr)
         return 2
+
+
+def _promoted_elsewhere(home):
+    """(why this copy must not run, the exit code), or None: its standby
+    was promoted (standby.fence, asked over ssh, only for a cousin with a
+    [standby] table). It is held here then, and its chat says so. One that
+    is being promoted may fail there yet: that exit is a busy one, and the
+    supervisor tries again after its backoff."""
+    try:
+        if "standby" not in tomllib.loads((Path(home) / "cousin.toml").read_text()):
+            return None
+    except (OSError, tomllib.TOMLDecodeError):
+        return None                    # the runner's own reading says it better
+    from cousin_lib import standby
+    home = Path(os.path.abspath(home))
+    err = standby.fence(home)
+    if err is None:
+        return None
+    if isinstance(err, standby.Promoting):
+        return str(err), LOCK_HELD_EXIT
+    standby.step_down(home, None, err)
+    return str(err), 2
 
 
 def _announce(home, once):

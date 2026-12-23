@@ -33,6 +33,7 @@ import argparse
 import contextlib
 import fnmatch
 import getpass
+import gzip
 import io
 import json
 import os
@@ -350,6 +351,14 @@ def _git(*argv):
     return r.stdout.strip()
 
 
+def framework_commit():
+    """The running commit, or None when it cannot be told."""
+    try:
+        return _git("rev-parse", "HEAD")
+    except BundleError:
+        return None
+
+
 def framework_part(out):
     """`git bundle` of the running commit into `out`; what the manifest
     says about it. Local edits are not in a commit, so not in the file:
@@ -373,6 +382,11 @@ class _Home:
     """Writes the home's tar.gz, one file at a time, and remembers each
     file's size and hash."""
 
+    def known(self, rel, entry):
+        """The reader has this very file already: do not pack it (a sync
+        to a standby, standby.py; an export packs everything)."""
+        return False
+
     def __init__(self, home, tar, tmp):
         self.home, self.tar, self.tmp = Path(home), tar, Path(tmp)
         self.files, self.gone = {}, 0
@@ -382,17 +396,19 @@ class _Home:
         st = source.stat()
         info = tarfile.TarInfo(rel)
         info.size, info.mode, info.mtime = len(data), stat.S_IMODE(st.st_mode), int(st.st_mtime)
-        self.tar.addfile(info, io.BytesIO(data))
-        self.files[rel] = [len(data), hashlib.sha256(data).hexdigest()]
+        entry = self.files[rel] = [len(data), hashlib.sha256(data).hexdigest()]
+        if not self.known(rel, entry):
+            self.tar.addfile(info, io.BytesIO(data))
 
     def _copy(self, rel, copy, source):
         info = tarfile.TarInfo(rel)
         st = source.stat()
         info.size = copy.stat().st_size
         info.mode, info.mtime = stat.S_IMODE(st.st_mode), int(st.st_mtime)
-        with open(copy, "rb") as fh:
-            self.tar.addfile(info, fh)
-        self.files[rel] = [info.size, bundle.sha256_file(copy)]
+        entry = self.files[rel] = [info.size, bundle.sha256_file(copy)]
+        if not self.known(rel, entry):
+            with open(copy, "rb") as fh:
+                self.tar.addfile(info, fh)
 
     def add(self, rel):
         source, copy = self.home / rel, self.tmp / "copy"
@@ -474,13 +490,15 @@ def write_home(writer, chosen):
 
 
 def _harness_memory(home, root, out):
-    """The agent CLI's memory folder as a tar.gz, or 0 when it has none."""
+    """The agent CLI's memory folder as a tar.gz, or 0 when it has none.
+    The same files make the same bytes: a sync compares them."""
     template = (harness_config(root) or {}).get("auto_memory_dir")
     folder = expand_harness_path(template, home) if template else None
     if folder is None or not folder.is_dir():
         return 0
     files = [p for p in sorted(folder.rglob("*")) if p.is_file() and not p.is_symlink()]
-    with tarfile.open(out, "w:gz") as tf:
+    with open(out, "wb") as raw, gzip.GzipFile("", "wb", 6, raw, mtime=0) as fh, \
+            tarfile.open(fileobj=fh, mode="w") as tf:
         for path in files:
             tf.add(path, arcname=path.relative_to(folder).as_posix(), recursive=False)
     return len(files)

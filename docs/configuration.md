@@ -935,6 +935,17 @@ The bridge refuses to start when any of these is missing. See [telegram](telegra
 | `exclude` | `[]` | paths of the home to leave out, such as `["chat/video"]`. It wins over `include`. |
 
 A path may hold `*`. The command's `--include` and `--exclude` add to these.
+A standby takes the same files.
+
+`[standby]`, written by `cousin-standby setup` ([A standby](operations.md#a-standby)):
+
+| key | default | meaning |
+|---|---|---|
+| `target` | required | an ssh destination, such as `"ana@shelf"`, that this host logs in to without a password |
+| `folder` | `"~/cousins-standby"` | where the mirrors are kept there; not inside `root` |
+| `root` | `"~/cousins-framework"` | the framework root there that a promote puts the cousin into |
+| `every_minutes` | `15` | minutes between syncs, 5 to 10080 |
+| `secrets` | `false` | `true` keeps the cousin's secrets there too, unencrypted, `0600` |
 
 ### [agent] runner
 

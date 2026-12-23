@@ -32,6 +32,8 @@ MIN_PASSPHRASE = 12
 MAIN, MANIFEST, FRAMEWORK, HOME, HARNESS_MEMORY, INSTALL, SECRETS = (
     "__main__.py", "manifest.json", "framework.bundle", "home.tar.gz",
     "harness-memory.tar.gz", "install.json", "secrets.bin")
+# only in the file a standby builds for its own promote (standby_mirror.py): as they are
+PLAIN_SECRETS = "secrets.tar.gz"
 
 
 # In an install that a file laid down (bundle_boot.py) until its first
@@ -96,9 +98,10 @@ def sha256_file(path):
 
 
 def tar_bytes(members):
-    """A tar.gz in memory of {relative path: (bytes, mode)}."""
+    """A tar.gz in memory of {relative path: (bytes, mode)}. The same
+    members make the same bytes: a sync to a standby compares them."""
     out = io.BytesIO()
-    with tarfile.open(fileobj=out, mode="w:gz") as tf:
+    with gzip.GzipFile("", "wb", 9, out, mtime=0) as fh, tarfile.open(fileobj=fh, mode="w") as tf:
         for name, (data, mode) in sorted(members.items()):
             info = tarfile.TarInfo(name)
             info.size, info.mode = len(data), mode

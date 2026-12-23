@@ -394,6 +394,103 @@ function SysBackupPanel({ cousins }) {
   </SysPanel>;
 }
 
+// ---- standby: a cousin's copy on another machine, and the mirrors kept here --------------
+
+function SysStandbyPanel({ cousins }) {
+  const local = (cousins || []).filter(c => !c.remote && c.type !== "remote" && c.type !== "worker").map(c => c.slug).sort();
+  const [slug, setSlug] = React.useState("");
+  const [data, setData] = React.useState(null);
+  const [form, setForm] = React.useState({ target: "", every_minutes: 15, secrets: false });
+  const [confirm, setConfirm] = React.useState("");
+  const [msg, setMsg] = React.useState(null);
+  const [op] = useLongOp(slug);
+  const small = { fontSize: 10, padding: "2px 8px", minHeight: 18 };
+  const load = React.useCallback(async () => {
+    if (!slug) { setData(null); return; }
+    const d = await apiGet(`/api/cousins/${slug}/standby`);
+    setData(d);
+    if (d && d.settings) setForm(d.settings);
+  }, [slug]);
+  React.useEffect(() => { load(); }, [load, op && op.status]);
+  const act = async (path, body) => {
+    const res = await sysSend("POST", path, body || {});
+    setConfirm("");
+    setMsg(res.ok ? (res.d.mirror ? { ok: true, text: `no more syncs; the mirror stays in ${res.d.mirror}` } : null)
+      : { ok: false, text: res.d.error || `HTTP ${res.status}` });
+    load();
+  };
+  const on = data && data.settings, last = (data && data.status) || {};
+  const busy = op && op.status === "running";
+
+  const [kept, setKept] = React.useState(null);
+  const [keptOp, setKeptOp] = React.useState(null);
+  const loadKept = React.useCallback(async () => setKept(await apiGet("/api/system/standbys")), []);
+  React.useEffect(() => { loadKept(); }, [loadKept]);
+  const follow = async (name) => {
+    const d = await apiGet(`/api/system/standbys/${name}/op`);
+    if (d) setKeptOp({ slug: name, ...d.op });
+    if (!d || (d.op && d.op.status === "running")) setTimeout(() => follow(name), 1000);
+    else loadKept();
+  };
+  const promote = async (row, force) => {
+    const res = await sysSend("POST", `/api/system/standbys/${row.slug}/promote`, { force });
+    if (res.ok) follow(row.slug);
+    else setKeptOp({ slug: row.slug, status: "failed", error: res.d.error || `HTTP ${res.status}` });
+  };
+  return <SysPanel title="standby" sub="cousin-standby: a copy of a cousin on another machine, ready to take over">
+    <div className="field">
+      <label>cousin</label>
+      <select className="sel" aria-label="cousin with a standby" value={slug} onChange={e => { setSlug(e.target.value); setMsg(null); setForm({ target: "", every_minutes: 15, secrets: false }); }}>
+        <option value="">a cousin</option>
+        {local.map(s => <option key={s} value={s}>{s}</option>)}
+      </select>
+    </div>
+    {slug && data && <>
+      {data.error && <div className="longop-error">{data.error}</div>}
+      <div className="field">
+        <label>the other machine</label>
+        <input className="txt" aria-label="ssh destination" value={form.target} onChange={e => setForm({ ...form, target: e.target.value })} placeholder="user@host" />
+        <span className="hint">an ssh destination this machine logs in to without a password; it needs python3 and git</span>
+      </div>
+      <label style={{ fontSize: 11 }}>every <input className="txt" type="number" min="5" max="10080" aria-label="minutes between syncs" style={{ width: 80 }} value={form.every_minutes}
+        onChange={e => setForm({ ...form, every_minutes: Number(e.target.value) })} /> minutes</label>
+      <label style={{ fontSize: 11 }}><input type="checkbox" checked={form.secrets} onChange={e => setForm({ ...form, secrets: e.target.checked })} /> keep its secrets there too (not encrypted)</label>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <button className="btn primary" style={small} disabled={busy || !form.target.trim()} onClick={() => act(`/api/cousins/${slug}/standby`, form)}>{on ? "save and sync" : "set up"}</button>
+        {op && op.kind === "standby" && op.status === "failed" && (op.error || "").includes("--replace") && <button className="btn" style={small} onClick={() => act(`/api/cousins/${slug}/standby`, { ...form, replace: true })}>{slug} lives here now: set the old mirror aside</button>}
+        {on && <button className="btn" style={small} disabled={busy} onClick={() => act(`/api/cousins/${slug}/standby/sync`)}>sync now</button>}
+        {on && <button className="btn" style={small} disabled={busy} onClick={() => act(`/api/cousins/${slug}/standby/off`)}>turn off</button>}
+      </div>
+      {on && last.synced_at && <div data-standby-status="" style={{ fontSize: 12 }}>
+        <StatePill state={last.ok ? "done" : "failed"} /> synced {fmtAgo(Date.now() / 1000 - last.synced_at)} to {last.host || last.target}: {last.files} of {last.total_files} files, {(last.bytes / 1e6).toFixed(1)} MB, {last.seconds} s
+        {last.error && <div className="longop-error">{last.error}</div>}
+        {last.warning && <div className="hint">{last.warning}</div>}
+        {(last.missing_secrets || []).length > 0 && <div className="hint">secrets not kept there: {last.missing_secrets.join(", ")}</div>}
+      </div>}
+      {on && <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <input className="txt" style={{ width: 160 }} aria-label="slug to confirm the handover" value={confirm} onChange={e => setConfirm(e.target.value)} placeholder={`type ${slug}`} />
+        <button className="btn" style={small} disabled={busy || confirm !== slug} onClick={() => act(`/api/cousins/${slug}/standby/handover`, { confirm })}>hand over</button>
+        <span className="hint">stops {slug} here and starts it there</span>
+      </div>}
+      <LongOpStatus slug={slug} kind="standby" />
+      <LongOpStatus slug={slug} kind="handover" />
+    </>}
+    <SysNote msg={msg} />
+    {kept && kept.mirrors.length > 0 && <div className="field" data-standby-mirrors="">
+      <label>kept here for other machines</label>
+      {kept.mirrors.map(row => row.error ? <div key={row.slug} className="longop-error">{row.slug}: {row.error}</div> : <div key={row.slug} style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", fontSize: 12 }}>
+        <b>{row.name}</b><span>from {row.source.host}, synced {fmtAgo(Date.now() / 1000 - row.synced_ts)}, framework {row.version}</span>
+        {row.promoted && !row.promoted.done && <span className="pill">a promote began {row.promoted.at} and is not finished</span>}
+        {row.promoted && row.promoted.done ? <span className="pill">promoted {row.promoted.at}</span>
+          : <><button className="btn" style={small} onClick={() => promote(row, false)}>promote</button>
+            {keptOp && keptOp.slug === row.slug && keptOp.status === "failed" && (keptOp.error || "").includes("--force") && <button className="btn" style={small} onClick={() => promote(row, true)}>the original is stopped: promote anyway</button>}</>}
+      </div>)}
+    </div>}
+    {keptOp && <div data-standby-promote=""><StatePill state={keptOp.status} /> {keptOp.error || `${keptOp.slug}: ${keptOp.status === "done" ? "it lives here now" : "promoting"}`}
+      {keptOp.result && keptOp.result.warning && <div className="longop-error">{keptOp.result.warning}</div>}</div>}
+  </SysPanel>;
+}
+
 // ---- move a cousin: one file out, one file in ------------------------------------------
 
 function SysMovePanel({ cousins }) {
@@ -1133,7 +1230,7 @@ function SystemView({ cousins, sessionUser, onOpen, loops, auth, setAuth }) {
       {tab === "schedules" && <SchedulesPanel cousins={cousins} />}
       {tab === "faults" && <ToolFaultsPanel />}
       {tab === "users" && <SysUsersPanel />}
-      {tab === "backup" && <><SysBackupPanel cousins={cousins} /><SysMovePanel cousins={cousins} /></>}
+      {tab === "backup" && <><SysBackupPanel cousins={cousins} /><SysStandbyPanel cousins={cousins} /><SysMovePanel cousins={cousins} /></>}
       {tab === "agent" && <SysAgentDefaultsPanel />}
       {tab === "config" && <SysConfigEditors />}
     </div>

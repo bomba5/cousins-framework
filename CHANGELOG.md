@@ -3,6 +3,31 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.30.0 - 2026-12-23
+
+### Added
+
+- **A standby on another machine.** `cousin-standby setup <slug> <user@host>`
+  keeps a mirror of a cousin there over ssh, synced every 15 minutes by the
+  loops daemon, and lays the framework down beside it. When this machine is
+  gone, `standby.py promote <slug>` on that one brings the cousin up as of the
+  last sync. `cousin-standby handover <slug>` does the planned move and loses
+  nothing. Only what changed is sent, and a damaged mirror is sent again. A
+  promoted standby is a fence: the original asks at every sync and start, and
+  stays stopped. A promote survives a closed terminal, and one that was killed
+  is taken up by the next. The mirror is files, no cousin, so it cannot start by accident.
+  Secrets stay behind and are named, unless `secrets = true`. The console has
+  it on the System page's backup tab, and
+  [operations](docs/operations.md#a-standby) has the steps.
+- `cousin-import --replace` sets a stopped cousin's old home aside, under
+  `data/replaced/`, and takes the file's.
+
+### Changed
+
+- An imported cousin drops its `[standby]` table: that mirror is the original's.
+- An import that was killed leaves nothing for good: the next one of that cousin
+  clears the folder it unpacked in.
+
 ## 4.29.1 - 2026-12-23
 
 ### Fixed

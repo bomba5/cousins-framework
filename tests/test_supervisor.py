@@ -190,7 +190,8 @@ class TestRestarts(_Case):
         self.assertEqual(supervisor.RUNNER_BUSY_EXIT, runner_main.LOCK_HELD_EXIT)
         self.assertEqual(supervisor.LOOPS_BUSY_EXIT, loops.LOCK_HELD_EXIT)
         rows = [
-            (("runner", 5), ("busy", "another runner holds its lock (exit 5)")),
+            (("runner", 5), ("busy", "another runner holds its lock, or its standby is being"
+                             " promoted (exit 5)")),
             (("loops", 5), ("busy", "another loops daemon holds its lock (exit 5)")),
             (("console", 5), ("restart", None)),
             (("runner", 2), ("failing", "configuration (exit 2)")),
@@ -236,16 +237,17 @@ class TestRestarts(_Case):
         self.assertEqual(child["last_exit"], "code 5")
         self.assertEqual(len(sup.children[name].policy.exits), 0)   # none counted
         self.assertEqual(out.getvalue().count(
-            "supervisor: %s busy: another %s holds its lock (exit 5), retrying in" % (name, holder)),
+            "supervisor: %s busy: another %s (exit 5), retrying in" % (name, holder)),
             6, out.getvalue())
         self.assertIn("; not counted toward failing", out.getvalue())
         self.assertNotIn("supervisor: %s failing" % name, out.getvalue())
 
     def test_a_busy_runner_waits_in_backoff_uncounted_and_runs_when_free(self):
-        self._busy_six_times("runner:wren", "runner", "runner")
+        self._busy_six_times("runner:wren", "runner",
+                             "runner holds its lock, or its standby is being promoted")
 
     def test_a_busy_loops_daemon_waits_in_backoff_uncounted_and_runs_when_free(self):
-        self._busy_six_times("loops", "loops", "loops daemon")
+        self._busy_six_times("loops", "loops", "loops daemon holds its lock")
 
     def test_a_busy_child_says_why_while_it_waits(self):
         starts = self.dir / "starts"

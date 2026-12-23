@@ -121,7 +121,7 @@ class TestTyping(Case):
         r = self.runner(attention="rewind")
         r.start()
         r.enqueue(Item("operator:wren", "chat", "hi", sender="Wren"))
-        self.assertTrue(_wait(lambda: "Escape" in self.panes[0].keys))
+        self.assertTrue(_wait(lambda: self.panes and "Escape" in self.panes[0].keys))
         self.assertEqual(self.panes[0].typed, [])
 
 

@@ -424,10 +424,15 @@ function SysMovePanel({ cousins }) {
     setAbout(res.ok ? res.d : null);
     setInMsg(res.ok ? null : { ok: false, text: res.d.error || `HTTP ${res.status}` });
   };
-  const follow = async (name) => {
+  const here = React.useRef(true);
+  React.useEffect(() => () => { here.current = false; }, []);
+  // until it ends or the page is left; ten failed answers in a row say so
+  const follow = async (name, failed = 0) => {
     const d = await apiGet(`/api/system/import/${name}/op`);
+    if (!here.current) return;
     if (d) setInOp(d.op);
-    if (!d || (d.op && d.op.status === "running")) setTimeout(() => follow(name), 1000);
+    if (!d && failed >= 9) { setInMsg({ ok: false, text: "the console does not answer; look again later" }); return; }
+    if (!d || (d.op && d.op.status === "running")) setTimeout(() => follow(name, d ? 0 : failed + 1), 1000);
   };
   const take = async () => {
     const res = await sysSend("POST", "/api/system/import", { file, start, ...(filePw ? { passphrase: filePw } : {}) });

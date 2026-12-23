@@ -15,6 +15,7 @@ import os
 from cousin_lib import bundle
 from cousin_lib.console import router
 from cousin_lib.console._common import cousin_home
+from cousin_lib.spawn import _SLUG_RE as SLUG
 
 
 def _err(status, message):
@@ -78,6 +79,8 @@ def _look(path):
     try:
         with zipfile.ZipFile(path) as zf:
             manifest = json.loads(zf.read(bundle.MANIFEST))
+        if not SLUG.match(manifest["slug"]):
+            raise ValueError("slug")
         return {"slug": manifest["slug"], "name": manifest["name"],
                 "created_at": manifest["created_at"], "host": manifest["source"]["host"],
                 "version": manifest["framework"]["version"],

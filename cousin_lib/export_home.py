@@ -11,17 +11,16 @@ The source is only read. It may be live: the databases are copied with
 VACUUM INTO, and in backup.py's order (the inbox, the event streams, the
 other databases, then the rest), so a restored row is answered twice at
 worst and never lost. A `.jsonl` is cut in the copy to its last whole
-line. A file that goes away between the listing and the read is counted,
-not an error.
+line. A file that goes away meanwhile is counted, not an error.
 
 What stays behind, and is always named in the manifest and the report:
 
 - folders nobody needs to run the cousin (LEFT_OUT), with their sizes.
   cousin.toml `[export]` `include` and `exclude`, or the flags, change
   that;
-- its secrets, by name, unless --with-secrets carries them encrypted: the
-  home's `.secrets/`, files named like keys (SECRET_FILES), the credentials
-  in `.mcp.json`, its Telegram bot token and its account's key file;
+- its secrets, by name, unless --with-secrets carries them encrypted
+  (export_secrets.py has the rule): key files, the credentials in
+  `.mcp.json` and the settings, its Telegram bot token, its account's key;
 - the login. It belongs to the machine: the target uses its own;
 - its skills. An approval is the operator's act on that install;
 - the conversation the model has open (SESSION_FILES): the copy starts a
@@ -31,6 +30,7 @@ The memory and the chat are carried as they are. A password someone once
 typed in the chat is in the file, so the file is private: 0700.
 """
 import argparse
+import contextlib
 import fnmatch
 import getpass
 import io
@@ -50,7 +50,7 @@ import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from cousin_lib import accounts, backup, bundle, bundle_boot, version
+from cousin_lib import accounts, backup, bundle, bundle_boot, export_secrets, version
 from cousin_lib.bundle import BundleError
 from cousin_lib.config import (CousinConfig, FrameworkConfig, MissingConfigError,
                                expand_harness_path, harness_config)
@@ -64,9 +64,6 @@ LEFT_OUT_ANYWHERE = ("node_modules", "__pycache__", ".venv")
 SESSION_FILES = ("data/sessions.db", "data/runner-session*.json", "data/rollover.json",
                  "data/runner-restart.json", "data/login-required.json")
 RUNTIME = ("data/run", "data/*.pid", "data/*.lock", "*.db-wal", "*.db-shm", "*.db-journal")
-SECRET_FILES = (".env", ".env.*", "*.pem", "*.key", "*.token", ".netrc", ".credentials.json",
-                "credentials.json", "id_rsa", "id_ed25519", "id_ecdsa")
-SECRET_DIR = ".secrets"
 SQLITE_HEAD = b"SQLite format 3\x00"
 WHOLE = 64 * 1024 * 1024        # a file up to this is read at once, so its size cannot move
 BIG = 50 * 1000 * 1000          # a top-level folder over this is named in the report
@@ -84,20 +81,21 @@ def _match(rel, patterns):
                for pattern in patterns for i in range(1, len(parts) + 1))
 
 
-def _named(rel, patterns):
-    """The last part of `rel` matches one of the name patterns."""
-    return any(fnmatch.fnmatchcase(rel.rsplit("/", 1)[-1], p) for p in patterns)
-
-
-def _size(path):
-    total = 0
-    for dirpath, _dirs, files in os.walk(path):
-        for name in files:
+def _skipped(path):
+    """(the bytes, the links) of a folder that is left out."""
+    total, links = 0, []
+    for dirpath, dirs, files in os.walk(path):
+        for name in dirs + files:
+            full = os.path.join(dirpath, name)
             try:
-                total += os.lstat(os.path.join(dirpath, name)).st_size
+                info = os.lstat(full)
             except OSError:
-                pass
-    return total
+                continue
+            if stat.S_ISLNK(info.st_mode):
+                links.append(full)
+            if not stat.S_ISDIR(info.st_mode):
+                total += info.st_size
+    return total, links
 
 
 def patterns_of(home, include=(), exclude=()):
@@ -112,19 +110,62 @@ def patterns_of(home, include=(), exclude=()):
     return lists
 
 
-def plan(home, *, include=(), exclude=()):
+def _emptied(home, exclude):
+    """{relative path: what an export carries of it} for the settings that
+    travel with their credentials emptied; None for one that is a secret
+    as a whole."""
+    out = {}
+    for rel in export_secrets.EMPTIED:
+        try:
+            plain = (home / rel).read_text()
+            kept = export_secrets.emptied(rel, plain)
+        except FileNotFoundError:
+            continue
+        except ValueError as err:
+            if _match(rel, exclude):
+                out[rel] = None            # it stays here, and so does what it links to
+                continue
+            raise BundleError("%s cannot be read (%s), so a credential in it cannot be told"
+                              " apart: repair it first" % (home / rel, err))
+        out[rel] = kept and dict(kept, plain=plain)
+    return out
+
+
+def plan(home, root, *, include=(), exclude=()):
     """What an export of `home` takes, read from the disk and written
-    nowhere: {"files": [relative path], "links": [...], "left_out":
-    [{"path", "bytes", "why"}], "secrets": [relative path]}. `include`
-    brings back a folder left out by default; `exclude` wins over it.
-    Neither one ever moves a secret into the plain part."""
+    nowhere: {"files": [relative path], "dirs": [empty folder], "links":
+    [...], "left_out": [{"path", "bytes", "why"}], "secrets": [relative
+    path], "emptied": {relative path: its text without credentials, what
+    was emptied, the text as it is}, "gone": files that went away
+    meanwhile}. `include` brings back a folder left out by default;
+    `exclude` wins over it. Neither one ever moves a secret into the plain
+    part."""
     home = Path(home)
     include, exclude = patterns_of(home, include, exclude)
-    out = {"files": [], "links": [], "left_out": [], "secrets": []}
+    inline = export_secrets.in_toml(home)
+    if inline:
+        raise BundleError("cousin.toml holds a credential at %s: put it in a file under .secrets"
+                          " first" % ", ".join(inline))
+    settings = _emptied(home, exclude)
+    secret = export_secrets.pointed_at(
+        home, root, [p for kept in settings.values() if kept for p in kept["paths"]])
+    secret |= {rel for rel, kept in settings.items() if kept is None}
+    out = {"files": [], "dirs": [], "links": [], "left_out": [], "secrets": [], "emptied": {},
+           "gone": 0}
+    behind, leads = set(), {}              # what a link to a secret points to; every link's target
+    for rel, kept in settings.items():
+        real = export_secrets.inside(home, home / rel)
+        if real != rel and (kept is None or kept["names"]):
+            behind.add(real)
 
     def leave(rel, path, why, is_dir):
-        out["left_out"].append({"path": rel, "why": why,
-                                "bytes": _size(path) if is_dir else path.lstat().st_size})
+        size, links = _skipped(path) if is_dir else (path.lstat().st_size, [])
+        out["left_out"].append({"path": rel, "why": why, "bytes": size})
+        for full in links:                 # it stays here, but what it leads to may travel
+            name, real = os.path.relpath(full, home), export_secrets.inside(home, full)
+            leads[name] = real
+            if any(name.startswith(folder + "/") for folder in secret):
+                behind.add(real)
 
     def why_not(rel, name, top):
         if _match(rel, exclude):
@@ -137,37 +178,92 @@ def plan(home, *, include=(), exclude=()):
             return "session"
         return None
 
-    def walk(folder, prefix):
-        for entry in sorted(os.scandir(folder), key=lambda e: e.name):
-            rel, path = prefix + entry.name, Path(entry.path)
-            is_dir = entry.is_dir(follow_symlinks=False)
-            if _match(rel, RUNTIME):
-                continue
-            if entry.name == SECRET_DIR and is_dir:
-                out["secrets"] += sorted(
-                    p.relative_to(home).as_posix() for p in path.rglob("*")
-                    if p.is_file() and not p.is_symlink())
-                continue
-            why = why_not(rel, entry.name, not prefix)
-            if why:
-                leave(rel, path, why, is_dir)
-            elif entry.is_symlink():
-                target = os.path.normpath(os.path.join(os.path.dirname(rel),
-                                                       os.readlink(entry.path)))
-                if os.path.isabs(target) or target.split("/")[0] == "..":
-                    leave(rel, path, "link out of the home", False)
+    def link(rel, path):
+        target = os.path.normpath(os.path.join(os.path.dirname(rel), os.readlink(path)))
+        if os.path.isabs(target) or target.split("/")[0] == "..":
+            leave(rel, path, "link out of the home", False)
+        else:
+            out["links"].append(rel)
+
+    def locked(folder):
+        """Everything in a folder of secrets is one, links by what they
+        point to."""
+        for path in sorted(folder.rglob("*")):
+            rel = path.relative_to(home).as_posix()
+            try:
+                if path.is_symlink():
+                    leads[rel] = export_secrets.inside(home, path)
+                    behind.add(leads[rel])
+                elif not path.is_file():
+                    continue
+                if _match(rel, exclude):
+                    leave(rel, path, "excluded", False)
+                elif path.is_symlink():
+                    link(rel, path)
                 else:
-                    out["links"].append(rel)
-            elif is_dir:
-                walk(entry.path, rel + "/")
-            elif not stat.S_ISREG(entry.stat(follow_symlinks=False).st_mode):
-                continue                                   # a socket, a pipe
-            elif _named(rel, SECRET_FILES) and entry.stat().st_size:
-                out["secrets"].append(rel)
-            else:
-                out["files"].append(rel)
+                    out["secrets"].append(rel)
+            except FileNotFoundError:
+                out["gone"] += 1
+
+    def take(entry, rel, top):
+        path, is_dir = Path(entry.path), entry.is_dir(follow_symlinks=False)
+        if _match(rel, RUNTIME):
+            return
+        if entry.is_symlink():
+            leads[rel] = export_secrets.inside(home, path)
+        if is_dir and (rel in secret or export_secrets.secret_dir(rel)):
+            if _match(rel, exclude):
+                leave(rel, path, "excluded", True)
+                return
+            locked(path)
+            return
+        why = why_not(rel, entry.name, top)
+        if why:
+            leave(rel, path, why, is_dir)
+        elif entry.is_symlink() and rel in settings:       # its text travels, not the link
+            out["files" if settings[rel] else "secrets"].append(rel)
+            if settings[rel]:
+                out["emptied"][rel] = settings[rel]
+        elif entry.is_symlink():
+            link(rel, path)
+        elif is_dir:
+            walk(entry.path, rel + "/")
+        elif not stat.S_ISREG(entry.stat(follow_symlinks=False).st_mode):
+            return                                         # a socket, a pipe
+        elif rel in secret or entry.stat().st_size and export_secrets.secret_file(rel, path):
+            out["secrets"].append(rel)
+        else:
+            out["files"].append(rel)
+            if rel in settings:
+                out["emptied"][rel] = settings[rel]
+
+    def walk(folder, prefix):
+        entries = sorted(os.scandir(folder), key=lambda e: e.name)
+        if prefix and not entries:
+            out["dirs"].append(prefix.rstrip("/"))         # git, for one, misses an empty folder
+        for entry in entries:
+            try:
+                take(entry, prefix + entry.name, not prefix)
+            except FileNotFoundError:
+                out["gone"] += 1
 
     walk(home, "")
+    behind |= export_secrets.by_link(home, leads, out["files"])
+    behind, done = behind - {None}, set()
+    while behind:
+        target = behind.pop()
+        done.add(target)
+        found = {rel for rel in out["files"] if (rel + "/").startswith(target + "/")
+                 and rel not in out["emptied"]}            # that one has nothing left to hide
+        out["files"] = [rel for rel in out["files"] if rel not in found]
+        out["secrets"] += sorted(found)
+        behind |= {real for rel, real in leads.items()
+                   if (rel + "/").startswith(target + "/")} - done - {None}
+    for target in {export_secrets.inside(home, home / rel) for rel in out["links"]} - {None}:
+        folder = target if (home / target).is_dir() else os.path.dirname(target)
+        held = [any(rel.startswith(folder + "/") for rel in out[part]) for part in ("secrets", "files")]
+        if held == [True, False] and folder not in out["dirs"]:
+            out["dirs"].append(folder)                     # empty now, but the link must lead there
     return out
 
 
@@ -187,28 +283,6 @@ def _ordered(files):
             return 1
         return 2 if rel.endswith(".db") else 3
     return sorted(files, key=lambda rel: (rank(rel), rel))
-
-
-def redact_mcp(text):
-    """(text, names): .mcp.json with every credential in a server's env or
-    headers emptied, and which ones. A value that only names a variable
-    (`${X}`) is no secret and stays."""
-    try:
-        data = json.loads(text)
-        servers = data["mcpServers"].items()
-    except (ValueError, KeyError, TypeError, AttributeError):
-        return text, []
-    names = []
-    for server, entry in servers:
-        for table in ("env", "headers"):
-            values = entry.get(table) if isinstance(entry, dict) else None
-            for key, value in (values or {}).items() if isinstance(values, dict) else ():
-                secret = accounts.credential_name(key.upper().replace("-", "_")) or \
-                    key.lower() in ("authorization", "cookie")
-                if secret and isinstance(value, str) and value and not value.startswith("${"):
-                    values[key] = ""
-                    names.append("%s: %s" % (server, key))
-    return (json.dumps(data, indent=2) + "\n", names) if names else (text, [])
 
 
 def outside_secrets(home, root):
@@ -342,23 +416,61 @@ class _Home:
             copy.unlink(missing_ok=True)
 
     def text(self, rel, text):
-        self._bytes(rel, text.encode("utf-8"), self.home / rel)
+        try:
+            self._bytes(rel, text.encode("utf-8"), self.home / rel)
+        except FileNotFoundError:
+            self.gone += 1
+
+    def folder(self, rel):
+        info = tarfile.TarInfo(rel)
+        info.type, info.mode = tarfile.DIRTYPE, 0o755
+        self.tar.addfile(info)
 
     def link(self, rel):
         info = tarfile.TarInfo(rel)
-        info.type, info.linkname = tarfile.SYMTYPE, os.readlink(self.home / rel)
+        try:
+            info.type, info.linkname = tarfile.SYMTYPE, os.readlink(self.home / rel)
+        except FileNotFoundError:
+            self.gone += 1
+            return
         self.tar.addfile(info)
 
 
 def secret_names(home, root, chosen):
     """Every secret an export of `home` meets, by name: files of the home,
-    files the install keeps for it, credentials inside .mcp.json."""
+    files the install keeps for it, credentials inside its settings."""
     names = ["home/" + rel for rel in chosen["secrets"]]
     names += ["root/" + rel for rel in outside_secrets(home, root)]
-    if ".mcp.json" in chosen["files"]:
-        names += ["home/.mcp.json (%s)" % name
-                  for name in redact_mcp((Path(home) / ".mcp.json").read_text())[1]]
-    return names
+    return names + ["home/%s (%s)" % (rel, name) for rel, kept in chosen["emptied"].items()
+                    for name in kept["names"]]
+
+
+def secret_blobs(home, root, chosen):
+    """{name in the file: (bytes, mode)} of the same secrets; one that
+    went away since is left out."""
+    paths = {"home/" + rel: Path(home) / rel for rel in chosen["secrets"]}
+    paths.update({"root/" + rel: path for rel, path in outside_secrets(home, root).items()})
+    blobs = {}
+    for name, path in paths.items():
+        with contextlib.suppress(FileNotFoundError):
+            blobs[name] = (path.read_bytes(), 0o600)
+    blobs.update({"home/" + rel: (kept["plain"].encode("utf-8"), 0o600)
+                  for rel, kept in chosen["emptied"].items() if kept["names"]})
+    return blobs
+
+
+def write_home(writer, chosen):
+    """The plan into the writer: files in backup.py's order, then the empty
+    folders and the links."""
+    for rel in _ordered(chosen["files"]):
+        if rel in chosen["emptied"]:
+            writer.text(rel, chosen["emptied"][rel]["text"])
+        else:
+            writer.add(rel)
+    for rel in chosen["dirs"]:
+        writer.folder(rel)
+    for rel in chosen["links"]:
+        writer.link(rel)
 
 
 def _harness_memory(home, root, out):
@@ -397,44 +509,29 @@ def export(home, root, out, *, include=(), exclude=(), passphrase=None, say=lamb
         raise BundleError("%s exists" % path)
     if not path.parent.is_dir():
         raise BundleError("no folder %s" % path.parent)
-    chosen = plan(home, include=include, exclude=exclude)
+    chosen = plan(home, root, include=include, exclude=exclude)
     with tempfile.TemporaryDirectory(prefix=".cousin-export-", dir=path.parent) as tmp:
         tmp = Path(tmp)
         say("framework")
         framework = framework_part(tmp / bundle.FRAMEWORK)
         say("home: %d files" % len(chosen["files"]))
-        redacted, plain_mcp = [], None
         with tarfile.open(tmp / bundle.HOME, "w:gz", compresslevel=3) as tar:
             writer = _Home(home, tar, tmp)
-            for rel in _ordered(chosen["files"]):
-                if rel == ".mcp.json":
-                    plain_mcp = (home / rel).read_text()
-                    text, redacted = redact_mcp(plain_mcp)
-                    writer.text(rel, text)
-                else:
-                    writer.add(rel)
-            for rel in chosen["links"]:
-                writer.link(rel)
+            write_home(writer, chosen)
         members = {"harness_memory": _harness_memory(home, root, tmp / bundle.HARNESS_MEMORY)}
         (tmp / bundle.INSTALL).write_text(json.dumps(install_part(home, root, config.slug)))
-        outside = outside_secrets(home, root)
         names = secret_names(home, root, chosen)
         if passphrase is not None and names:
             say("secrets: %d, encrypted" % len(names))
-            sealed = {"home/" + rel: home / rel for rel in chosen["secrets"]}
-            sealed.update({"root/" + rel: p for rel, p in outside.items()})
-            blobs = {name: (p.read_bytes(), 0o600) for name, p in sealed.items()}
-            if redacted:
-                blobs["home/.mcp.json"] = (plain_mcp.encode("utf-8"), 0o600)
-            (tmp / bundle.SECRETS).write_bytes(
-                bundle.encrypt(bundle.tar_bytes(blobs), passphrase))
+            (tmp / bundle.SECRETS).write_bytes(bundle.encrypt(
+                bundle.tar_bytes(secret_blobs(home, root, chosen)), passphrase))
         parts = [name for name in (bundle.FRAMEWORK, bundle.HOME, bundle.HARNESS_MEMORY,
                                    bundle.INSTALL, bundle.SECRETS) if (tmp / name).is_file()]
         manifest = {
             "format": bundle.FORMAT, "slug": config.slug, "name": config.name,
             "created_at": when.isoformat(timespec="seconds"),
             "source": {"host": socket.gethostname(), "home": str(home), "root": str(root)},
-            "framework": framework, "files": writer.files, "gone": writer.gone,
+            "framework": framework, "files": writer.files, "gone": chosen["gone"] + writer.gone,
             "harness_memory": members["harness_memory"],
             "left_out": chosen["left_out"],
             "secrets": {"carried": bundle.SECRETS in parts, "names": names},
@@ -528,12 +625,13 @@ def export_main(argv=None):
         if args.passphrase_file and not args.with_secrets:
             raise BundleError("--passphrase-file goes with --with-secrets")
         if args.dry_run:
-            chosen = plan(home, include=args.include, exclude=args.exclude)
+            chosen, sizes = plan(home, root, include=args.include, exclude=args.exclude), {}
+            for rel in chosen["files"]:
+                with contextlib.suppress(FileNotFoundError):
+                    sizes[rel] = [(home / rel).stat().st_size]
             print("%d files, %s before compression" % (
-                len(chosen["files"]),
-                human(sum((home / rel).stat().st_size for rel in chosen["files"]))))
-            fake = {"left_out": chosen["left_out"], "framework": {"dirty": False},
-                    "files": {rel: [(home / rel).stat().st_size] for rel in chosen["files"]},
+                len(sizes), human(sum(size for size, in sizes.values()))))
+            fake = {"left_out": chosen["left_out"], "framework": {"dirty": False}, "files": sizes,
                     "secrets": {"carried": False, "names": secret_names(home, root, chosen)}}
             for line in report(fake, _skills(root, args.slug), flags=True):
                 print(line)

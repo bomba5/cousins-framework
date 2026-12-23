@@ -5,13 +5,20 @@ stdlib only, and nothing here may import cousin_lib, which the target
 machine does not have yet. It lays the framework down when the root has
 none, then hands the whole file to that install's own `cousin-import`,
 which does the rest (cousin_lib/import_home.py).
+
+Nothing is laid down from a damaged file: every hash is checked first. A
+root it made carries the mark FIRST until a cousin is in, so a run that
+stopped (a wrong passphrase, Ctrl-C in the package install) is finished by
+the same command.
 """
 import sys
+import tarfile
 
-if sys.version_info < (3, 11):
-    sys.exit("this file needs python 3.11 or newer; this is %d.%d" % sys.version_info[:2])
+if not hasattr(tarfile, "data_filter"):            # it came with 3.11.4 and 3.12
+    sys.exit("this file needs python 3.11.4 or newer; this is %d.%d.%d" % sys.version_info[:3])
 
 import argparse
+import hashlib
 import json
 import os
 import shutil
@@ -21,6 +28,7 @@ import zipfile
 from pathlib import Path
 
 DEFAULT_ROOT = "~/cousins-framework"
+FIRST = ".git/cousin-first-import"                 # bundle.FIRST
 
 
 def fail(message):
@@ -48,6 +56,20 @@ def importer(root):
     return None
 
 
+def check(archive, manifest):
+    """Every part's hash, before anything is written."""
+    for name, want in manifest["sha256"].items():
+        digest = hashlib.sha256()
+        try:
+            with archive.open(name) as fh:
+                for block in iter(lambda: fh.read(1 << 20), b""):
+                    digest.update(block)
+        except (KeyError, zipfile.BadZipFile):
+            digest = None
+        if digest is None or digest.hexdigest() != want:
+            fail("%s in the file is damaged: copy the file again" % name)
+
+
 def lay_down(archive, manifest, root):
     """A checkout of the exported commit at `root`, with its own
     environment. Built beside `root` and renamed, so a failure leaves
@@ -70,10 +92,11 @@ def lay_down(archive, manifest, root):
         if fw.get("origin"):
             run(["git", "-C", tree, "remote", "add", "origin", fw["origin"]],
                 "origin for later upgrades")
+        (tree / FIRST).touch()
         os.rename(tree, root)
     try:
         environment(root)
-    except SystemExit:
+    except BaseException:                          # Ctrl-C too
         shutil.rmtree(root, ignore_errors=True)
         raise
 
@@ -82,11 +105,11 @@ def environment(root):
     venv, target = root / ".venv", "%s[mcp,sdk]" % root
     uv = shutil.which("uv")
     if uv:
-        run([uv, "venv", "-q", "--python", sys.executable, venv], "environment (uv)")
+        run([uv, "venv", "-q", "--clear", "--python", sys.executable, venv], "environment (uv)")
         run([uv, "pip", "install", "-q", "--python", venv / "bin" / "python", "-e", target],
             "packages")
     else:
-        run([sys.executable, "-m", "venv", venv], "environment")
+        run([sys.executable, "-m", "venv", "--clear", venv], "environment")
         run([venv / "bin" / "python", "-m", "pip", "install", "-q", "-e", target], "packages")
 
 
@@ -111,16 +134,19 @@ def main(argv=None):
             print(json.dumps(manifest, indent=2, sort_keys=True))
             return 0
         root = Path(os.path.abspath(os.path.expanduser(args.root)))
-        fresh = not root.exists() or not any(root.iterdir())
-        if fresh:
+        check(archive, manifest)
+        if not root.exists() or not any(root.iterdir()):
             if root.exists():
                 root.rmdir()
             lay_down(archive, manifest, root)
+        elif (root / FIRST).exists() and importer(root) is None:
+            print("framework in %s: the package install did not finish" % root, flush=True)
+            environment(root)                      # the machine went down in it
     command = importer(root)
     if command is None:
         fail("%s has no cousin-import: not a framework install, or one older than this file"
              " (it needs 4.29.0 or newer)" % root)
-    argv = [str(command), str(me), "--root", str(root)] + (["--fresh"] if fresh else []) + rest
+    argv = [str(command), str(me), "--root", str(root)] + rest
     sys.stdout.flush()
     os.execv(argv[0], argv)
 

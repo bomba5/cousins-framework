@@ -15,7 +15,8 @@ NAME = re.compile(r"""["'](?:[\w.-]+/)*([\w.-]+\.(?:db|jsonl|json))["']""")
 NOT_STORES = {
     "memory.jsonl", "-digest.jsonl",
     ".claude.json", ".credentials.json", "auth.json", "settings.json", "settings.local.json",
-    "package-lock.json", "credentials.json", "install.json", "manifest.json", "MANIFEST.json", ".manifest.json", ".meta.json",
+    "package-lock.json", "credentials.json", "token.json", "tokens.json", "secret.json",
+    "secrets.json", "install.json", "manifest.json", "MANIFEST.json", ".manifest.json", ".meta.json",
     ".baseline.json", "embeddings.json", ".mcp.json", "chat-hooks.json",
     "net-allowlist.json", "outbound-filter.json", "shared-reviewers.json",
     "console-users.json", "cousin-policy.json", "cousin-policy.ack.json",

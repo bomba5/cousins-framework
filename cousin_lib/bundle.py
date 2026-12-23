@@ -14,9 +14,11 @@ The file is a zip with a python shebang in front, so it runs:
 Secrets are a tar.gz under AES-256-GCM, the key from a passphrase with
 scrypt. `cryptography` comes with the `sdk` extra; it is imported only
 here, and only when secrets are carried."""
+import gzip
 import hashlib
 import io
 import os
+import sys
 import tarfile
 from pathlib import Path, PurePosixPath
 
@@ -30,6 +32,11 @@ MIN_PASSPHRASE = 12
 MAIN, MANIFEST, FRAMEWORK, HOME, HARNESS_MEMORY, INSTALL, SECRETS = (
     "__main__.py", "manifest.json", "framework.bundle", "home.tar.gz",
     "harness-memory.tar.gz", "install.json", "secrets.bin")
+
+
+# In an install that a file laid down (bundle_boot.py) until its first
+# cousin is in. Inside .git: never part of the checkout.
+FIRST = ".git/cousin-first-import"
 
 
 class BundleError(Exception):
@@ -112,6 +119,9 @@ def extract(fileobj, into):
     inside. Anything else in it refuses the whole file. Returns the paths."""
     into = Path(into)
     names = []
+    if not hasattr(tarfile, "data_filter"):
+        raise BundleError("python %d.%d.%d cannot unpack this safely: use 3.11.4 or newer"
+                          % sys.version_info[:3])
     try:
         with tarfile.open(fileobj=fileobj, mode="r:gz") as tf:
             for info in tf:
@@ -120,6 +130,6 @@ def extract(fileobj, into):
                 names.append(info.name)
     except tarfile.FilterError as err:
         raise BundleError("refused: %s" % err)
-    except (tarfile.TarError, EOFError, OSError) as err:
+    except (tarfile.TarError, EOFError, gzip.BadGzipFile) as err:
         raise BundleError("cannot unpack: %s" % err)
     return names

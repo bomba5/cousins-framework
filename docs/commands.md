@@ -875,8 +875,8 @@ cousin](operations.md#move-a-cousin) has the steps. `--out` names the folder
 or the file (default: here), `--dry-run` says what would be taken and writes
 nothing. `--exclude PATH` leaves a path of the home out and `--include PATH`
 brings back a folder that is left out by default; `[export]` in
-[cousin.toml](configuration.md#cousintoml) sets both for good. Secrets are
-named and left out, unless `--with-secrets` carries them, encrypted with a
+[cousin.toml](configuration.md#cousintoml) sets both for good.
+[Secrets](operations.md#what-counts-as-a-secret) are named and left out, unless `--with-secrets` carries them, encrypted with a
 passphrase it asks for (`--passphrase-file FILE` reads it from the file's
 first line). Exit 0 written, 1 it failed, 2 bad usage or refused.
 
@@ -890,7 +890,8 @@ cousin-export wren --out /mnt/usb --exclude chat --with-secrets
 file runs it itself. It leaves the cousin held, and `--start` starts it, for
 when the original is stopped or gone. `--no-schedules` leaves its pending
 schedules out. `--passphrase-file FILE` unpacks the secrets without asking;
-`--secrets-only` unpacks them later, into the cousin already imported. It
+`--secrets-only` unpacks them later, into the cousin already imported, and
+keeps what changed in its settings since. An import that fails is undone. It
 refuses a slug the install has, a damaged file, and a file from a newer
 framework or another major version. Exit codes as above.
 

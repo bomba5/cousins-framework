@@ -1261,7 +1261,7 @@ The same for one cousin (`?all=1` for its history, 100 at most).
 
 ### `POST /api/system/import`
 
-`{"file": "/abs/file", "passphrase"?, "start"?: false}`: `cousin-import` of that file, a long operation (`kind: "import"`) on the slug in it. The cousin is left held; `start: true` starts it, for when the original is stopped or gone. Without the `passphrase` a file's secrets stay packed. `202 {"ok": true, "op"}`; `400`/`404` as for `look`; `409` when this install has the slug already. The finished op's `result` is `{"ok", "slug", "home", "state", "notes": [line], "skills": [name]}`: `state` is `held`, `started`, or a line saying why it did not start or that it starts with the supervisor. A refusal (a damaged file, a newer framework, a wrong passphrase) is the op's `error`, and nothing is left behind.
+`{"file": "/abs/file", "passphrase"?, "start"?: false}`: `cousin-import` of that file, a long operation (`kind: "import"`) on the slug in it. The cousin is left held, a worker too (`stopped` in the fleet, and its loops fire nothing); `start: true` starts it, for when the original is stopped or gone. Without the `passphrase` a file's secrets stay packed. `202 {"ok": true, "op"}`; `400`/`404` as for `look`; `409` when this install has the slug already. The finished op's `result` is `{"ok", "slug", "home", "state", "notes": [line], "skills": [name]}`: `state` is `held`, `started`, or a line saying why it did not start or that it starts with the supervisor. A refusal (a damaged file, a newer framework, a wrong passphrase) or a failure is the op's `error`; what it had written is undone, and the error names anything that could not be.
 
 ### `GET /api/system/import/<slug>/op`
 

@@ -1708,6 +1708,9 @@ def tick(*, deliver, is_alive, now=None, do_flip=_default_do_flip,
         try:
             slug = config.slug
             if config.type == "worker":
+                from cousin_lib import supervisor
+                if supervisor.is_held(config.home):    # an imported copy, not started yet
+                    continue
                 walk_errors += _fire_worker_loops(
                     config, state, now, report, monitor_background=monitor_background)
                 continue

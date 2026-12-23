@@ -931,7 +931,7 @@ The bridge refuses to start when any of these is missing. See [telegram](telegra
 
 | key | default | meaning |
 |---|---|---|
-| `include` | `[]` | paths of the home to carry though they are left out by default, such as `["legacy"]`. A secret stays out either way. |
+| `include` | `[]` | paths of the home to carry though they are left out by default, such as `["legacy"]`. A secret in them is still treated as one. |
 | `exclude` | `[]` | paths of the home to leave out, such as `["chat/video"]`. It wins over `include`. |
 
 A path may hold `*`. The command's `--include` and `--exclude` add to these.

@@ -5,14 +5,20 @@ framework down; on a machine that has an install already, `cousin-import
 <file>` is the same step by hand.
 
 Order: everything is checked first (the format, the version, every hash,
-that no cousin has the slug), then unpacked beside the homes, made to fit
-this machine, held, and only then renamed into place. A failure before
-that leaves nothing; one just after it takes the home away again.
+the passphrase, that no cousin has the slug), then unpacked beside the
+homes, made to fit this machine, held, and only then renamed into place.
+A failure at any step undoes all of it (_Undo), so the same command can
+be run again.
+
+An install that the file itself laid down (bundle_boot.py) carries a mark,
+bundle.FIRST, until a cousin is in: as long as it is there, an import also
+brings the law, the harness settings and the shared rules.
 
 What is made to fit:
 
-- `.mcp.json` and `.claude/settings*.json`: the old home and root become
-  the new ones, then the framework writes its own entries afresh;
+- `.mcp.json`, `.claude/settings*.json` and `cousin.toml`: the old home and
+  root become the new ones, then the framework writes its own entries
+  afresh; a path in cousin.toml that is not on this machine is named;
 - the chat's attachment paths;
 - `[agent] account`, when this install has no account of that name: the
   key goes, and the cousin runs on this machine's own login;
@@ -21,7 +27,8 @@ What is made to fit:
   may be running, answers them;
 - pending schedules: added to this install's, past ones named and dropped.
 
-The cousin is HELD (`run/held`) until someone starts it. The original may
+The cousin is HELD (`run/held`) until someone starts it, a worker's loops
+too. The original may
 still be running, and two live copies of one cousin both answer, both fire
 their loops and both write memories the other never sees. --start is for
 the person who knows it is not.
@@ -45,7 +52,7 @@ import time
 import zipfile
 from pathlib import Path
 
-from cousin_lib import accounts, atomic, bundle, version
+from cousin_lib import accounts, atomic, bundle, export_secrets, version
 from cousin_lib.bundle import BundleError
 from cousin_lib.config import (CousinConfig, FrameworkConfig, MissingConfigError,
                                expand_harness_path, harness_config)
@@ -53,6 +60,41 @@ from cousin_lib.trace import traced_cli
 
 NOT_CARRIED = "not carried over: this is a copy, and the original answers it"
 BY = "cousin-import"
+
+
+class ImportFailed(BundleError):
+    """It was allowed and went wrong: exit 1, not 2."""
+
+
+class _Undo:
+    """What to take back when a step fails, the last one first. A step
+    adds its own before it writes."""
+
+    def __init__(self):
+        self._steps = []
+
+    def add(self, step, *args):
+        self._steps.append((step, args))
+
+    def run(self):
+        """Every step, whatever another one does; what could not be undone."""
+        left = []
+        while self._steps:
+            step, args = self._steps.pop()
+            try:
+                step(*args)
+            except (FileNotFoundError, NotADirectoryError):
+                pass                                       # it was never written
+            except OSError as err:
+                left.append(str(err))
+        return left
+
+
+def _take_away(home, inode):
+    """Undo the move of the staged home, and of no other one: a cousin that
+    came up under the same name meanwhile is not ours."""
+    if home.stat().st_ino == inode:
+        shutil.rmtree(home)
 
 
 def numbers(text):
@@ -106,16 +148,17 @@ def check_version(manifest):
 
 def moved(text, pairs):
     """`text` with each old path replaced by its new one, only where the
-    whole path is meant: /srv/cf never touches /srv/cf2."""
+    whole path is meant: /srv/cf touches neither /srv/cf2 nor /mnt/srv/cf."""
     new = {old.rstrip("/"): new.rstrip("/") for old, new in pairs if old != new}
     if not new:
         return text
     olds = "|".join(re.escape(old) for old in sorted(new, key=len, reverse=True))
-    return re.sub("(%s)(?![A-Za-z0-9._-])" % olds, lambda m: new[m.group(1)], text)
+    return re.sub("(?<![A-Za-z0-9._~}-])(%s)(?![A-Za-z0-9._-])" % olds,
+                  lambda m: new[m.group(1)], text)
 
 
 def _fit_files(home, pairs):
-    for rel in (".mcp.json", ".claude/settings.json", ".claude/settings.local.json"):
+    for rel in export_secrets.EMPTIED + ("cousin.toml",):
         path = home / rel
         if path.is_file():
             text = path.read_text()
@@ -172,6 +215,28 @@ def _fit_toml(home, root, notes):
         toml_edit.write_keys(home, changes)
 
 
+def _absent_paths(home, notes):
+    """Name the keys of cousin.toml whose value starts with a path this
+    machine does not have (a loop's `monitor`): nobody else will."""
+    import tomllib
+    found = []
+
+    def walk(value, where):
+        if isinstance(value, dict):
+            for key, child in value.items():
+                if key != "prompt":                        # `/compact` is no path
+                    walk(child, "%s.%s" % (where, key) if where else key)
+        elif isinstance(value, list):
+            for n, child in enumerate(value):
+                walk(child, "%s %d" % (where, n + 1))
+        elif isinstance(value, str) and value.startswith(("/", "~/")) and \
+                not os.path.exists(os.path.expanduser(value.split()[0])):
+            found.append(where)
+    walk(tomllib.loads((home / "cousin.toml").read_text()), "")
+    if found:
+        notes.append("cousin.toml names paths that are not on this machine: " + ", ".join(found))
+
+
 def _plugins(home, root, notes):
     from cousin_lib import plugins
     wanted, _problem = plugins.cousin_enabled(home)
@@ -203,24 +268,63 @@ def _write_secret(path, data):
     os.chmod(path, 0o600)
 
 
-def place_secrets(files, home, root, pairs):
+def _settings(home):
+    """{name in the file: which of EMPTIED it is here}: by its own path and,
+    when that is a link or lies under one, by where it leads."""
+    return {"home/" + name: rel for rel in export_secrets.EMPTIED
+            for name in (rel, export_secrets.inside(home, home / rel)) if name}
+
+
+def place_secrets(files, home, root, pairs, undo=None):
     """Write the secrets: the home's over what is there, the install's
     only where it has none of that name. Returns (written, kept)."""
-    written, kept = [], []
+    written, kept, settings = [], [], _settings(home)
     for name, data in sorted(files.items()):
         where, rel = name.split("/", 1)
         path = (home if where == "home" else Path(root)) / rel
-        if where == "root" and path.exists():
+        if where == "root" and os.path.lexists(path):
             kept.append(rel)
             continue
-        if rel == ".mcp.json" and where == "home":
+        if name in settings:
             data = moved(data.decode("utf-8"), pairs).encode("utf-8")
+        if undo and where == "root":
+            undo.add(os.unlink, path)
         _write_secret(path, data)
         written.append(rel)
     return written, kept
 
 
-def _fresh_config(root, part, target_home):
+def _refill(files, home, pairs, names):
+    """--secrets-only on the settings that came with their credentials
+    emptied: each one back in its place, and nothing else touched, because
+    the file here is newer. Takes them out of `files`. One that stayed
+    behind as a whole (`names`, the manifest's, has it with nothing after
+    it) is written as a whole: what is here is only what the import made,
+    and it is set aside. Returns (filled, what has no place any more)."""
+    filled, gone = [], []
+    for name, rel in _settings(home).items():
+        blob, path = files.get(name), home / name.split("/", 1)[1]
+        if blob is None or not path.is_file():
+            continue
+        if name in names:
+            os.replace(path, path.with_name(path.name + ".before-secrets"))
+            continue
+        try:
+            now = json.loads(path.read_text())
+            plain = json.loads(moved(blob.decode("utf-8"), pairs))
+        except ValueError:
+            continue                       # not ours to repair: the whole file is written
+        del files[name]
+        now, put, missing = export_secrets.fill(now, plain)
+        if put:
+            atomic.write_text(path, json.dumps(now, indent=2) + "\n")
+            os.chmod(path, 0o600)
+        filled += ["%s (%s)" % (rel, name) for name in put]
+        gone += ["%s (%s)" % (rel, name) for name in missing]
+    return filled, gone
+
+
+def _fresh_config(root, part, target_home, undo):
     """The law, the harness settings and the shared rules, for a machine
     that had no install. Never over a file that is there."""
     written = []
@@ -231,6 +335,7 @@ def _fresh_config(root, part, target_home):
         if rel == "config/harness.toml":
             text = moved(text, [(part["user_home"], target_home)])
         path.parent.mkdir(parents=True, exist_ok=True)
+        undo.add(os.unlink, path)
         atomic.write_text(path, text)
         written.append(rel)
     return written
@@ -271,10 +376,24 @@ def notice(manifest, home, root, notes):
     return "\n".join(lines)
 
 
-def import_file(path, root, *, fresh=False, passphrase=None, schedules=True,
-                say=lambda line: None):
-    """Install the file's cousin under `root`, held. Returns {"slug",
-    "home", "manifest", "notes", "skills", "schedules", "secrets"}."""
+def import_file(path, root, *, passphrase=None, schedules=True, say=lambda line: None):
+    """Install the file's cousin under `root`, held, or leave nothing
+    behind. Returns {"slug", "home", "manifest", "notes", "skills",
+    "schedules", "secrets", "fresh"}."""
+    undo = _Undo()
+    try:
+        return _import_file(path, root, undo, passphrase, schedules, say)
+    except BaseException as err:                       # Ctrl-C too
+        left = undo.run()
+        if not isinstance(err, Exception) or isinstance(err, BundleError) and not left:
+            raise
+        kind = BundleError if isinstance(err, BundleError) else ImportFailed
+        raise kind("the import failed and was undone%s: %s" % (
+            ", but for: " + "; ".join(left) if left else "",
+            err if isinstance(err, BundleError) else "%s: %s" % (type(err).__name__, err)))
+
+
+def _import_file(path, root, undo, passphrase, schedules, say):
     from cousin_lib import supervisor
     from cousin_lib.delivery import Item
     from cousin_lib.harness_settings import apply_project_settings
@@ -287,7 +406,7 @@ def import_file(path, root, *, fresh=False, passphrase=None, schedules=True,
     with archive:
         check_version(manifest)
         slug = manifest["slug"]
-        if not _SLUG_RE.match(slug or ""):
+        if not isinstance(slug, str) or not _SLUG_RE.match(slug):
             raise BundleError("refused: slug %r" % (slug,))
         home = root / "cousins" / slug
         if home.exists() or home.is_symlink():
@@ -299,6 +418,8 @@ def import_file(path, root, *, fresh=False, passphrase=None, schedules=True,
         source = manifest["source"]
         pairs = [(source["home"], str(home)), (source["root"], str(root))]
         home.parent.mkdir(parents=True, exist_ok=True)
+        first = root / bundle.FIRST
+        fresh = first.exists()
         with tempfile.TemporaryDirectory(prefix=".import-%s-" % slug, dir=home.parent) as tmp:
             staged = Path(tmp) / "home"
             staged.mkdir(mode=0o700)
@@ -312,7 +433,7 @@ def import_file(path, root, *, fresh=False, passphrase=None, schedules=True,
             if CousinConfig.load(staged).slug != slug:
                 raise BundleError("the home in the file is another cousin's")
             if fresh:
-                _fresh_config(root, part, str(Path.home()))
+                _fresh_config(root, part, str(Path.home()), undo)
             _fit_files(staged, pairs)
             _fit_chat(staged, source["home"], str(home))
             closed = _close_waiting(staged)
@@ -322,23 +443,20 @@ def import_file(path, root, *, fresh=False, passphrase=None, schedules=True,
             _fit_toml(staged, root, notes)
             _plugins(staged, root, notes)
             supervisor.hold(staged, BY)
+            undo.add(_take_away, home, staged.stat().st_ino)
             os.rename(staged, home)
-        try:
-            place_secrets({n: d for n, d in files.items() if n.startswith("home/")},
-                          home, root, pairs)
-            apply_project_settings(home, root=root, kind=_settings_kind(home))
-            refresh_mcp_json(home, root=root, slug=slug)
-            if manifest["harness_memory"]:
-                _harness_memory(archive, home, root)
-            told = notice(manifest, home, root, notes)
-            Inbox(home).put(Item(thread_id="system", source="boot", sender="framework",
-                                 body=told), rank=NOTICE_RANK)
-            framework_event(home, "moved", told)
-        except Exception as err:
-            shutil.rmtree(home, ignore_errors=True)
-            raise BundleError("import failed, home removed: %s: %s" % (type(err).__name__, err))
+        place_secrets({n: d for n, d in files.items() if n.startswith("home/")}, home, root, pairs)
+        apply_project_settings(home, root=root, kind=_settings_kind(home))
+        refresh_mcp_json(home, root=root, slug=slug)
+        _absent_paths(home, notes)
+        if manifest["harness_memory"]:
+            _harness_memory(archive, home, root, undo, notes)
+        told = notice(manifest, home, root, notes)
+        Inbox(home).put(Item(thread_id="system", source="boot", sender="framework", body=told),
+                        rank=NOTICE_RANK)
+        framework_event(home, "moved", told)
         _written, kept = place_secrets({n: d for n, d in files.items() if n.startswith("root/")},
-                                       home, root, pairs)
+                                       home, root, pairs, undo)
         if kept:
             notes.append("already on this install and kept as they were: " + ", ".join(kept))
         if secrets["names"] and not files:
@@ -346,19 +464,28 @@ def import_file(path, root, *, fresh=False, passphrase=None, schedules=True,
                 "are in the file and were not unpacked (cousin-import FILE --secrets-only)"
                 if secrets["carried"] else "it had there and does not have here",
                 ", ".join(secrets["names"])))
-        added = _schedules(part["schedules"], slug, notes) if schedules else 0
         if numbers(manifest["framework"]["version"]) < numbers(version.version()):
             notes.append("it is from framework %s: `cousin-upgrade --apply-homes` brings its tool"
                          " registry to %s" % (manifest["framework"]["version"], version.version()))
+        # last, and in one transaction: nothing after it can fail
+        added = _schedules(part["schedules"], slug, notes) if schedules else 0
+        if fresh:
+            first.unlink(missing_ok=True)
     return {"slug": slug, "home": str(home), "manifest": manifest, "notes": notes,
-            "skills": part["skills"], "schedules": added, "secrets": bool(files)}
+            "skills": part["skills"], "schedules": added, "secrets": bool(files), "fresh": fresh}
 
 
-def _harness_memory(archive, home, root):
+def _harness_memory(archive, home, root, undo, notes):
     template = (harness_config(root) or {}).get("auto_memory_dir")
     folder = expand_harness_path(template, home) if template else None
-    if folder is None or (folder.is_dir() and any(folder.iterdir())):
+    if folder is None:
+        notes.append("the agent CLI's own memory was not unpacked: config/harness.toml names no"
+                     " auto_memory_dir")
         return
+    if folder.is_dir() and any(folder.iterdir()):
+        notes.append("the agent CLI's own memory was not unpacked: %s has files already" % folder)
+        return
+    undo.add(shutil.rmtree, folder)
     folder.mkdir(parents=True, exist_ok=True, mode=0o700)
     with archive.open(bundle.HARNESS_MEMORY) as fh:
         bundle.extract(fh, folder)
@@ -366,7 +493,9 @@ def _harness_memory(archive, home, root):
 
 def import_secrets(path, root, passphrase):
     """--secrets-only: the secrets of the file into the cousin it was
-    imported as. Returns (written, kept)."""
+    imported as. Returns (written, kept, what has no place any more)."""
+    from cousin_lib.harness_settings import apply_project_settings
+    from cousin_lib.spawn import _settings_kind
     root = Path(os.path.abspath(root))
     archive, manifest = open_bundle(path)
     with archive:
@@ -377,10 +506,13 @@ def import_secrets(path, root, passphrase):
             raise BundleError("the file carries no secrets")
         source = manifest["source"]
         files = secret_files(archive, passphrase)
-        # the registry entries this install wrote are newer than the file's
-        files.pop("home/.mcp.json", None)
-        return place_secrets(files, home, root,
-                             [(source["home"], str(home)), (source["root"], str(root))])
+        pairs = [(source["home"], str(home)), (source["root"], str(root))]
+        filled, gone = _refill(files, home, pairs, manifest["secrets"]["names"])
+        whole = {rel for name, rel in _settings(home).items() if name in files}
+        written, kept = place_secrets(files, home, root, pairs)
+        if ".claude/settings.json" in whole:               # this install's own goes into it
+            apply_project_settings(home, root=root, kind=_settings_kind(home))
+        return written + filled, kept, gone
 
 
 def _passphrase(args, carried):
@@ -398,7 +530,7 @@ def _start(result, root):
     home = Path(result["home"])
     try:
         spawn.start_cousin(home, root=root)
-        return "started"
+        return "its loops run with cousin-loops" if spawn.is_worker(home) else "started"
     except spawn.NoSupervisor:
         supervisor.release(home)
         return "it starts with the supervisor, which is not running yet"
@@ -421,7 +553,6 @@ def import_main(argv=None):
                         help="unpack the secrets with the passphrase on FILE's first line")
     parser.add_argument("--secrets-only", action="store_true",
                         help="unpack the file's secrets into the cousin already imported")
-    parser.add_argument("--fresh", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
     try:
         root = FrameworkConfig.for_command(args.root).root
@@ -431,17 +562,19 @@ def import_main(argv=None):
         if args.secrets_only:
             if passphrase is None:
                 raise BundleError("--secrets-only needs the passphrase")
-            written, kept = import_secrets(args.file, root, passphrase)
+            written, kept, gone = import_secrets(args.file, root, passphrase)
             print("secrets written: %s" % (", ".join(written) or "none"))
+            if gone:
+                print("NOT written, their place is gone: %s" % ", ".join(gone))
             if kept:
                 print("already there, kept: %s" % ", ".join(kept))
             return 0
-        result = import_file(args.file, root, fresh=args.fresh, passphrase=passphrase,
+        result = import_file(args.file, root, passphrase=passphrase,
                              schedules=not args.no_schedules,
                              say=lambda line: print("  " + line, flush=True))
     except (BundleError, MissingConfigError, accounts.AccountsError) as err:
         print("cousin-import: %s" % err, file=sys.stderr)
-        return 2
+        return 1 if isinstance(err, ImportFailed) else 2
     except (OSError, sqlite3.Error) as err:
         print("cousin-import: %s" % err, file=sys.stderr)
         return 1
@@ -458,7 +591,7 @@ def import_main(argv=None):
         print("it is held: the original on %s may still be running, and two live copies both"
               " answer. When that one is stopped:\n  cousin-spawn %s --start"
               % (source["host"], result["slug"]))
-    if args.fresh:
+    if result["fresh"]:
         print("this is a new install. Next, in %s:\n"
               "  claude auth login                      (this machine's own login)\n"
               "  .venv/bin/cousin-console adduser NAME\n"

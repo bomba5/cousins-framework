@@ -103,6 +103,18 @@ class Move(ConsoleCase):
         self.assertEqual((op["status"], op["result"]["state"]), ("done", "held"), op)
         self.assertTrue(supervisor.is_held(self.root / "cousins" / "wren"))
 
+    def test_a_file_that_names_no_cousin_is_refused(self):
+        import zipfile
+        self.serve()
+        for slug in (5, None, "../../etc"):
+            odd = self.root / "odd.pyz"
+            with zipfile.ZipFile(odd, "w") as zf:
+                zf.writestr("manifest.json", json.dumps({
+                    "slug": slug, "name": "x", "created_at": "x", "source": {"host": "h"},
+                    "framework": {"version": "4.29.0"}, "secrets": {"carried": False, "names": []}}))
+            for path in ("/api/system/import/look", "/api/system/import"):
+                self.assertEqual(self.post(path, {"file": str(odd)})[0], 400, (slug, path))
+
     def test_start_is_only_on_request(self):
         self.serve()
         path = self.moved_away()

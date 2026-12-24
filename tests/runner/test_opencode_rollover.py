@@ -223,7 +223,7 @@ class TestPressure(OpencodeCase):
         self.assertTrue(_wait(lambda: self.outcome(r, a) == "delivered"))
         self.assertTrue(_wait(lambda: boot.read_generation(r.home) == g0 + 1, 10))
         requested = [p for p in self.payloads(r, "rollover") if p["phase"] == "requested"]
-        self.assertEqual(requested[0]["reason"], "context pressure 87%")
+        self.assertEqual(requested[0]["reason"], "context pressure 87%, 14 of 16 tokens")
         stream = "".join(p.read_text() for p in (r.home / "data" / "stream").glob("*.jsonl"))
         self.assertNotIn("sk-testa-not-for-the-stream", stream)   # the answer's keys stay put
 

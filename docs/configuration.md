@@ -1069,6 +1069,14 @@ runner starts and stay as they are until it restarts, since each is part of
 the cached prompt; the runner's head `runner` stream event says what they are
 (`cli_extras`). A bad value is refused at runner start, exit 2.
 
+`rollover_at_tokens` (a whole number, 50000 to 2000000, unset by default) is
+the same limit in tokens, on the `sdk` and `opencode` lanes: the runner rolls
+over once the context holds that many. Prefer it when the size matters: a
+percentage is of the window the agent CLI counts against, which can be smaller
+than the model's and can change with a CLI update. With both set, the first
+one reached counts. The rollover's reason in the stream names both, as in
+`context pressure 63%, 252,143 of 400,000 tokens`.
+
 `rollover_at_percent` (number, default 80) applies to the `sdk`, `opencode` and
 `embedded` lanes only; the `tmux` kind has no automatic context-pressure rollover (only
 an explicit flip or the daily cadence moves it).
@@ -1080,7 +1088,8 @@ state digest as the new session's first message. When the CLI reports its own
 autocompact threshold, the runner also rolls over once the context is within
 10,000 tokens of it, and an imminent compaction (the `PreCompact` hook) asks
 for a rollover too. After a rollover, pressure waits until the percentage
-drops 10 points below the threshold or 5 turns pass, whichever comes first.
+drops 10 points below the threshold (with a limit in tokens, the tokens 10 %
+below it too) or 5 turns pass, whichever comes first.
 One pending rollover per cousin: a second request joins the first, except a
 long or multi-line reason (a bequest), which is never merged away. A handoff
 the model does not write within 5 minutes becomes an emergency handoff built

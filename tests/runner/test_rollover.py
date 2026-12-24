@@ -25,6 +25,33 @@ class TestPressure(HermeticCase):
     def test_an_unreadable_usage_is_never_due(self):
         for bad in (None, {}, {"percentage": "x"}):
             self.assertFalse(rollover.pressure_due(bad, 80.0))
+            self.assertFalse(rollover.pressure_due(bad, 80.0, 250_000))
+
+    def test_a_limit_in_tokens_holds_whatever_the_window(self):
+        for window in (400_000, 1_000_000):
+            for used, due in ((249_999, False), (250_000, True)):
+                usage = {"percentage": 100 * used / window, "totalTokens": used,
+                         "maxTokens": window}
+                self.assertEqual(rollover.pressure_due(usage, 80.0, 250_000), due, usage)
+
+    def test_with_both_limits_the_first_one_reached_counts(self):
+        usage = {"percentage": 81.0, "totalTokens": 162_000, "maxTokens": 200_000}
+        self.assertTrue(rollover.pressure_due(usage, 80.0, 250_000))
+        near = {"percentage": 60.0, "totalTokens": 146_000, "autoCompactThreshold": 155_000}
+        self.assertTrue(rollover.pressure_due(near, 80.0, 250_000))
+
+    def test_the_reason_says_what_the_percentage_is_of(self):
+        self.assertEqual(rollover.pressure_reason(
+            {"percentage": 63.2, "totalTokens": 252_143, "maxTokens": 400_000}),
+            "context pressure 63%, 252,143 of 400,000 tokens")
+        self.assertEqual(rollover.pressure_reason({"percentage": 91.0}), "context pressure 91%")
+
+    def test_a_bad_limit_in_tokens_is_refused(self):
+        self.assertIsNone(rollover.token_limit({}))
+        self.assertEqual(rollover.token_limit({"rollover_at_tokens": 250_000}), 250_000)
+        for bad in ("250k", 0, -1, True, 2.5):
+            with self.assertRaisesRegex(ValueError, "whole number of tokens"):
+                rollover.token_limit({"rollover_at_tokens": bad})
 
 
 class TestBequest(HermeticCase):
@@ -78,6 +105,11 @@ class TestHysteresis(HermeticCase):
         h = rollover.Hysteresis(); h.rolled_over()
         self.assertFalse(h.allow({"percentage": 75.0}, 80.0))
         self.assertTrue(h.allow({"percentage": 69.0}, 80.0))
+
+    def test_a_limit_in_tokens_rearms_ten_percent_below_it(self):
+        h = rollover.Hysteresis(); h.rolled_over()
+        self.assertFalse(h.allow({"percentage": 57.5, "totalTokens": 230_000}, 80.0, 250_000))
+        self.assertTrue(h.allow({"percentage": 55.0, "totalTokens": 220_000}, 80.0, 250_000))
 
 
 class TestRefusalFallback(HermeticCase):

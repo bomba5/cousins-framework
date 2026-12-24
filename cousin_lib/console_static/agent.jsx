@@ -281,8 +281,10 @@ function AgentField({ name, row, rule, value, onChange, disabled }) {
         </label>
       );
     case "percent":
+    case "tokens":
       return (
-        <input className="txt" type="number" min={row.min} max={row.max} step="1" disabled={disabled}
+        <input className="txt" type="number" min={row.min} max={row.max} disabled={disabled}
+               step={row.type === "tokens" ? 1000 : 1}
                value={value ?? ""} style={{ width: 90 }}
                onChange={e => onChange(e.target.value === "" ? null : Number(e.target.value))} />
       );

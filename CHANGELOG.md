@@ -3,6 +3,21 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.33.0 - 2026-12-24
+
+### Added
+
+- **A rollover limit in tokens.** `[agent] rollover_at_tokens` (also in the console's
+  agent settings, `sdk` and `opencode` runners) rolls a cousin over once its context
+  holds that many tokens. A percentage is of the window the agent CLI counts against,
+  and CLI 2.1.354 counts Opus against 400k, not 1M: 25 percent is 100k there. With
+  both limits set, the first one reached counts.
+
+### Changed
+
+- The reason of a pressure rollover names the tokens and the window beside the
+  percentage: `context pressure 63%, 252,143 of 400,000 tokens`.
+
 ## 4.32.2 - 2026-12-24
 
 ### Fixed

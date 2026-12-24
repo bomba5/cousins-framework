@@ -45,8 +45,11 @@ def _wait(pred, timeout=10.0):
 
 
 class RolloverCase(HermeticCase):
-    def build(self, *, handoff=True, hooks=False, deadline=5.0, slow_first=False, handoff_delay=0.0):
+    def build(self, *, handoff=True, hooks=False, deadline=5.0, slow_first=False, handoff_delay=0.0,
+              agent=""):
         self.home = temp_home(self)
+        toml = self.home / "cousin.toml"
+        toml.write_text(toml.read_text().replace("[agent]\n", "[agent]\n" + agent, 1))
         root = self.home.parent.parent
         (root / "config").mkdir(exist_ok=True)
         (root / "config" / "law.md").write_text("1. The law.\n")
@@ -463,6 +466,21 @@ class TestPressureTrigger(RolloverCase):
         events = [e["payload"] for e in r.events()
                   if e["kind"] == "rollover" and e["payload"].get("phase") == "start"]
         self.assertEqual([e["reason"] for e in events], ["context pressure 91%"])
+
+    def test_a_limit_in_tokens_from_cousin_toml_rolls_over(self):
+        r = self.build(agent="rollover_at_tokens = 250000\n")
+        self.assertEqual(r.rollover_at_tokens, 250_000)
+        under = {"percentage": 62.0, "totalTokens": 249_000, "maxTokens": 400_000}
+        over = {"percentage": 63.0, "totalTokens": 252_000, "maxTokens": 400_000}
+        with mock.patch.object(r, "_context_usage", side_effect=[under] + [over] * 9):
+            r.start()
+            self.work(r, "one")
+            self.assertEqual(len(self.clients), 1)
+            self.work(r, "two")
+            self.assertTrue(_wait(lambda: len(self.clients) == 2))
+        events = [e["payload"] for e in r.events()
+                  if e["kind"] == "rollover" and e["payload"].get("phase") == "start"]
+        self.assertEqual(events[0]["reason"], "context pressure 63%, 252,000 of 400,000 tokens")
 
     def test_a_token_only_reading_names_its_tokens_and_the_turn_still_succeeds(self):
         r = self.build()

@@ -747,6 +747,7 @@ class OpencodeRunner:
         self.handoff_deadline_s = float(handoff_deadline_s or _rollover.HANDOFF_DEADLINE_S)
         self.rollover_at_percent = float(agent.get("rollover_at_percent",
                                                    _rollover.ROLLOVER_AT_PERCENT))
+        self.rollover_at_tokens = _rollover.token_limit(agent)
         self.handoff_box = _rollover.HandoffBox()
         self.hysteresis = _rollover.Hysteresis()
         self.tool_context.on_handoff = self.handoff_box.set
@@ -1616,9 +1617,10 @@ class OpencodeRunner:
                                                cache.get("read"), cache.get("write")))
             measured = {"percentage": 100.0 * used / limit, "totalTokens": used,
                         "maxTokens": limit}
-            if self.hysteresis.allow(measured, self.rollover_at_percent) \
-                    and _rollover.pressure_due(measured, self.rollover_at_percent):
-                self._request_rollover("context pressure %d%%" % int(measured["percentage"]))
+            limits = (self.rollover_at_percent, self.rollover_at_tokens)
+            if self.hysteresis.allow(measured, *limits) \
+                    and _rollover.pressure_due(measured, *limits):
+                self._request_rollover(_rollover.pressure_reason(measured))
         except Exception as exc:  # noqa: BLE001 - the trigger must never fail a turn
             self.stream.append("error", {"error": "rollover trigger: %s: %s"
                                          % (type(exc).__name__, exc)})

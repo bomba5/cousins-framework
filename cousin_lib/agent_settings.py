@@ -59,7 +59,12 @@ SCHEMA = {
     "effort": {"type": "effort", "lanes": ("sdk", "tmux", "embedded")},
     "rollover_at_percent": {"type": "percent", "lanes": ("sdk", "opencode", "embedded"),
                             "min": 1, "max": 100,
-                            "hint": "context use at which the session rolls over"},
+                            "hint": "context use at which the session rolls over, in"
+                                    " percent of the window the agent CLI counts against"},
+    "rollover_at_tokens": {"type": "tokens", "lanes": ("sdk", "opencode"), "default": None,
+                           "min": 50_000, "max": 2_000_000,
+                           "hint": "the same limit in tokens, whatever the window; with both"
+                                   " set the first one reached counts. Unset is no such limit"},
     "reply_gate": {"type": "bool", "lanes": ("sdk", "opencode", "embedded"), "default": True,
                    "hint": "a turn on operator or person chat that ends without reply"
                            " is sent back once to answer or confirm"},
@@ -258,6 +263,13 @@ def _check_value(key, value, lane, home):
         if not lo <= value <= hi:
             raise ValueError("must be between %s and %s" % (lo, hi))
         return float(value)
+    if kind == "tokens":
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ValueError("must be a whole number of tokens")
+        lo, hi = SCHEMA[key]["min"], SCHEMA[key]["max"]
+        if not lo <= value <= hi:
+            raise ValueError("must be between %d and %d" % (lo, hi))
+        return value
     if kind == "effort":
         from cousin_lib.runner.main import effort_of
         try:

@@ -232,6 +232,8 @@ class Validate(_Case):
         home = self.cousin('runner = "sdk"\n')
         for bad in (0, 100.5, "80", True, [80]):
             self.refused(home, {"rollover_at_percent": bad}, "rollover_at_percent")
+        for bad in (0, 49_999, 2_000_001, 250000.5, "250k", True):
+            self.refused(home, {"rollover_at_tokens": bad}, "rollover_at_tokens")
         self.refused(home, {"auto_start": "yes"}, "auto_start")
 
     def test_keys_off_the_lane_unknown_or_read_only_are_refused(self):

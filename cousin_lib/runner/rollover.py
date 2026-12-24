@@ -47,10 +47,25 @@ def threshold(context_usage, percent=ROLLOVER_AT_PERCENT):
     return float(percent)
 
 
-def pressure_due(context_usage, percent=ROLLOVER_AT_PERCENT):
-    """Due at `percent`, or earlier when the CLI reports its own
-    autocompact threshold: totalTokens compared with it directly, a
-    margin of COMPACT_MARGIN_TOKENS before it."""
+def token_limit(agent):
+    """cousin.toml [agent] rollover_at_tokens, None when unset. Raises on
+    anything but a whole number over 0: a limit nobody applies is worse
+    than a runner that does not start."""
+    value = agent.get("rollover_at_tokens")
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError("cousin.toml [agent] rollover_at_tokens must be a whole number"
+                         " of tokens, not %r" % (value,))
+    return value
+
+
+def pressure_due(context_usage, percent=ROLLOVER_AT_PERCENT, tokens=None):
+    """Due at `percent`, at `tokens` used (when set: `rollover_at_tokens`),
+    or once the context is within COMPACT_MARGIN_TOKENS of the CLI's own
+    autocompact threshold, when it reports one; whichever is first. The
+    percentage is the CLI's, of the window it counts against, which is not
+    always the model's: a limit that has to hold is one in tokens."""
     u = context_usage or {}
     try:
         if float(u["percentage"]) >= threshold(u, percent):
@@ -59,15 +74,32 @@ def pressure_due(context_usage, percent=ROLLOVER_AT_PERCENT):
         pass
     try:
         auto, total = u.get("autoCompactThreshold"), u.get("totalTokens")
-        return bool(auto) and total is not None and \
-            float(total) >= float(auto) - COMPACT_MARGIN_TOKENS
+        limits = [float(auto) - COMPACT_MARGIN_TOKENS] if auto else []
+        limits += [float(tokens)] if tokens else []
+        return bool(limits) and total is not None and float(total) >= min(limits)
     except (TypeError, ValueError):
         return False
 
 
+def pressure_reason(context_usage):
+    """The rollover reason for a pressure reading: the percentage and, when
+    the reading has them, the tokens it stands for. A percentage alone hides
+    the window it is of."""
+    u = context_usage or {}
+    try:
+        said = "context pressure %d%%" % int(u["percentage"])
+    except (KeyError, TypeError, ValueError):
+        return "context pressure %s tokens" % u.get("totalTokens")
+    try:
+        return "{}, {:,} of {:,} tokens".format(said, int(u["totalTokens"]), int(u["maxTokens"]))
+    except (KeyError, TypeError, ValueError):
+        return said
+
+
 class Hysteresis:
     """After a rollover, pressure may not fire again until the percentage
-    drops below the threshold minus HYSTERESIS_POINTS, or HYSTERESIS_TURNS
+    drops below the threshold minus HYSTERESIS_POINTS (and, with a limit in
+    tokens, the tokens below it by the same share), or HYSTERESIS_TURNS
     turns have passed, whichever first. Without it a session that starts
     at 91% (a digest can be large) would roll over after every turn. It
     lives in memory: a restarted runner starts armed, which costs at most
@@ -80,14 +112,16 @@ class Hysteresis:
     def rolled_over(self):
         self.armed, self.turns = False, 0
 
-    def allow(self, context_usage, percent=ROLLOVER_AT_PERCENT):
+    def allow(self, context_usage, percent=ROLLOVER_AT_PERCENT, tokens=None):
         """Call once per completed turn. True when pressure may fire."""
         if self.armed:
             return True
         self.turns += 1
+        u = context_usage or {}
         try:
-            low = float((context_usage or {})["percentage"]) < \
-                threshold(context_usage, percent) - HYSTERESIS_POINTS
+            low = float(u["percentage"]) < threshold(u, percent) - HYSTERESIS_POINTS
+            if low and tokens:
+                low = float(u["totalTokens"]) < float(tokens) * (1 - HYSTERESIS_POINTS / 100)
         except (KeyError, TypeError, ValueError):
             low = False
         if low or self.turns >= HYSTERESIS_TURNS:

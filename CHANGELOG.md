@@ -3,6 +3,15 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.32.2 - 2026-12-24
+
+### Fixed
+
+- **A cousin sees which message you reply to.** The console stored it, but the cousin
+  got only the bare text of the reply. The message now comes with a line that quotes
+  the one it answers, on every kind of runner. A reply sent from Telegram still
+  arrives without its quote.
+
 ## 4.32.1 - 2026-12-23
 
 ### Fixed

@@ -44,7 +44,7 @@ _SCHEMA = (
 )
 _COLUMNS = ["id", "thread_id", "source", "sender", "body", "attachments_json",
             "context", "message_id", "priority", "state", "outcome", "detail",
-            "claimant", "created_at", "claimed_at", "done_at"]
+            "claimant", "created_at", "claimed_at", "done_at", "quote"]
 
 
 # A thread id's kind in SQL: the text before the first colon, or the whole
@@ -56,6 +56,7 @@ _KIND_SQL = ("CASE WHEN instr(thread_id, ':') > 0"
 def _row(cur_row):
     row = dict(zip(_COLUMNS, cur_row))
     row["attachments"] = json.loads(row.pop("attachments_json") or "[]")
+    row["quote"] = row["quote"] or ""
     return row
 
 
@@ -67,7 +68,7 @@ class Inbox:
         with self._db() as conn:
             conn.execute(_SCHEMA)
             # a producer's idempotency key (delivery.keyed): one row per key
-            add_columns(conn, "inbox", {"dedup_key": "TEXT"})
+            add_columns(conn, "inbox", {"dedup_key": "TEXT", "quote": "TEXT"})
             conn.execute("CREATE INDEX IF NOT EXISTS inbox_claim"
                          " ON inbox(state, priority, id)")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS inbox_dedup"
@@ -102,12 +103,12 @@ class Inbox:
                 cur = conn.execute(
                     "INSERT INTO inbox (thread_id, source, sender, body,"
                     " attachments_json, context, message_id, priority, state,"
-                    " created_at, dedup_key) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                    " created_at, dedup_key, quote) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                     (item.thread_id, item.source, item.sender, item.body,
                      json.dumps(list(item.attachments)), item.context,
                      item.message_id,
                      priority(item.source, item.thread_id) if rank is None else int(rank),
-                     QUEUED, time.time(), key))
+                     QUEUED, time.time(), key, item.quote or None))
             except sqlite3.IntegrityError:
                 row = conn.execute("SELECT id FROM inbox WHERE dedup_key=?", (key,)).fetchone()
                 if key is None or row is None:

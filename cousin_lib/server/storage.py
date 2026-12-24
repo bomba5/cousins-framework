@@ -255,6 +255,11 @@ class ChatStore:
             "SELECT * FROM messages WHERE delivery = 'pending' AND timestamp < ? ORDER BY id",
             (older_than_iso,))]
 
+    def message(self, message_id):
+        """One row by its id, or None."""
+        row = self.conn.execute("SELECT * FROM messages WHERE id = ?", (message_id,)).fetchone()
+        return dict(row) if row else None
+
     def by_delivery_key(self, key):
         row = self.conn.execute("SELECT * FROM messages WHERE delivery_key = ? ORDER BY id"
                                 " LIMIT 1", (key,)).fetchone()

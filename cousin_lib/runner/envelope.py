@@ -1,7 +1,8 @@
 """The envelope: an inbox item as the model reads it.
 
-Header, then the body verbatim, then any context in a block that says
-it is not the sender's words. The header names the thread so the
+Header, then the line that quotes the message this one replies to (if
+any), then the body verbatim, then any context in a block that says it
+is not the sender's words. The header names the thread so the
 model knows whom it answers (spec, "Threads"); with side sessions off
 every thread shares one session, so the name is the only routing cue.
 """
@@ -87,7 +88,7 @@ def is_envelope(text):
 
 
 def _text(item, now):
-    parts = [_header(item, now), "", item.body]
+    parts = [_header(item, now), *([item.quote] if item.quote else []), "", item.body]
     if item.note:
         parts += ["", item.note]
     if item.context:

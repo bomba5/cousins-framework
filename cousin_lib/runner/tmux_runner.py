@@ -1421,6 +1421,8 @@ class TmuxRunner:
         first = "[inbox:%s] [%s] %s from %s" % (nonce, row["thread_id"], row["source"], sender)
         first = printable(" ".join(first.split()))   # one line whatever the sender is
         body = row.get("body") or ""
+        if row.get("quote"):
+            body = row["quote"] + "\n\n" + body
         if self._cut_prefix is not None:
             body = self._cut_prefix["text"] + "\n\n" + body
         note = envelope.waited_note(row)

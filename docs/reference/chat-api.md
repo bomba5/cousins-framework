@@ -65,7 +65,7 @@ curl -s 127.0.0.1:8210/api/send -H 'Content-Type: application/json' \
   -d '{"user": "ana", "message": "can you check the backups?"}'
 ```
 
-Body: `user` (required), and at least one of a non-empty `message`, pictures and a voice message, plus optional `reply_to` (any JSON).
+Body: `user` (required), and at least one of a non-empty `message`, pictures and a voice message, plus optional `reply_to` (any JSON). When it is an object whose `id` is a message of the same chat, the cousin reads that message with this one: a line under the header quotes it, its first 600 characters. The words are the stored ones, never the client's. The operator may also reply to a peer cousin's message; nobody gets another person's message quoted.
 
 - Pictures: `image`, one `data:image/<type>;base64,...` URI, or `images`, a list of 1 to 10 of them. Both at once is `400`, and so is an `images` that is not a list of 1 to 10 strings, or a non-string `image`. A message of pictures with no caption is stored with an empty `message`; without a caption (and without a voice message), a picture that does not decode is `400` before anything is stored (with one, it is stored and delivered with a decode-failed marker, as before).
 - A voice message: `audio`, one `data:audio/<type>;base64,...` URI, where the type is `webm`, `ogg`, `mp4` (or `m4a`), `mpeg` (or `mp3`) or `wav`, parameters such as `;codecs=opus` allowed. Another type, or one that does not decode, is `400`; over 15 MB decoded it is too large (`TooLarge`, a `413` from the console) before anything is stored.

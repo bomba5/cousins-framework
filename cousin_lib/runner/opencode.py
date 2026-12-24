@@ -1968,7 +1968,7 @@ class OpencodeRunner:
         return Item(thread_id=row["thread_id"], source=row["source"], body=row["body"],
                     sender=row["sender"], attachments=tuple(row["attachments"]),
                     context=row["context"], message_id=row["message_id"],
-                    note=envelope.row_note(row))
+                    note=envelope.row_note(row), quote=row.get("quote") or "")
 
     def _send(self, run, row, text=None):
         """One prompt into the session: the composed prompt as

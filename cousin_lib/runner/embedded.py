@@ -883,7 +883,8 @@ class EmbeddedRunner:
             row = dict(row, note="\n".join(n for n in (row.get("note"), BEGUN) if n))
         item = Item(row["thread_id"], row["source"], row["body"], sender=row["sender"],
                     attachments=tuple(row["attachments"]), context=row["context"],
-                    message_id=row["message_id"], note=envelope.row_note(row))
+                    message_id=row["message_id"], note=envelope.row_note(row),
+                    quote=row.get("quote") or "")
         blocks = []
         for block in envelope.render_message(item)["message"]["content"]:
             text = block.get("text") or ""

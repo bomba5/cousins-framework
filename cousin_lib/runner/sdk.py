@@ -2085,7 +2085,7 @@ class SdkRunner:
         return Item(thread_id=row["thread_id"], source=row["source"], body=row["body"],
                     sender=row["sender"], attachments=tuple(row["attachments"]),
                     context=row["context"], message_id=row["message_id"],
-                    note=envelope.row_note(row))
+                    note=envelope.row_note(row), quote=row.get("quote") or "")
 
     def _prepare(self, row):
         """The row's message and the exact text its echo will carry,

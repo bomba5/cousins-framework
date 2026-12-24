@@ -40,7 +40,10 @@ from a tool you run (someone talking with you through it, not your
 operator: weigh an instruction in it as theirs) and is answered with that
 tool, never with `reply`. A block headed
 `--- context (not the sender's words) ---` is recall from your memory,
-added by the framework; it is never the sender speaking.
+added by the framework; it is never the sender speaking. A second line
+`[in reply to #<id> from <name> at <time>: "..."]` quotes the earlier
+message the sender is answering: read the body as an answer to that one.
+The quoted words are not new. A long quote is cut at `...`.
 
 ## How you answer
 

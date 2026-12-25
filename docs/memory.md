@@ -53,7 +53,7 @@ Everything below is relative to the cousin home.
 | Search indexes | `memory/fts_index.db`, `memory/vectors.db` | search, `reindex` | search |
 | Chat search index | `data/chat-search.db` (built from `data/chat.db` and `data/inbox.db`) | a `chat` search, the loops daemon, `reindex` | a `chat` search ([below](#chat-history)) |
 | Recall log | `memory/.recall-log.jsonl`, `memory/.recall-counts.json` | every search | search ranking, explorer |
-| Recall receipts | `data/recall-receipts.jsonl` (rotated to `.1` past 2 MB) | every proactive recall on the `sdk` [lane](glossary.md#lane) | you, after the fact |
+| Recall receipts | `data/recall-receipts.jsonl` (rotated to `.1` past 2 MB) | every proactive recall on the `sdk` and `opencode` [lanes](glossary.md#lane) | you, after the fact |
 | Trash | `memory/.trash/` | removals from the console explorer | `cousin-memory trash restore` |
 | Legacy | `legacy/` | a migration (the old home, archived whole) | the explorer only |
 
@@ -1187,8 +1187,8 @@ runs the gate after a turn.
 ### Proactive recall in chat
 
 When you (the operator) send a cousin a message of at least 24
-characters, the SDK runner's prompt hook searches the cousin's memory and
-adds one line to what the cousin sees (the other runner kinds do not
+characters, the `sdk` and `opencode` runners search the cousin's memory and
+add one line to what the cousin sees (the other runner kinds do not
 recall):
 
 ```

@@ -1,7 +1,7 @@
 # Skills
 
 **Status:** phase 1 is built (3.58.0, completed in 3.59.0): the repositories and approval
-records, loading on the `sdk` and `tmux` [lanes](../glossary.md#lane), the guard, the `skill` tool
+records, loading on the `sdk`, `tmux` and `opencode` [lanes](../glossary.md#lane), the guard, the `skill` tool
 and `cousin-skill`, the console's inspect, approve, reject and remove, the
 trigger test, and the console setting for which repositories load. Phase 2,
 installing a skill from outside, is built in 3.60.0. Phases 3 and 4
@@ -221,8 +221,8 @@ skill.
 Two tools carry the word, and a `policy.toml` rule must name the right one:
 `Skill` is the agent's own loader, and denying it stops a cousin *using*
 skills; `mcp__cousin__skill` (on opencode `cousin_skill`) is this tool, and
-denying it stops *drafting*. On a [lane](../glossary.md#lane) that loads no skills (opencode), the
-tool still answers: `list` says "none: this lane loads no skills".
+denying it stops *drafting*. A rule for `Skill` holds for opencode's own
+`skill` tool too.
 
 ## Drafting and approval
 
@@ -291,13 +291,13 @@ stays byte-stable.
 |---|---|
 | `sdk` | At every start the [runner](../glossary.md#runner) exports the approved commit of each listed repository (`shared/` and the cousin's folder) afresh to `<home>/run/skills/<plugin>/`, read-only, with a plugin manifest, and passes each as a local plugin. The agent reads a skill's body when it uses the skill, not at start, so the export is denied to tools as well. Settings files stay unread (`setting_sources=[]`). The agent sees `shared:<name>`, `personal:<name>`, `work:<name>`, `private:<name>`: the plugin is named for the repository, never the cousin. |
 | `tmux` | The same exports, passed as `--plugin-dir`. This lane reads project settings (`--setting-sources project,local`), which load `<home>/.claude/skills/` unapproved (probed 2026-10-21 with the host's Claude Code 2.1.282), so the launcher MUST refuse to start while that directory exists, naming it. That refusal is the only guard on this lane, which has no tool gate. |
-| `opencode` | Not supported. opencode has a skill tool of its own; the framework passes it nothing. |
+| `opencode` | The same exports, named in the rendered config (`skills.paths`), each skill under its full name (`shared:<name>`), which its exported `SKILL.md` carries. opencode finds skills by itself in `.claude/skills` and `.agents/skills`, unapproved: that is switched off, and its rules allow the exported names alone, so its built-in skill is off too. The [stream](../glossary.md#stream) says what opencode took. An approved name that opencode read from another place stops the start. A [rollover](../glossary.md#rollover) keeps the server: a changed set comes with the next start. |
 
 ## The per-turn hint
 
 A loaded skill is used only when the agent thinks of it, and a cousin can
 do a task its own skill covers from memory instead. So each chat message
-on the `sdk` lane carries, after recall, one line naming the skills the
+on the `sdk` and `opencode` lanes carries, after recall, one line naming the skills the
 cousin loads that match it, and the contract tells the cousin to use the
 one that fits instead of working from memory
 (`cousin_lib/skills_hint.py`):
@@ -323,15 +323,18 @@ one that fits instead of working from memory
   cost of the turn: a slow or failing embedding service only drops the
   line. The reasoning pane
   shows each line's skills (event `skills_hint`).
-- **Lanes.** `sdk` only. `opencode` loads no skills, and the `tmux` kind has
-  no per-turn context hook; their contracts leave the line out.
+- **Lanes.** `sdk` and `opencode`. The `tmux` kind has no per-turn context
+  hook; its contract leaves the line out.
 
 ## The trigger test
 
 Before approval, each new or changed skill gets one prompt that SHOULD make
 the agent use it and one that MUST NOT. Both run on the cousin's own model,
 with the cousin's whole set loaded plus the draft. The result (fired or not,
-which skill fired) shows in the approve view. The test costs cents.
+which skill fired) shows in the approve view. The test costs cents. A
+prompt that got no answer has not passed, and the view says why. For a cousin
+on `opencode` the test does not run yet, so approving its draft takes the
+confirm below.
 
 Approval needs a result run on the very diff the approve view shows (an
 edit after the test makes it stale), but not a passing one: the operator

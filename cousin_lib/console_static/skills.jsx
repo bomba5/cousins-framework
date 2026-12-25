@@ -75,7 +75,7 @@ function SkillTrigger({ result }) {
     return <div key={key} style={SKILL_MONO}>
       <span className={`pill ${r.pass ? "green" : "red"}`}>{r.pass ? "pass" : "fail"}</span>
       <span style={{ marginLeft: 8 }}>{label}: "{r.prompt}"</span>
-      <span className="muted" style={{ marginLeft: 8 }}>fired {r.fired || "nothing"}</span>
+      <span className="muted" style={{ marginLeft: 8 }}>{!r.fired && r.detail && r.detail !== "ok" ? r.detail : "fired " + (r.fired || "nothing")}</span>
     </div>;
   };
   return <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
@@ -487,7 +487,6 @@ function CousinSkillsPanel({ cousin }) {
     <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
       {note && <SysNote msg={note} />}
       {data.error && <SysNote msg={{ ok: false, text: data.error }} />}
-      {data.lane === "opencode" && <span className="muted" style={SKILL_MONO}>this lane loads no skills</span>}
       <span className="muted" style={SKILL_MONO}>
         repositories: {(data.repos || []).join(", ") || "none"} (cousin settings: skill repos); loads at the next start
       </span>
@@ -502,7 +501,7 @@ function CousinSkillsPanel({ cousin }) {
         </SkillRow>;
       })}
       {(data.loaded || []).length === 0 && <span className="muted" style={SKILL_MONO}>no approved skills</span>}
-      {data.lane !== "opencode" && <SkillImportForm slug={c.slug} targets={data.import_targets} onDone={done} />}
+      <SkillImportForm slug={c.slug} targets={data.import_targets} onDone={done} />
       {(data.drafts || []).map(d => {
         const key = `draft/${d.name}`;
         return <SkillRow key={key} label={`draft: ${d.name}`} item={d} open={open === key}

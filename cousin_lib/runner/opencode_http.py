@@ -42,7 +42,10 @@ USERNAME = "opencode"
 HOST = "127.0.0.1"
 # Set on every start, over anything inherited.
 FIXED_ENV = {"OPENCODE_DISABLE_AUTOUPDATE": "1", "OPENCODE_DISABLE_SHARE": "1",
-             "OPENCODE_DISABLE_CLAUDE_CODE": "1", "OPENCODE_DISABLE_PROJECT_CONFIG": "1"}
+             "OPENCODE_DISABLE_CLAUDE_CODE": "1", "OPENCODE_DISABLE_PROJECT_CONFIG": "1",
+             # no skill from .claude/skills or .agents/skills, in the cousin's home or the
+             # account's: they load unapproved (measured on 1.18.31)
+             "OPENCODE_DISABLE_EXTERNAL_SKILLS": "1"}
 # Inherited variables that would undo what the runner sets: a username the
 # client does not send, and config sources merged over the rendered file.
 DROPPED_ENV = ("OPENCODE_SERVER_USERNAME", "OPENCODE_CONFIG_CONTENT", "OPENCODE_CONFIG_DIR")

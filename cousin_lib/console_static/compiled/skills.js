@@ -43,7 +43,7 @@ function SkillTrigger({ result }) {
   if (!result) return /* @__PURE__ */ React.createElement("span", { className: "muted", style: SKILL_MONO }, "not run on this version");
   const line = (key, label) => {
     const r = result[key] || {};
-    return /* @__PURE__ */ React.createElement("div", { key, style: SKILL_MONO }, /* @__PURE__ */ React.createElement("span", { className: `pill ${r.pass ? "green" : "red"}` }, r.pass ? "pass" : "fail"), /* @__PURE__ */ React.createElement("span", { style: { marginLeft: 8 } }, label, ': "', r.prompt, '"'), /* @__PURE__ */ React.createElement("span", { className: "muted", style: { marginLeft: 8 } }, "fired ", r.fired || "nothing"));
+    return /* @__PURE__ */ React.createElement("div", { key, style: SKILL_MONO }, /* @__PURE__ */ React.createElement("span", { className: `pill ${r.pass ? "green" : "red"}` }, r.pass ? "pass" : "fail"), /* @__PURE__ */ React.createElement("span", { style: { marginLeft: 8 } }, label, ': "', r.prompt, '"'), /* @__PURE__ */ React.createElement("span", { className: "muted", style: { marginLeft: 8 } }, !r.fired && r.detail && r.detail !== "ok" ? r.detail : "fired " + (r.fired || "nothing")));
   };
   return /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 4 } }, line("should-trigger", "should fire"), line("must-not-trigger", "must not fire"), /* @__PURE__ */ React.createElement("span", { className: "muted", style: SKILL_MONO }, "on ", result.model, ", ", result.at));
 }
@@ -445,7 +445,7 @@ function CousinSkillsPanel({ cousin }) {
     load();
   };
   const toggle = (key) => setOpen((o) => o === key ? null : key);
-  return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(SectionLabel, { style: { marginTop: 20 } }, "skills"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, note && /* @__PURE__ */ React.createElement(SysNote, { msg: note }), data.error && /* @__PURE__ */ React.createElement(SysNote, { msg: { ok: false, text: data.error } }), data.lane === "opencode" && /* @__PURE__ */ React.createElement("span", { className: "muted", style: SKILL_MONO }, "this lane loads no skills"), /* @__PURE__ */ React.createElement("span", { className: "muted", style: SKILL_MONO }, "repositories: ", (data.repos || []).join(", ") || "none", " (cousin settings: skill repos); loads at the next start"), (data.loaded || []).map((sk) => {
+  return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(SectionLabel, { style: { marginTop: 20 } }, "skills"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, note && /* @__PURE__ */ React.createElement(SysNote, { msg: note }), data.error && /* @__PURE__ */ React.createElement(SysNote, { msg: { ok: false, text: data.error } }), /* @__PURE__ */ React.createElement("span", { className: "muted", style: SKILL_MONO }, "repositories: ", (data.repos || []).join(", ") || "none", " (cousin settings: skill repos); loads at the next start"), (data.loaded || []).map((sk) => {
     const key = `loaded/${sk.plugin}/${sk.name}`;
     const url = `${base}/approved/${skillPath(sk.plugin, sk.name)}`;
     return /* @__PURE__ */ React.createElement(
@@ -471,7 +471,7 @@ function CousinSkillsPanel({ cousin }) {
         }
       )
     );
-  }), (data.loaded || []).length === 0 && /* @__PURE__ */ React.createElement("span", { className: "muted", style: SKILL_MONO }, "no approved skills"), data.lane !== "opencode" && /* @__PURE__ */ React.createElement(SkillImportForm, { slug: c.slug, targets: data.import_targets, onDone: done }), (data.drafts || []).map((d) => {
+  }), (data.loaded || []).length === 0 && /* @__PURE__ */ React.createElement("span", { className: "muted", style: SKILL_MONO }, "no approved skills"), /* @__PURE__ */ React.createElement(SkillImportForm, { slug: c.slug, targets: data.import_targets, onDone: done }), (data.drafts || []).map((d) => {
     const key = `draft/${d.name}`;
     return /* @__PURE__ */ React.createElement(
       SkillRow,

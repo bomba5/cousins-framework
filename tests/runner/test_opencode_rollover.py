@@ -259,9 +259,9 @@ class TestPressure(OpencodeCase):
         """The next turn asks again, and finds the limit."""
         real, asked = OpencodeRunner._model_info, []
 
-        def info(runner):
+        def info(runner, timeout=None):
             asked.append(1)
-            return None if len(asked) == 1 else real(runner)
+            return None if len(asked) <= 2 else real(runner)
         with mock.patch.object(OpencodeRunner, "_model_info", info):
             r = self.started(self.runner(factory=Factory(providers=LIMITED)))
             g0 = boot.read_generation(r.home)

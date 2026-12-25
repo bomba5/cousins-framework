@@ -28,8 +28,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 # 3.58.0's `skill` tool in the shipped registry, plus 3.60.0's `import`
 # and `dry-run` in that tool's description and command list, plus 3.61.0's
 # `check` there, minus 4.0.0's `import` (the operator's act now), plus
-# 4.2.0's skills-hint paragraph in "How messages reach you" (the SDK lane's
-# only, so opencode's bytes did not move with it), plus 4.4.2's Memory
+# 4.2.0's skills-hint paragraph in "How messages reach you" (on opencode
+# since 4.35.0, with that lane's tool name), plus 4.4.2's Memory
 # wording (the `memory` tool's `remember` command, never a bare one), plus
 # 4.7.1's SHELL_TOOL paragraph before "Generations" (the SDK lane's and the
 # tmux pane's, so opencode's bytes did not move with it), plus the `decision`
@@ -48,10 +48,11 @@ def as_opencode(sdk_text):
     the tool lines, the three names in "Tools, not the terminal CLIs", and
     which runner that section says the cousin is on. The OTHER_SERVERS
     paragraph is the SDK lane's only (opencode loads exactly one server),
-    and so is SKILL_HINT (opencode loads no skills), and SHELL_TOOL
-    (opencode's shell tool is lowercase)."""
+    and so is SHELL_TOOL (opencode's shell tool is lowercase); SKILL_HINT
+    names opencode's own `skill` tool."""
     sdk_text = sdk_text.replace("\n\n" + contract.OTHER_SERVERS.strip(), "")
-    sdk_text = sdk_text.replace("\n\n" + contract.SKILL_HINT, "")
+    sdk_text = sdk_text.replace(contract.SKILL_HINT,
+                                contract.SKILL_HINT.replace("`Skill`", "`skill`"))
     sdk_text = sdk_text.replace("\n\n" + contract.SHELL_TOOL, "")
     return (sdk_text.replace("- `mcp__cousin__", "- `cousin_")
             .replace("(`mcp__cousin__", "(`cousin_")
@@ -84,7 +85,7 @@ class TestContractLanes(HermeticCase):
     def test_the_opencode_contract_names_cousin_tools(self):
         reg = _registry(TRACKER_TOML)
         text = contract.render(reg, "1.12.0", tool_name=opencode_name, runner=OPENCODE_RUNNER,
-                               other_servers=None, skill_hint=False, shell_tool=False)
+                               other_servers=None, skill_hint="skill", shell_tool=False)
         for d in tools.tool_definitions(reg):
             self.assertIn("- `cousin_%s`: " % d["name"], text, d["name"])
         self.assertNotIn("mcp__", text)
@@ -115,18 +116,20 @@ class TestContractLanes(HermeticCase):
                          SDK_CONTRACT_SHA256)
         text.encode("ascii")
 
-    def test_the_skills_hint_paragraph_is_the_sdk_lane_s_only(self):
+    def test_the_skills_hint_paragraph_is_there_where_turns_carry_the_hint(self):
         """The SDK lane's turns carry the skills hint (skills_hint.py), so its
-        contract says what the line is and to use the skill; opencode loads
-        no skills and the tmux kind has no per-turn context hook."""
+        contract says what the line is and to use the skill; opencode's says
+        the same with its own tool's name. The tmux kind has no per-turn
+        context hook."""
         reg = _registry()
         sdk = contract.render(reg, "1.12.0")
         self.assertIn("\n\n" + contract.SKILL_HINT + "\n\n## How you answer", sdk)
         self.assertIn("instead of\nworking from memory", contract.SKILL_HINT)
         self.assertNotIn("[fw-skills]", contract.render(reg, "1.12.0", skill_hint=False))
-        self.assertNotIn("[fw-skills]", contract.render(
-            reg, "1.12.0", tool_name=opencode_name, runner=OPENCODE_RUNNER, other_servers=None,
-            call_form=True, skill_hint=False))
+        oc = contract.render(reg, "1.12.0", tool_name=opencode_name, runner=OPENCODE_RUNNER,
+                             other_servers=None, call_form=True, skill_hint="skill")
+        self.assertIn("\n\n" + contract.SKILL_HINT.replace("`Skill`", "`skill`")
+                      + "\n\n## How you answer", oc)
 
     def test_the_shell_tool_paragraph_closes_the_tools_section(self):
         """A Sonnet model called the shell by a lowercase or placeholder
@@ -143,7 +146,7 @@ class TestContractLanes(HermeticCase):
                          sdk.replace("\n\n" + contract.SHELL_TOOL, ""))
         self.assertNotIn(contract.SHELL_TOOL, contract.render(
             reg, "1.12.0", tool_name=opencode_name, runner=OPENCODE_RUNNER, other_servers=None,
-            call_form=True, skill_hint=False, shell_tool=False))
+            call_form=True, skill_hint="skill", shell_tool=False))
         contract.SHELL_TOOL.encode("ascii")
 
     def test_every_tool_line_uses_the_naming_function(self):
@@ -182,7 +185,7 @@ class TestPromptLanes(PromptCase):
     def test_the_opencode_prompt_names_cousin_tools_and_differs_only_there(self):
         sdk = self.compose()
         oc = self.compose(tool_name=opencode_name, runner=OPENCODE_RUNNER, other_servers=None,
-                          skill_hint=False, shell_tool=False)
+                          skill_hint="skill", shell_tool=False)
         self.assertIn("- `cousin_reply`: ", oc)
         self.assertIn("- `cousin_handoff`: ", oc)
         self.assertNotIn("mcp__cousin__", oc)
@@ -205,7 +208,7 @@ class TestPromptLanes(PromptCase):
         self.assertIn(contract.SHELL_TOOL, block)
         self.assertNotIn(contract.SHELL_TOOL, self.compose(
             tool_name=opencode_name, runner=OPENCODE_RUNNER, other_servers=None,
-            call_form=True, skill_hint=False, shell_tool=False))
+            call_form=True, skill_hint="skill", shell_tool=False))
 
     def test_the_opencode_prompt_carries_the_call_form(self):
         oc = self.compose(tool_name=opencode_name, runner=OPENCODE_RUNNER, other_servers=None,

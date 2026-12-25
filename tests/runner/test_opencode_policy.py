@@ -22,7 +22,7 @@ from datetime import datetime
 from pathlib import Path
 
 from cousin_lib import accounts
-from cousin_lib.runner import opencode
+from cousin_lib.runner import hooks, opencode
 from cousin_lib.runner import policy as policy_mod
 from cousin_lib.runner.opencode import OpencodeRunner
 from cousin_lib.runner.policy import Policy
@@ -393,10 +393,13 @@ class TestPluginFile(unittest.TestCase):
 DRIVER = r"""
 const mod = (await import(process.argv[2])).default;
 const hooks = await mod.server({}, undefined);
+await hooks.event({event: {type: "session.created", properties: {info: {id: "ses_x"}}}});
+await hooks.event({event: {type: "session.created",
+                           properties: {info: {id: "ses_sub", parentID: "ses_x"}}}});
 const out = [];
-for (const [tool, args] of JSON.parse(process.argv[3])) {
+for (const [tool, args, sessionID = "ses_x"] of JSON.parse(process.argv[3])) {
   try {
-    await hooks["tool.execute.before"]({tool, sessionID: "ses_x", callID: "call_x"}, {args});
+    await hooks["tool.execute.before"]({tool, sessionID, callID: "call_x"}, {args});
     out.push(["allow", null]);
   } catch (err) {
     out.push(["threw", err.message]);
@@ -443,6 +446,31 @@ class TestPluginUnderNode(HermeticCase):
                               env=env, capture_output=True, text=True, timeout=60)
         self.assertEqual(done.returncode, 0, done.stderr)
         return home, json.loads(done.stdout)
+
+    def test_a_subagents_reply_names_its_thread(self):
+        """The live turn's thread is the parent's, not the subagent's."""
+        _home, out = self.run_plugin("", [
+            ["cousin_reply", {"text": "a"}, "ses_sub"],
+            ["cousin_reply", {"text": "a", "thread": " "}, "ses_sub"],
+            ["cousin_reply", {"text": "a", "thread": "operator:priya"}, "ses_sub"],
+            ["cousin_send", {"to": "sam", "text": "a"}, "ses_sub"],
+            ["cousin_reply", {"text": "a"}]])
+        denied = ["threw", "denied by policy: " + hooks.SUBAGENT_REPLY_REASON]
+        self.assertEqual(out, [denied, denied] + [["allow", None]] * 3)
+
+    def test_a_resumed_subagent_is_one_too(self):
+        """After a server restart opencode creates no session for it."""
+        reply = ["cousin_reply", {"text": "a"}]
+        _home, out = self.run_plugin("", [
+            [*reply, "ses_old"],
+            ["task", {"prompt": "p", "task_id": "ses_old"}],
+            [*reply, "ses_old"],
+            ["task", {"prompt": "p", "task_id": "ses_x"}],      # never the caller's own
+            ["task", {"prompt": "p"}],
+            reply])
+        denied = ["threw", "denied by policy: " + hooks.SUBAGENT_REPLY_REASON]
+        ok = ["allow", None]
+        self.assertEqual(out, [ok, ok, denied, ok, ok, ok])
 
     def test_the_plugin_decides_as_policy_decide(self):
         home, out = self.run_plugin(POLICY_TOML, self.CASES)

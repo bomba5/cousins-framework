@@ -53,7 +53,9 @@ payloads, the tool named in the SDK form (`bash` -> `Bash`, `cousin_reply`
 -> `mcp__cousin__reply`), the one form policy.toml and the recorder use.
 
 Stdlib and cousin_lib only."""
+import dataclasses
 import fcntl
+import fnmatch
 import hashlib
 import json
 import os
@@ -66,14 +68,14 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from cousin_lib import accounts, boot, recording, session, usage
-from cousin_lib.delivery import DELIVERED, FAILED, QUEUED, Item
+from cousin_lib import accounts, boot, recording, session, skills, skills_hint, usage
+from cousin_lib.delivery import DELIVERED, FAILED, QUEUED, DeliveryError, Item, parse_thread
 from cousin_lib.runner import auth, checkpoints, cost_cap, envelope, opencode_guard, opencode_http
 from cousin_lib.runner import hooks, tools, wake
 from cousin_lib.runner import policy as _policy
 from cousin_lib.runner import rollover as _rollover
 from cousin_lib.runner.base import (FOLDED_KINDS, FOLDED_SOURCE, INTERRUPT, LOOK_WAIT_S, NO_TURN,
-                                    Receipt, RunnerError, StoreBusy)
+                                    SURFACE_KINDS, Receipt, RunnerError, StoreBusy)
 from cousin_lib.runner.inbox import RunnerInbox
 from cousin_lib.runner.opencode_http import (EventReader, OpencodeClient, OpencodeError,
                                              OpencodeServer)
@@ -145,6 +147,8 @@ OPENCODE_OUTPUT_MAX = 32000
 # tool(s)/ (code in the server, which GET /config does not list), so the dir
 # is an allowlist: anything else there refuses the start.
 CONFIG_DIR_OWN = frozenset((".gitignore", "node_modules", "package-lock.json"))
+# Recall and the skills hint run side by side before a chat message is sent.
+BESIDE_BUDGET_S = max(hooks.RECALL_BUDGET_S, hooks.HINT_BUDGET_S)
 # A live turn's states: opencode waits out a usage limit inside the turn.
 LIVE_STATES = ("running", "rate_limited")
 # What a provider's refusal says when it is a usage limit, not a fault of its
@@ -392,8 +396,15 @@ def local_mcp(server):
             "environment": dict(server.get("env") or {}), "enabled": True}
 
 
+def skill_rules(names):
+    """The permission rules for opencode's skill tool: the approved skills
+    and no other, its built-in one (how to edit opencode's own config)
+    included. A denied skill leaves the model's list, and a call is refused."""
+    return {"*": "deny", **{name: "allow" for name in names}}
+
+
 def render_config(account, *, model, small_model, mcp_url, mcp_token, plugin=PLUGIN,
-                  servers=None):
+                  servers=None, skill_paths=(), skill_names=()):
     """The config the runner renders. opencode merges other sources
     over it (its global config dir, `$HOME/.opencode`, a managed config):
     `foreign_config_sources` refuses those the runner can see, and the
@@ -402,7 +413,8 @@ def render_config(account, *, model, small_model, mcp_url, mcp_token, plugin=PLU
     free models among them) stays disabled unless the account names
     `opencode` in its providers: nothing reaches it by default. `servers`
     ({name: {command, args, env}}: the cousin's plugin MCP servers) are
-    added beside `cousin` as `local` entries."""
+    added beside `cousin` as `local` entries. `skill_paths` and
+    `skill_names`: this start's export of the approved skills."""
     config = {
         "$schema": SCHEMA,
         "model": model,
@@ -410,7 +422,9 @@ def render_config(account, *, model, small_model, mcp_url, mcp_token, plugin=PLU
         "disabled_providers": [] if "opencode" in account.providers else ["opencode"],
         "autoupdate": False,
         "share": "disabled",
-        "permission": {"*": "allow"},           # never an interactive ask
+        # never an interactive ask; the last rule that matches wins, so "*" first
+        "permission": {"*": "allow", "skill": skill_rules(skill_names)},
+        "skills": {"paths": [str(p) for p in skill_paths]},
         "plugin": [plugin_entry(plugin)],
         "mcp": {"cousin": {"type": "remote", "url": mcp_url,
                            "headers": {"Authorization": "Bearer %s" % mcp_token}}},
@@ -512,12 +526,13 @@ def _lock_names_others(path):
 
 
 def check_effective_config(config, env, *, account, model, small_model, plugin=PLUGIN,
-                           servers=()):
+                           servers=(), skill_paths=(), skill_names=()):
     """opencode's effective config (GET /config, every source merged) holds
     what the runner rendered and nothing more: the bridge guard over all of
     it, exactly the policy plugin, exactly the cousin MCP server and the
-    plugin servers the runner rendered (`servers`, their names), providers
-    within the account's, the named models. RunnerError naming what, never
+    plugin servers the runner rendered (`servers`, their names), exactly the
+    approved skills' folders and rules, providers within the account's, the
+    named models. RunnerError naming what, never
     a value (a value may be a key)."""
     def refuse(what):
         raise RunnerError("opencode's effective config %s: another config source was merged"
@@ -534,6 +549,13 @@ def check_effective_config(config, env, *, account, model, small_model, plugin=P
     if mcp != sorted({"cousin", *servers}):
         refuse("lists MCP servers %s, not only the cousin's%s"
                % (mcp, " and its plugins' %s" % sorted(servers) if servers else ""))
+    found = config.get("skills") if isinstance(config.get("skills"), dict) else {}
+    if (found.get("paths") or []) != [str(p) for p in skill_paths] or found.get("urls"):
+        refuse("reads skills from %s, not only from the approved export"
+               % ((found.get("paths") or []) + (found.get("urls") or [])))
+    rules = config.get("permission") if isinstance(config.get("permission"), dict) else {}
+    if rules.get("skill") != skill_rules(skill_names):
+        refuse("does not hold the rules for the approved skills alone")
     allowed = set(account.providers or ()) | ({ENDPOINT_PROVIDER} if account.endpoint else set())
     extra = sorted(set(config.get("provider") or {}) - allowed)
     if extra:
@@ -541,6 +563,25 @@ def check_effective_config(config, env, *, account, model, small_model, plugin=P
     for key, want in (("model", model), ("small_model", small_model)):
         if config.get(key) != want:
             refuse("names %s %r, not the %r cousin.toml names" % (key, config.get(key), want))
+
+
+def check_skill_rules(agents, names):
+    """Each agent's rules, as opencode resolved them (GET /agent), end for a
+    skill with the ones the runner rendered. opencode takes the last rule
+    that fits a call, and neither an agent's own rules nor the order of the
+    keys shows in what `check_effective_config` reads."""
+    def fits(rule):         # opencode's own match: a last " *" may be left out
+        tool = str(rule.get("permission"))
+        return any(fnmatch.fnmatchcase("skill", t) for t in (tool, tool.removesuffix(" *")))
+    want = [("skill", name, action) for name, action in skill_rules(names).items()]
+    agents = [a for a in agents if isinstance(a, dict)] if isinstance(agents, list) else []
+    for agent in agents or [{}]:
+        fit = [(r.get("permission"), r.get("pattern"), r.get("action"))
+               for r in agent.get("permission") or () if fits(r)]
+        if fit[-len(want):] != want:
+            raise RunnerError("opencode's agent %s does not end with the rules for the approved"
+                              " skills: another config source was merged with the one the runner"
+                              " rendered, so no turn runs" % agent.get("name"))
 
 
 def seed_plugin_dependency(config_dir):
@@ -646,6 +687,7 @@ class _Run:
         self.emitted = set()
         self.open_parts = {}        # part id -> [kind, text]: streaming, not yet complete
         self.open_tools = {}        # call id -> (part, state): running, no result seen yet
+        self.children = set()       # the sessions of its subagents, below the cousin's own
         self.last_event = time.monotonic()
         self.retry_at = 0.0         # opencode waits until then to ask the provider again
         self.over = False
@@ -694,7 +736,7 @@ class OpencodeRunner:
     def __init__(self, home, *, server_factory=None, account=None, model=None, small_model=None,
                  policy=None, registry=None, idle_timeout_s=600.0,
                  health_timeout_s=HEALTH_TIMEOUT_S, handoff_deadline_s=None, environ=None,
-                 recorder=None):
+                 recorder=None, recall=None):
         self.home = Path(os.path.abspath(home))
         from cousin_lib.runner.main import export_environment, root_for
         export_environment(self.home, overwrite=False)
@@ -734,6 +776,8 @@ class OpencodeRunner:
         self._plugin_mcp = mcp_config.add_plugins(mcp_config.Loaded(False), self.home,
                                                   self.root, environ=environ)
         self._plugin_mcp_said = False
+        self._skill_paths = []        # this start's export of the approved skills
+        self._skills = {"loaded": [], "skipped": []}
         # the bridge guard at construction (runner_for, exit 2), on the
         # config as it will be rendered and the environment it will get
         self._render(mcp_url="http://127.0.0.1:0/mcp", mcp_token="-")
@@ -767,6 +811,8 @@ class OpencodeRunner:
         # the SDK lane's recording library, fed hook payloads from SSE
         self.recorder = recorder or (lambda payload: recording.handle(
             payload, self.home, self.root, slug=slug))
+        self._recall = recall or hooks.default_recall(self.home, self.root)
+        self._hinter = skills_hint.Hinter(self.home, self.root)
         self._policy_nonce = None
         self._limit = None            # (model, limit.context or None), read once per start
         self._model_entry = None      # the model as opencode lists it, read once per start
@@ -815,7 +861,7 @@ class OpencodeRunner:
         """(config, env), refused when either names the bridge."""
         config = render_config(self.account, model=self.model, small_model=self.small_model,
                                mcp_url=mcp_url, mcp_token=mcp_token,
-                               servers=self._plugin_servers())
+                               servers=self._plugin_servers(), **self._skill_set())
         env = server_env(self.account, self.root, home=self.home, environ=self._environ,
                          models_fetch=self.models_fetch)
         try:
@@ -823,6 +869,48 @@ class OpencodeRunner:
         except opencode_guard.BridgeRefused as err:
             raise RunnerError(err.reason)
         return config, env
+
+    def _export_skills(self):
+        """This start's fresh export of the approved skills the cousin loads
+        (skills.export_plugins). opencode knows a skill by the name in its
+        SKILL.md alone, so the export writes the full one there. A failure
+        loads none: skills never stop a start. A rollover keeps the server,
+        so a changed set comes with the next start."""
+        try:
+            self._skill_paths, self._skills = skills.export_plugins(
+                self.root, self.home, self.tool_context.slug, full_names=True)
+        except Exception as err:  # noqa: BLE001 - a bad export costs the skills, never the start
+            self._skill_paths, self._skills = [], {"loaded": [], "skipped": [
+                {"what": "export", "why": "%s: %s" % (type(err).__name__, err)}]}
+
+    def _skill_set(self):
+        """What the config renders and the checks expect of the export."""
+        return {"skill_paths": [p / "skills" for p in self._skill_paths],
+                "skill_names": self._skills["loaded"]}
+
+    def _check_skills(self):
+        """The `skills` event: what opencode took from the export (GET
+        /skill), not what the runner gave it. A skill it did not take is a
+        skipped one. An approved name that opencode read from another place
+        refuses the start: its text is not the approved one."""
+        report = {"loaded": list(self._skills["loaded"]),
+                  "skipped": list(self._skills["skipped"])}
+        if report["loaded"]:
+            try:
+                listed = {s.get("name"): str(s.get("location") or "") for s in
+                          self._client.request("GET", "/skill", timeout=self.plugin_timeout_s) or []}
+            except OpencodeError as err:
+                raise RunnerError("GET /skill: %s: the skills cannot be checked, so no turn runs"
+                                  % err)
+            base = os.path.realpath(skills.export_dir(self.home)) + os.sep
+            for name in list(report["loaded"]):
+                if name not in listed:
+                    report["loaded"].remove(name)
+                    report["skipped"].append({"what": name, "why": "opencode did not take it"})
+                elif not os.path.realpath(listed[name]).startswith(base):
+                    raise RunnerError("opencode read the skill %s from %s, not from the approved"
+                                      " export: no turn runs" % (name, listed[name]))
+        self.stream.append("skills", report)
 
     def _plugin_servers(self):
         """{name: {command, args, env}} of the plugin servers to render."""
@@ -1051,8 +1139,15 @@ class OpencodeRunner:
             raise RunnerError("opencode's config does not list the policy plugin %s (it lists %s):"
                               " policy.toml would not apply, so no turn runs"
                               % (entry, names or "none"))
+        self._check_effective(effective, env)
+
+    def _check_effective(self, effective, env):
+        have = self._skill_set()
         check_effective_config(effective, env, account=self.account, model=self.model,
-                               small_model=self.small_model, servers=self._plugin_servers())
+                               small_model=self.small_model, servers=self._plugin_servers(),
+                               **have)
+        check_skill_rules(self._client.request("GET", "/agent", timeout=self.plugin_timeout_s),
+                          have["skill_names"])
 
     def _await_plugin_ack(self):
         """The veto's second half: the plugin acknowledged THIS start's
@@ -1102,7 +1197,7 @@ class OpencodeRunner:
                                             tool_name=tool_name,
                                             runner="the opencode runner",
                                             call_form=True,
-                                            skill_hint=False,
+                                            skill_hint="skill",
                                             shell_tool=False,
                                             other_servers=None)
 
@@ -1112,6 +1207,7 @@ class OpencodeRunner:
         try:
             self._start_mcp()
             self._say_plugin_mcp()
+            self._export_skills()
             config, env = self._render(mcp_url=self._mcp.url, mcp_token=self._mcp.token)
             self._server_env = env
             self._refuse_foreign_config()
@@ -1140,6 +1236,11 @@ class OpencodeRunner:
                                   % (self.connect_timeout_s, self._reader.last_error))
             self._check_mcp()
             self._await_plugin_ack()
+            self._check_skills()
+            # opencode loads its providers when first asked, for seconds; an
+            # interrupt during that load, at the first prompt, breaks it for
+            # the server's life: every later turn ends with no answer
+            self._model_info(timeout=self.health_timeout_s)
             self._pick_variant()
             self._refuse_foreign_config()         # written while the server started
         except Exception as exc:  # noqa: BLE001 - a runner that cannot start says why
@@ -1177,9 +1278,7 @@ class OpencodeRunner:
                 self._refuse_foreign_config()
                 effective = self._client.request("GET", "/config",
                                                  timeout=self.plugin_timeout_s) or {}
-                check_effective_config(effective, self._server_env, account=self.account,
-                                       model=self.model, small_model=self.small_model,
-                                       servers=self._plugin_servers())
+                self._check_effective(effective, self._server_env)
                 return True
             except Exception as exc:  # noqa: BLE001 - a failed check is a refusal, never a crash
                 err = exc
@@ -1599,14 +1698,15 @@ class OpencodeRunner:
                 self.stream.append("rollover", {"phase": "coalesced", "inbox_id": other["id"],
                                                 "into": row["id"]})
 
-    def _model_info(self):
+    def _model_info(self, timeout=None):
         """The cousin's model as GET /config/providers lists it, read once
         per start; {} when opencode does not list it, None when it did not
         answer. The providers' keys in that answer never leave here."""
         if self._model_entry is None:
             provider, model = split_model(self.model)
             try:
-                listed = (self._client.request("GET", "/config/providers") or {}).get("providers")
+                listed = (self._client.request("GET", "/config/providers", timeout=timeout)
+                          or {}).get("providers")
             except OpencodeError:
                 return None
             self._model_entry = next(((entry.get("models") or {}).get(model) or {}
@@ -1697,7 +1797,8 @@ class OpencodeRunner:
         part = p.get("part") if isinstance(p.get("part"), dict) else {}
         sid = p.get("sessionID") or info.get("sessionID") or part.get("sessionID")
         if sid != self.opencode_session and not (kind == "session.error" and sid is None):
-            return          # another session (a subagent's, say): not this turn's
+            self._on_child(kind, sid, p, info, part)
+            return
         run = self._run
         if run is not None:
             run.last_event = time.monotonic()
@@ -1717,6 +1818,53 @@ class OpencodeRunner:
             self._on_permission(p)
         elif kind == "session.compacted":
             self._on_compacted()
+
+    def _on_child(self, kind, sid, p, info, part):
+        """An event of another session: a subagent's (`task` runs one in a
+        session below this one, or below another subagent's) is part of the
+        turn that started it. Its tool calls are recorded, with its session
+        as `agent_id`; its tokens and cost count for the turn, never for the
+        context pressure; a usage limit it waits out is the turn's; and it
+        keeps the turn's idle clock from running. Its words stay its own: the
+        parent gets them as the call's result. Any other session's event is
+        dropped, and so is what a subagent of an earlier turn still sends."""
+        run = self._run
+        if kind == "session.created":
+            if run is not None and info.get("parentID") in {self.opencode_session, *run.children}:
+                run.children.add(info.get("id") or sid)
+            return
+        if run is None or sid not in run.children or not self._live:
+            return
+        run.last_event = time.monotonic()
+        if kind == "message.updated" and info.get("role") == "assistant" and info.get("id"):
+            self._count(run, info)
+        elif kind == "session.status":
+            self._on_status(run, p.get("status") if isinstance(p.get("status"), dict) else {})
+        elif kind == "message.part.updated" and part.get("type") == "tool":
+            self._on_tool(run, dict(part, sessionID=sid))
+
+    def _agent_of(self, part):
+        """{"agent_id": <session>} for a subagent's tool part, {} for the
+        cousin's own."""
+        sid = part.get("sessionID")
+        return {"agent_id": sid} if sid and sid != self.opencode_session else {}
+
+    def _call_id(self, part):
+        """The call's id on the stream and in the record: a provider may
+        number each session's calls from the start again, so a subagent's
+        carries its session."""
+        call = str(part.get("callID") or part.get("id"))
+        agent = self._agent_of(part)
+        return "%s.%s" % (agent["agent_id"], call) if agent else call
+
+    @staticmethod
+    def _count(run, info):
+        """An answer's cost and tokens, per message id: opencode sends a
+        message again as it grows."""
+        if isinstance(info.get("cost"), (int, float)):
+            run.costs[info["id"]] = info["cost"]
+        if isinstance(info.get("tokens"), dict):
+            run.spent[info["id"]] = info["tokens"]
 
     def _on_status(self, run, status):
         """opencode asks a provider that refused again by itself, at `next`
@@ -1755,13 +1903,10 @@ class OpencodeRunner:
             return
         sent.started = True
         run.assistant_ids.add(mid)
-        if isinstance(info.get("cost"), (int, float)):
-            run.costs[mid] = info["cost"]
+        self._count(run, info)
         tokens = info.get("tokens")
-        if isinstance(tokens, dict):
-            run.spent[mid] = tokens     # opencode re-sends a message: per id, never twice
-            if any(tokens.get(k) for k in ("input", "output", "total")):
-                run.tokens = tokens
+        if isinstance(tokens, dict) and any(tokens.get(k) for k in ("input", "output", "total")):
+            run.tokens = tokens
 
     def _on_part(self, run, part):
         if run is None or not self._live:
@@ -1805,35 +1950,43 @@ class OpencodeRunner:
 
     def _on_tool(self, run, part):
         state = part.get("state") if isinstance(part.get("state"), dict) else {}
-        status, call = state.get("status"), part.get("callID") or part.get("id")
+        status, key = state.get("status"), self._call_id(part)
         if status not in ("running", "completed", "error"):
             return
-        if (call, "tool") not in run.emitted:
-            run.emitted.add((call, "tool"))
-            self.stream.append("tool", {"id": call, "name": part.get("tool"),
-                                        "input": state.get("input") or {}})
+        agent = self._agent_of(part)
+        below = state.get("metadata") if isinstance(state.get("metadata"), dict) else {}
+        if part.get("tool") == "task" and below.get("sessionId") not in (
+                None, "", self.opencode_session):
+            # resumed (task_id), or its session.created was missed (a reconnect)
+            run.children.add(below["sessionId"])
+        if (key, "tool") not in run.emitted:
+            run.emitted.add((key, "tool"))
+            self.stream.append("tool", {"id": key, "name": part.get("tool"),
+                                        "input": state.get("input") or {}, **agent})
             self._record("PreToolUse", part, state)
-            self._check_repeat(run, part, state)
-        if status == "running" and (call, "result") not in run.emitted:
-            run.open_tools[call] = (part, state)
-        if status in ("completed", "error") and (call, "result") not in run.emitted:
-            run.emitted.add((call, "result"))
-            run.open_tools.pop(call, None)
+            if not agent:
+                self._check_repeat(run, part, state)
+        if status == "running" and (key, "result") not in run.emitted:
+            run.open_tools[key] = (part, state)
+        if status in ("completed", "error") and (key, "result") not in run.emitted:
+            run.emitted.add((key, "result"))
+            run.open_tools.pop(key, None)
             text = state.get("output") if status == "completed" else state.get("error")
-            self.stream.append("tool_result", {"tool_use_id": call,
+            self.stream.append("tool_result", {"tool_use_id": key,
                                                "is_error": status == "error",
-                                               "text": str(text or "")[:TEXT_CHARS]})
+                                               "text": str(text or "")[:TEXT_CHARS], **agent})
             if status == "error" and str(text or "").startswith(DENIED):
                 self.stream.append("policy", {"tool": sdk_tool_name(part.get("tool")),
                                               "decision": "deny",
                                               "reason": str(text)[len(DENIED):],
-                                              "opencode_tool": part.get("tool")})
-            if status == "completed" and sdk_tool_name(part.get("tool")) == hooks.REPLY_TOOL \
-                    and str(text or "").startswith(tools.REPLIED):
-                run.replied.note(state.get("input"))
-            if status == "completed" and sdk_tool_name(part.get("tool")) == hooks.SEND_TOOL \
-                    and _sent_ok(text):
-                run.replied.note_send(state.get("input"))
+                                              "opencode_tool": part.get("tool"), **agent})
+            # a subagent's reply or send answers no thread of the turn
+            if status == "completed" and not agent:
+                name = sdk_tool_name(part.get("tool"))
+                if name == hooks.REPLY_TOOL and str(text or "").startswith(tools.REPLIED):
+                    run.replied.note(state.get("input"))
+                elif name == hooks.SEND_TOOL and _sent_ok(text):
+                    run.replied.note_send(state.get("input"))
             self._record("PostToolUse" if status == "completed" else "PostToolUseFailure",
                          part, state)
 
@@ -1879,15 +2032,16 @@ class OpencodeRunner:
         such call is closed here as an interrupted failure, its `tool_result`
         on the stream and its activity line written, so a cut call is never
         missing from the record."""
-        for call, (part, state) in list(run.open_tools.items()):
-            run.open_tools.pop(call, None)
-            if (call, "result") in run.emitted:
+        for key, (part, state) in list(run.open_tools.items()):
+            run.open_tools.pop(key, None)
+            if (key, "result") in run.emitted:
                 continue
-            run.emitted.add((call, "result"))
+            run.emitted.add((key, "result"))
             error = "the turn ended while the call was running (%s); its result was not seen" % why
             try:
-                self.stream.append("tool_result", {"tool_use_id": call, "is_error": True,
-                                                   "text": error[:TEXT_CHARS]})
+                self.stream.append("tool_result", {"tool_use_id": key,
+                                                   "is_error": True, "text": error[:TEXT_CHARS],
+                                                   **self._agent_of(part)})
             except Exception:  # noqa: BLE001 - the record below still runs
                 pass
             self._record("PostToolUseFailure", part, dict(state, error=error), interrupt=True)
@@ -1898,13 +2052,17 @@ class OpencodeRunner:
         A PreToolUse the policy denies is not recorded (hooks.recorder_for's
         rule: the call never ran). A recorder failure is a `hook` event."""
         name = sdk_tool_name(part.get("tool"))
-        args = state.get("input") if isinstance(state.get("input"), dict) else {}
-        if event == "PreToolUse" and self.policy.decide(name, args)[0] != "allow":
+        args = dict(state["input"]) if isinstance(state.get("input"), dict) else {}
+        if name == "Skill" and args.get("name"):
+            args["skill"] = args["name"]        # the Skill tool's word for it
+        agent = self._agent_of(part)
+        if event == "PreToolUse" and (self.policy.decide(name, args)[0] != "allow" or (
+                agent and name == hooks.REPLY_TOOL and not str(args.get("thread") or "").strip())):
             return
-        payload = {"hook_event_name": event, "tool_name": name, "tool_input": dict(args),
-                   "tool_use_id": part.get("callID") or part.get("id"),
+        payload = {"hook_event_name": event, "tool_name": name, "tool_input": args,
+                   "tool_use_id": self._call_id(part),
                    "session_id": self.opencode_session, "cwd": str(self.home),
-                   "opencode_tool": part.get("tool")}
+                   "opencode_tool": part.get("tool"), **agent}
         if event == "PostToolUse":
             payload["tool_response"] = state.get("output")
         elif event == "PostToolUseFailure":
@@ -2061,13 +2219,69 @@ class OpencodeRunner:
                     context=row["context"], message_id=row["message_id"],
                     note=envelope.row_note(row), quote=row.get("quote") or "")
 
-    def _send(self, run, row, text=None):
+    def _beside(self, row):
+        """What an operator's or a person's chat message brings along: recall
+        and the skills hint, as the SDK lane's prompt hook adds them, side by
+        side and at most BESIDE_BUDGET_S. "" when there is nothing, when the
+        row already carries its context, and for any other row (a peer's
+        words are not searched for). Never at the cost of the turn: what is
+        late or fails is left out, and the stream says so. An interrupt or a
+        stop ends the wait."""
+        body = row["body"] or ""
+        try:
+            kind, _ = parse_thread(row["thread_id"])
+        except DeliveryError:
+            return ""
+        if kind not in SURFACE_KINDS or not body.strip() or row["context"]:
+            return ""
+        got = {}
+
+        def ask(name, f):
+            try:
+                got[name] = f(body)
+            except Exception as err:  # noqa: BLE001 - said below, never a lost turn
+                got[name] = err
+        asks = [threading.Thread(target=ask, args=(name, f), name="opencode-" + name, daemon=True)
+                for name, f in (("recall", self._recall), ("skills_hint", self._hinter.hint))]
+        deadline = time.monotonic() + BESIDE_BUDGET_S
+        for t in asks:
+            t.start()
+        cut = False
+        for t in asks:
+            while t.is_alive() and not cut and time.monotonic() < deadline:
+                t.join(max(0.0, min(self.poll_s, deadline - time.monotonic())))
+                cut = self._interrupt_waits()
+        out = []
+        for name, empty in (("recall", {"hits": 0}), ("skills_hint", {"skills": []})):
+            answer = got.get(name)
+            if answer is None:
+                if not cut:
+                    self.stream.append(name, dict(empty, timed_out=True))
+            elif isinstance(answer, Exception):
+                self.stream.append(name, dict(empty, error="%s: %s" % (
+                    type(answer).__name__, answer)))
+            elif name == "recall":
+                text, n, items = answer
+                self.stream.append(name, {"hits": n, **({"text": text, "items": list(items)}
+                                                        if n and text else {})})
+                out.append(text)
+            else:
+                text, hits = answer
+                if hits:
+                    self.stream.append(name, {"skills": [h for h, _ in hits],
+                                              "scores": [score for _, score in hits]})
+                out.append(text)
+        return "\n\n".join(t for t in out if t)
+
+    def _send(self, run, row, text=None, beside=""):
         """One prompt into the session: the composed prompt as
-        `system`, the named model, the envelope text, and a row's images
-        beside it."""
+        `system`, the named model, the envelope text with what `_beside`
+        found, and a row's images beside it."""
         files = ()
         if text is None:
             item = self._row_item(row)
+            if beside:
+                item = dataclasses.replace(item, context=beside)
             text, refused = envelope.render(item), self._refused.get(row["id"])
             if refused is None:
                 files = envelope.file_parts(item)
@@ -2101,7 +2315,13 @@ class OpencodeRunner:
         self.stream.append("turn_start", {"inbox_ids": [first["id"]], "bodies": [first["body"]],
                                           "thread_id": first["thread_id"]})
         try:
-            self._send(run, first)
+            beside = self._beside(first)
+            if self._stop.is_set():     # nothing went out: the next start runs it
+                run.sent.append(_Sent(first, "", ()))
+                self._settle(run, stopping=True)
+                self._end_turn(run)
+                return False
+            self._send(run, first, beside=beside)
         except Exception as exc:  # noqa: BLE001 - the prompt was not accepted
             self._unsent(run, first, exc)
             return False
@@ -2173,9 +2393,7 @@ class OpencodeRunner:
                     if now >= stop_at:
                         self._settle(run, stopping=True)
                         break
-                self._take_interrupts()
-                if self._interrupt_asked == self._turn_seq and not self._interrupt_requested:
-                    self._abort()
+                self._see_interrupts()
                 self._fold(run)
                 if self._gap:
                     self._gap = False
@@ -2239,6 +2457,30 @@ class OpencodeRunner:
                 self.stream.append("error", {"error": "interrupt: %s" % err})
             return False
 
+    def _see_interrupts(self):
+        """Act on an interrupt, a row's or one asked in process."""
+        self._take_interrupts()
+        if self._interrupt_asked == self._turn_seq and not self._interrupt_requested:
+            self._abort()
+
+    def _interrupt_waits(self):
+        """A stop, or an interrupt nobody acted on yet. It only looks: the
+        row stays for `_see_interrupts`."""
+        if self._stop.is_set():
+            return True
+        if self._interrupt_requested:
+            return False
+        if self._interrupt_asked == self._turn_seq:
+            return True
+        if not self.takes_interrupts or not self._live or self._store_busy.pausing():
+            return False
+        try:
+            return any(row["state"] == "queued" for row in self.inbox.open_rows(INTERRUPT))
+        except Exception as exc:  # noqa: BLE001 - only a busy store is waited out
+            if not self._store_busy.failed(exc):
+                raise
+            return False
+
     def _take_interrupts(self):
         """Interrupt rows on their own path, every poll: the first
         aborts the run, and every one closes `delivered`; one opencode
@@ -2287,11 +2529,13 @@ class OpencodeRunner:
         if rows:
             self._store_busy.claimed()
         for i, row in enumerate(rows):
-            if self._interrupt_requested:
-                self.inbox.requeue(row["id"])
-                continue
             try:
-                self._send(run, row)
+                beside = "" if self._interrupt_requested else self._beside(row)
+                self._see_interrupts()
+                if self._interrupt_requested or self._stop.is_set():
+                    self.inbox.requeue(row["id"])
+                    continue
+                self._send(run, row, beside=beside)
             except Exception as exc:  # noqa: BLE001 - not sent: back to the queue
                 for rest in rows[i:]:
                     self.inbox.requeue(rest["id"])

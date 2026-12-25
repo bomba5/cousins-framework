@@ -133,9 +133,9 @@ with `thread` too when two threads are live."""
 
 # The skills hint, for the lane that gives it (render's `skill_hint`): one
 # paragraph after the envelope's, in "How messages reach you". The SDK
-# lane gives it (cousin_lib/skills_hint.py); opencode loads no skills and
-# the tmux kind has no per-turn context hook, so they pass False and keep
-# their bytes.
+# lane gives it (cousin_lib/skills_hint.py), and so does opencode, whose
+# skill tool is lowercase: it passes the tool's name. The tmux kind has no
+# per-turn context hook, so it passes False and keeps its bytes.
 SKILL_HINT = """A `[fw-skills]` line beside a message names the skills you load that
 match it: use the one that fits, through the `Skill` tool, instead of
 working from memory."""
@@ -286,7 +286,8 @@ def render(registry, version, *, tool_name=None, runner=None, other_servers=OTHE
     if skill_hint:
         paragraphs = static.split("\n\n")
         at = next(i for i, p in enumerate(paragraphs) if p.startswith("## How messages reach you"))
-        paragraphs.insert(at + 2, SKILL_HINT)
+        paragraphs.insert(at + 2, SKILL_HINT if skill_hint is True
+                          else SKILL_HINT.replace("`Skill`", "`%s`" % skill_hint))
         static = "\n\n".join(paragraphs)
     if call_form:
         paragraphs = static.split("\n\n")

@@ -996,14 +996,21 @@ def _extract(path, commit, folder, dest):
     return sorted(p.name for p in out.iterdir() if p.is_dir())
 
 
-def export_plugins(root, home, slug, *, base=None, omit=None):
+def _named(text, name):
+    """SKILL.md with `name` in its front matter, for a loader that knows a
+    skill by that line alone (opencode), not by its plugin and folder."""
+    return re.sub(r"(?m)^name:.*$", lambda _: 'name: "%s"' % name, text, count=1)
+
+
+def export_plugins(root, home, slug, *, base=None, omit=None, full_names=False):
     """Export what the cousin loads, afresh, and return (plugin dirs,
     report). Each directory is a local plugin (a manifest plus skills/),
     read-only, named for the repository; a skill that does not parse is
     left out and reported, and so is a repository that is missing or has
     moved past its last approval. omit, a (repo, folder, name), leaves
     that one skill out: the approved copy a draft under test would
-    replace. Never raises for a skill problem."""
+    replace. full_names writes `<plugin>:<name>` as each skill's name.
+    Never raises for a skill problem."""
     base = Path(base) if base is not None else export_dir(home)
     if base.exists():
         _writable_tree(base)
@@ -1047,6 +1054,8 @@ def export_plugins(root, home, slug, *, base=None, omit=None):
                 stops = stops_of(front)
                 if stops:
                     skill.write_text(_with_stops_line(skill.read_text(), name, stops))
+                if full_names:
+                    skill.write_text(_named(skill.read_text(), "%s:%s" % (plugin, name)))
         if not kept:
             if dest.exists():
                 shutil.rmtree(dest)
@@ -1110,6 +1119,8 @@ def trigger_test(root, home, slug, name, *, checker=None):
         model, effort = agent.get("model"), effort_of(agent)
 
         def checker(prompt, plugin_dirs):
+            if lane_of(home) == "opencode":
+                return None, "not run: the test needs the Claude agent, this cousin runs on opencode"
             return skill_trigger_check(account, root, prompt=prompt, model=model,
                                        effort=effort, plugin_dirs=plugin_dirs)
     else:
@@ -1133,7 +1144,7 @@ def trigger_test(root, home, slug, name, *, checker=None):
             prompt = str(meta[key])
             fired, detail = checker(prompt, list(plugins) + [draft])
             result[key] = {"prompt": prompt, "fired": fired, "detail": detail,
-                           "pass": (fired == expect) == wanted}
+                           "pass": detail == "ok" and (fired == expect) == wanted}
         result["pass"] = all(result[k]["pass"] for k in TRIGGER_KEYS)
     path = trigger_path(root, home, slug, name)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -1881,9 +1892,7 @@ def lane_of(home):
     return runner if isinstance(runner, str) else None
 
 
-def text_list(root, home, slug, *, lane=None):
-    if (lane or lane_of(home)) == "opencode":
-        return "none: this lane loads no skills"
+def text_list(root, home, slug):
     from cousin_lib import skills_check
     lines = []
     for item in loaded(root, home, slug):

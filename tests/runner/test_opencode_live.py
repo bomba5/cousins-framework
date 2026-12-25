@@ -26,9 +26,11 @@ import time
 import unittest
 import zlib
 from pathlib import Path
+from unittest import mock
 
+from cousin_lib import skills
 from cousin_lib.delivery import Item
-from cousin_lib.runner import auth
+from cousin_lib.runner import auth, hooks
 from cousin_lib.runner.main import runner_for
 from cousin_lib.runner.opencode import PLUGIN_DEPENDENCY, OpencodeRunner
 from tests._hermetic import HermeticCase
@@ -112,6 +114,9 @@ class TestLiveOpencode(HermeticCase):
             '[cousin]\nslug = "wren"\nname = "Wren"\n\n[agent]\nrunner = "opencode"\n'
             'account = "lab"\nmodel = "local/m1"\nopencode_bin = "%s"\n'
             'opencode_models_fetch = false\nreply_gate = false\npeer_gate = false\n' % BIN + agent)
+        return self.up()
+
+    def up(self):
         r = runner_for(self.home)
         self.assertIsInstance(r, OpencodeRunner)
         self.raw = r._events = _Recording()
@@ -250,10 +255,81 @@ class TestLiveOpencode(HermeticCase):
         r = self.boot([("status", 429, "Rate limit reached for m1"), ("text", "back")])
         a = r.enqueue(_op("hello"))
         self.assertEqual(self.done(a), "delivered")
-        self.assertTrue(_wait(lambda: r.state() == "idle", 10))
-        self.assertEqual([p["to"] for p in self.payloads("state")][-4:],
-                         ["running", "rate_limited", "running", "idle"])
+        self.assertTrue(_wait(lambda: [p["to"] for p in self.payloads("state")][-4:] == [
+            "running", "rate_limited", "running", "idle"], 10), self.payloads("state"))
         self.assertIn("status.retry", self.sigs())
+
+    def test_the_model_is_offered_the_approved_skills_alone(self):
+        """Folders opencode would read by itself hold a skill each; the
+        export holds one, under its full name. The list is in the system
+        prompt, and a skill off the list is refused."""
+        def skill(folder, name):
+            folder.mkdir(parents=True)
+            (folder / "SKILL.md").write_text(
+                '---\nname: "%s"\ndescription: "Use when testing."\n---\n\nbody of %s\n'
+                % (name, name))
+
+        def export(root, home, slug, **kw):
+            base = skills.export_dir(home) / "personal"
+            skill(base / "skills" / "board-check", "personal:board-check")
+            for place in (".claude", ".agents"):
+                skill(home / place / "skills" / "planted", "planted-%s" % place[1:])
+            return [base], {"loaded": ["personal:board-check"], "skipped": []}
+        with mock.patch.object(skills, "export_plugins", export):
+            r = self.boot([("tool", "skill", {"name": "personal:board-check"}),
+                           ("tool", "skill", {"name": "customize-opencode"}), ("text", "ok")])
+        a = r.enqueue(_op("go"))
+        self.assertEqual(self.done(a), "delivered")
+        self.assertEqual(self.payloads("skills"),
+                         [{"loaded": ["personal:board-check"], "skipped": []}])
+        sent = self.provider.chats()[-1]["body"]["messages"]
+        system = json.dumps([m for m in sent if m["role"] == "system"])
+        self.assertIn("<name>personal:board-check</name>", system)
+        for name in ("planted-claude", "planted-agents", "customize-opencode"):
+            self.assertNotIn(name, system)
+        used, refused = [json.dumps(m["content"]) for m in sent if m["role"] == "tool"]
+        self.assertIn("body of personal:board-check", used)
+        self.assertIn("prevents you from using", refused)
+
+    def test_a_subagents_calls_are_recorded_and_its_reply_names_a_thread(self):
+        r = self.boot([("tool", "task", {"description": "look", "prompt": "look",
+                                         "subagent_type": "general"}),
+                       ("tool", "bash", {"command": "echo from-below", "description": "say"}),
+                       ("tool", "cousin_reply", {"text": "hi"}),
+                       ("text", "looked"), ("text", "done")])
+        seen, real = [], r.recorder
+        r.recorder = lambda payload: seen.append(payload) or real(payload)
+        a = r.enqueue(_op("go"))
+        self.assertEqual(self.done(a), "delivered")
+        calls = self.payloads("tool")
+        self.assertEqual([c["name"] for c in calls], ["task", "bash", "cousin_reply"])
+        self.assertEqual(["agent_id" in c for c in calls], [False, True, True])
+        results = {p["tool_use_id"]: p for p in self.payloads("tool_result")}
+        self.assertIn("from-below", results[calls[1]["id"]]["text"])
+        self.assertIn(hooks.SUBAGENT_REPLY_REASON, results[calls[2]["id"]]["text"])
+        self.assertEqual([(p["hook_event_name"], p["tool_name"]) for p in seen
+                          if p.get("agent_id")],
+                         [("PreToolUse", "Bash"), ("PostToolUse", "Bash"),
+                          ("PostToolUseFailure", "mcp__cousin__reply")])
+
+    def test_a_subagent_resumed_after_a_restart_is_still_one(self):
+        task = {"description": "look", "prompt": "look", "subagent_type": "general"}
+        r = self.boot([("tool", "task", task), ("text", "looked"), ("text", "done")])
+        self.assertEqual(self.done(r.enqueue(_op("go"))), "delivered")
+        below = [e["properties"]["info"]["id"] for e in list(self.raw.raw)
+                 if e.get("type") == "session.created"
+                 and e["properties"]["info"].get("parentID") == r.opencode_session]
+        self.assertEqual(len(below), 1)
+        r.stop(timeout=15)
+        self.provider.add(("tool", "task", dict(task, task_id=below[0])),
+                          ("tool", "cousin_reply", {"text": "hi"}),
+                          ("text", "looked again"), ("text", "done again"))
+        r = self.up()
+        self.assertEqual(self.done(r.enqueue(_op("again"))), "delivered")
+        call = self.payloads("tool")[-1]
+        self.assertEqual((call["name"], call.get("agent_id")), ("cousin_reply", below[0]))
+        result = [p for p in self.payloads("tool_result") if p["tool_use_id"] == call["id"]]
+        self.assertIn(hooks.SUBAGENT_REPLY_REASON, result[0]["text"])
 
     # -- (1) one turn --------------------------------------------------------------
     def test_one_turn_is_answered(self):
@@ -357,6 +433,16 @@ class TestLiveOpencode(HermeticCase):
         self.assertIn("msg.assistant:error=MessageAbortedError", s[idle:])
         self.assertEqual(len(self.payloads("result")), 1, "the late tail closes nothing")
 
+    def test_an_interrupt_at_the_first_prompt_leaves_the_session_working(self):
+        r = self.boot([("text", "one"), ("text", "two")])
+        a = r.enqueue(_op("first"))
+        self.assertTrue(_wait(lambda: self.payloads("user"), 20))
+        r.interrupt()
+        self.done(a)
+        b = r.enqueue(_op("second"))
+        self.assertEqual(self.done(b), "delivered")
+        self.assertTrue(self.payloads("text"), "the model answered")
+
     def test_an_abort_requeues_the_prompt_folded_behind_the_running_one(self):
         r = self.boot([("slow", 120, "the first answer, cut"), ("text", "the second, later")])
         a = r.enqueue(_op("first, slow"))
@@ -383,9 +469,8 @@ class TestLiveOpencode(HermeticCase):
         self.assertIn("second, folded", lasts[1])
 
     def test_an_interrupt_before_the_model_answers_delivers_the_row(self):
-        """opencode's first prompt of a server spends seconds on its own setup
-        before it calls the model: an abort then is one idle pair, no error,
-        no answer (the fake's PREP step)."""
+        """An abort before opencode began an answer is one idle pair and no
+        error (the fake's PREP step); a little later there is one."""
         r = self.boot([("text", "never asked")])
         a = r.enqueue(_op("stop me early"))
         self.assertTrue(_wait(lambda: a.inbox_id in [u["echo_of"] for u in
@@ -397,10 +482,9 @@ class TestLiveOpencode(HermeticCase):
         self.assertTrue(result[0]["interrupted"])
         self.assertFalse(result[0]["is_error"])
         s = self.settled_tail()
-        if not self.provider.chats():           # the abort landed before the model call
+        if "msg.assistant" not in [x.split(":")[0] for x in s]:
             self.assertNotIn("error.MessageAbortedError", s)
             self.assertEqual(s.count("session.idle"), 1)
-            self.assertNotIn("msg.assistant", [x.split(":")[0] for x in s])
         # the next turn runs normally
         b = r.enqueue(_op("now answer"))
         self.assertEqual(self.done(b), "delivered")

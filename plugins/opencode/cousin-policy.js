@@ -34,6 +34,8 @@
 
 const ENV = "COUSIN_POLICY_FILE";
 const PREFIX = "denied by policy: ";
+// The SDK lane's words (runner/hooks.py SUBAGENT_REPLY_REASON).
+const SUBAGENT_REPLY = "a subagent must name the thread it answers";
 const ASK_SUFFIX = " (ask is enforced as deny on the opencode lane: approvals need the sdk runner)";
 
 function fs() {
@@ -113,11 +115,15 @@ function named(list, tool) {
 
 // ["allow", ""] | ["deny", reason] | ["ask", reason], for opencode's tool
 // name and its arguments.
-function decide(compiled, tool, args) {
+function decide(compiled, tool, args, subagent) {
   if (!compiled || compiled.fatal) {
     return ["deny", "cousin-policy: " + ((compiled && compiled.fatal) || "no policy loaded")];
   }
   const name = canonical(compiled, tool);
+  if (subagent && name === compiled.own_prefix + "reply"
+      && !String((args && typeof args === "object" && args.thread) || "").trim()) {
+    return ["deny", SUBAGENT_REPLY];
+  }
   let hit = named(compiled.deny_tools, name);
   if (hit) return ["deny", compiled.file + ": deny_tools lists " + hit];
   const command = args && typeof args === "object" ? args.command : undefined;
@@ -178,10 +184,22 @@ function acknowledge(compiled) {
 async function server(_input, _options) {
   const compiled = load(typeof process !== "undefined" ? process.env[ENV] : undefined);
   acknowledge(compiled);
+  // The sessions a session started (the task tool). One resumed after a
+  // server restart is not created again: the call that resumes it names it.
+  const subagents = new Set();
   return {
+    event: async (input) => {
+      const event = (input && input.event) || {};
+      const info = (event.properties && event.properties.info) || {};
+      if (event.type === "session.created" && info.parentID) subagents.add(info.id);
+    },
     "tool.execute.before": async (input, output) => {
-      const [decision, reason] = decide(compiled, input && input.tool, output && output.args);
+      const { tool, sessionID } = input || {};
+      const args = output && output.args;
+      const [decision, reason] = decide(compiled, tool, args, subagents.has(sessionID));
       if (decision !== "allow") throw refusal(decision, reason);
+      const resumed = tool === "task" && args && args.task_id;
+      if (resumed && resumed !== sessionID) subagents.add(resumed);
     },
     "shell.env": async (_input, output) => {
       if (!compiled.fatal && output && output.env) Object.assign(output.env, compiled.shell_env);

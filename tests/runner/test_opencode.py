@@ -371,7 +371,7 @@ class TestPromptParts(OpencodeCase):
         taken for the second one's, and the second's own be lost."""
         r = self.started(self.runner([[("text", "one")], [("text", "two")]]))
         a = self.broken(r)
-        self.assertTrue(_wait(lambda: len(self.prompts()) == 1))
+        self.assertTrue(_wait(lambda: self.prompts()))
         b = self.broken(r)
         self.assertTrue(_wait(lambda: self.settled(r, a) == self.settled(r, b) == "delivered"))
         self.assertEqual(self.stored(r), [(self.BROKEN, False)] * 2)

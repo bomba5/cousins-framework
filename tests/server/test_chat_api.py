@@ -165,7 +165,8 @@ class TestRunnerCousin(ApiCase):
             self.assertEqual(self._quote({"id": said["id"]}, user="Sam"), "")
 
     def test_a_reply_to_nothing_known_is_delivered_without_a_quote(self):
-        for ref in ({"id": 999}, {"id": "x"}, {}, "text", 7, [1], None):
+        for ref in ({"id": 999}, {"id": "x"}, {"id": 10**30}, {"id": float("inf")}, {},
+                    "text", 7, [1], None):
             self.assertEqual(self._quote(ref), "", ref)
 
     def test_a_reply_put_again_after_a_crash_keeps_its_quote(self):

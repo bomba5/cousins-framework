@@ -1069,9 +1069,9 @@ runner starts and stay as they are until it restarts, since each is part of
 the cached prompt; the runner's head `runner` stream event says what they are
 (`cli_extras`). A bad value is refused at runner start, exit 2.
 
-`rollover_at_tokens` (a whole number, 50000 to 2000000, unset by default) is
-the same limit in tokens, on the `sdk` and `opencode` lanes: the runner rolls
-over once the context holds that many. Prefer it when the size matters: a
+`rollover_at_tokens` (a whole number, unset by default; the console takes 50000
+to 2000000) is the same limit in tokens, on the `sdk` and `opencode` lanes: the
+runner rolls over once the context holds that many. Prefer it when the size matters: a
 percentage is of the window the agent CLI counts against, which can be smaller
 than the model's and can change with a CLI update. With both set, the first
 one reached counts. The rollover's reason in the stream names both, as in
@@ -1345,8 +1345,8 @@ and the kinds of threads it is on, the cousin's last activity note, then the
 state digest, whose layers every session shares. It never carries a row's
 words, a sender or a thread key from the primary's live turn. A side
 session's `activity` note is written as `[<kind> session] ...`. It starts
-over, with a fresh digest, at the context pressure `rollover_at_percent`
-sets and whenever the primary moves to a new generation. Its session id is
+over, with a fresh digest, at the context pressure `rollover_at_percent` or
+`rollover_at_tokens` sets and whenever the primary moves to a new generation. Its session id is
 kept in `data/runner-session-<kind>.json` and its event stream in
 `data/stream/sdk-<kind>-<id>.jsonl`, headed by a `side_session` event, never
 by the `runner` event that heads the primary's stream. A side session that
@@ -1482,9 +1482,10 @@ A rollover is the SDK lane's: the handoff is asked for in the old session
 with the state digest as its first message; the old session stays in
 opencode's store. Context pressure is the last answer's tokens against the
 model's context limit as opencode reports it (`GET /config/providers`),
-against `rollover_at_percent`; a model opencode reports no limit for has no
-pressure rollover (the stream says so once) and only the daily cadence
-applies. A local endpoint model has a limit only when its account names
+against `rollover_at_percent`, and those tokens against `rollover_at_tokens`
+when it is set. For a model opencode reports no limit for, only
+`rollover_at_tokens` applies; without it there is no pressure rollover (the
+stream says so once), only the daily cadence. A local endpoint model has a limit only when its account names
 `endpoint_context`. `cousin-spawn --runner opencode` writes no model: add `model` (and
 the account) before the first start, or the runner refuses it.
 

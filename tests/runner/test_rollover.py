@@ -6,6 +6,7 @@ import unittest
 
 from cousin_lib.delivery import Item
 from cousin_lib.runner import rollover
+from cousin_lib.runner.base import RunnerError
 from cousin_lib.runner.inbox import Inbox
 from tests._hermetic import HermeticCase
 from tests.runner._home import temp_home
@@ -50,8 +51,13 @@ class TestPressure(HermeticCase):
         self.assertIsNone(rollover.token_limit({}))
         self.assertEqual(rollover.token_limit({"rollover_at_tokens": 250_000}), 250_000)
         for bad in ("250k", 0, -1, True, 2.5):
-            with self.assertRaisesRegex(ValueError, "whole number of tokens"):
+            with self.assertRaisesRegex(RunnerError, "whole number of tokens"):
                 rollover.token_limit({"rollover_at_tokens": bad})
+
+    def test_an_unreadable_autocompact_threshold_does_not_hide_the_limit_in_tokens(self):
+        usage = {"percentage": 63.0, "totalTokens": 252_000, "autoCompactThreshold": "x"}
+        self.assertTrue(rollover.pressure_due(usage, 80.0, 250_000))
+        self.assertFalse(rollover.pressure_due(usage, 80.0))
 
 
 class TestBequest(HermeticCase):
@@ -110,6 +116,14 @@ class TestHysteresis(HermeticCase):
         h = rollover.Hysteresis(); h.rolled_over()
         self.assertFalse(h.allow({"percentage": 57.5, "totalTokens": 230_000}, 80.0, 250_000))
         self.assertTrue(h.allow({"percentage": 55.0, "totalTokens": 220_000}, 80.0, 250_000))
+
+    def test_a_reading_without_a_percentage_rearms_on_its_tokens(self):
+        h = rollover.Hysteresis(); h.rolled_over()
+        self.assertFalse(h.allow({"totalTokens": 230_000}, 80.0, 250_000))
+        # under the limit in tokens, but as near the CLI's own compaction as before
+        self.assertFalse(h.allow({"totalTokens": 146_000, "autoCompactThreshold": 155_000},
+                                 80.0, 250_000))
+        self.assertTrue(h.allow({"totalTokens": 220_000}, 80.0, 250_000))
 
 
 class TestRefusalFallback(HermeticCase):

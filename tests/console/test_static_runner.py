@@ -561,6 +561,18 @@ process.stdout.write(JSON.stringify({
         # the checkpoint before the result and the meta after it land on one line
         self.assertEqual(got["footer"], "done · 3 steps · 255k tok · $0.44 est · 2 memories · checkpoint")
 
+    def test_a_replys_divider_shows_the_new_words_not_the_quote(self):
+        got = self.run_node("""
+const head = "[operator:jo] chat from jo at 2026-09-25 09:48 UTC";
+const quote = '[in reply to #4 from Wren at 2026-09-25 09:40 UTC: "' + "which one? ".repeat(20) + '"]';
+const turn = text => rpTurnHead({user: text});
+process.stdout.write(JSON.stringify([
+  turn(head + "\\n" + quote + "\\n\\nthe second"),
+  turn(head + "\\n\\n[in reply to #4 is what I typed"),
+].map(h => [h.head, h.snippet])));""")
+        self.assertEqual(got, [["jo 09:48", "the second"],
+                               ["jo 09:48", "[in reply to #4 is what I typed"]])
+
     def test_a_background_turn_is_its_own_turn_row(self):
         # a CLI turn of its own between turns (a task notification)
         got = self.run_node(self.EVENTS + """

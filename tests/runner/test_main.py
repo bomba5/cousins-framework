@@ -417,6 +417,14 @@ class TestAuthLane(HermeticCase):
             self.assertEqual(rc, 2)
             self.assertIn(line.split(" ")[0], err)
 
+    def test_a_bad_rollover_limit_is_exit_2_at_start(self):
+        for line in ('rollover_at_tokens = "250k"', 'rollover_at_percent = "most"'):
+            home = temp_home(self, runner="sdk")
+            (home / "cousin.toml").write_text((home / "cousin.toml").read_text() + line + "\n")
+            rc, err = _run(["--home", str(home), "--once"])
+            self.assertEqual(rc, 2)
+            self.assertIn(line.split(" ")[0], err)
+
     def test_a_thinking_display_the_cli_would_refuse_is_exit_2_at_start(self):
         home = temp_home(self, runner="sdk")
         (home / "cousin.toml").write_text(

@@ -209,10 +209,12 @@ class Validate(_Case):
         home = self.cousin('runner = "sdk"\n')
         before = (home / "cousin.toml").read_bytes()
         out = agent_settings.validate(home, self.root, {
-            "effort": "max", "rollover_at_percent": 55, "auto_start": False,
+            "effort": "max", "rollover_at_percent": 55, "rollover_at_tokens": 250_000,
+            "auto_start": False,
             "account": "metered", "model": "claude-x", "sessions": {"peer": "own"}})
         self.assertEqual(out["rollover_at_percent"], 55.0)
         self.assertIsInstance(out["rollover_at_percent"], float)
+        self.assertEqual(out["rollover_at_tokens"], 250_000)
         self.assertEqual(out["sessions"], {"peer": "own"})
         self.assertEqual((home / "cousin.toml").read_bytes(), before)
 

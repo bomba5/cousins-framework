@@ -3,6 +3,19 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.33.1 - 2026-12-24
+
+### Fixed
+
+- **A reply with a bad link still arrives.** A `reply_to` id too large to be one made
+  the delivery fail, and held up the cousin's other messages waiting to be put again.
+- **`rollover_at_tokens` works without a context limit from opencode.** A local model
+  whose account sets no `endpoint_context` never rolled over on it.
+- A bad `rollover_at_tokens` or `rollover_at_percent` in `cousin.toml` stops the
+  runner with the reason, exit 2. It was started again and again before.
+- The runner pane's line for a turn shows the words of a reply, not the message it
+  quotes.
+
 ## 4.33.0 - 2026-12-24
 
 ### Added

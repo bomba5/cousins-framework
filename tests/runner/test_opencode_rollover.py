@@ -255,6 +255,18 @@ class TestPressure(OpencodeCase):
         self.assertEqual(off[0]["model"], "local/m1")
         self.assertEqual(r.inbox.open_rows("flip"), [])
 
+    def test_a_limit_in_tokens_needs_no_context_limit_from_opencode(self):
+        """Each answer of the fake holds 14 tokens."""
+        r = self.started(self.runner(home=self.home(extra="rollover_at_tokens = 14\n")))
+        g0 = boot.read_generation(r.home)
+        a = r.enqueue(_op("fill the context"))
+        self.assertTrue(_wait(lambda: self.outcome(r, a) == "delivered"))
+        self.assertTrue(_wait(lambda: boot.read_generation(r.home) == g0 + 1, 10))
+        requested = [p for p in self.payloads(r, "rollover") if p["phase"] == "requested"]
+        self.assertEqual(requested[0]["reason"], "context pressure 14 tokens")
+        self.assertEqual([p for p in self.payloads(r, "system")
+                          if p.get("subtype") == "pressure_off"], [])
+
 
 class TestWiring(OpencodeCase):
     def accounts_toml(self, text):

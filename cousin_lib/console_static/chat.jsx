@@ -2662,7 +2662,8 @@ function rpFooterParts(meta) {
   return parts;
 }
 
-// A turn's divider: the envelope's first line and the start of the message.
+// A turn's divider: the envelope's first line and the start of the message,
+// without the line that quotes the message it answers (chat_api.quoted).
 function rpTurnHead(turn) {
   const src = turn.user != null ? turn.user : String((turn.bodies || [])[0] || "");
   const lines = src.split("\n");
@@ -2670,7 +2671,7 @@ function rpTurnHead(turn) {
   let title = head;
   if (/^\[[^\]]+\]/.test(lines[0] || "")) {
     title = lines[0];
-    rest = lines.slice(1).join("\n");
+    rest = lines.slice(/^\[in reply to #/.test(lines[1] || "") ? 2 : 1).join("\n");
     // "[operator:x] chat from x at 2026-09-25 09:48 UTC" reads as "x 09:48"
     const m = /^\[[^\]]+\]\s+\S+\s+from\s+(.+?)\s+at\s+\d{4}-\d{2}-\d{2}[ T](\d{2}:\d{2})/.exec(title);
     head = m ? m[1] + " " + m[2] : title;

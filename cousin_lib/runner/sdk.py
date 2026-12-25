@@ -643,8 +643,7 @@ class SdkRunner:
         # the box, which the rollover awaits; pressure is read after every
         # result, held back by the hysteresis after a rollover.
         self.handoff_deadline_s = float(handoff_deadline_s or rollover.HANDOFF_DEADLINE_S)
-        self.rollover_at_percent = float(self._agent_value("rollover_at_percent",
-                                                           rollover.ROLLOVER_AT_PERCENT))
+        self.rollover_at_percent = rollover.percent_limit(self._agent_table())
         self.rollover_at_tokens = rollover.token_limit(self._agent_table())
         self.handoff_box = rollover.HandoffBox()
         self.hysteresis = rollover.Hysteresis()

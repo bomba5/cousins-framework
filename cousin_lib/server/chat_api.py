@@ -299,7 +299,7 @@ def quoted(config, message_id, thread):
         return '[in reply to #%d from %s at %s UTC: "%s"]' % (
             target["id"], " ".join(str(target["user"]).split()),
             target["timestamp"][:16].replace("T", " "), words)
-    except (sqlite3.Error, OSError, ValueError, KeyError, TypeError):
+    except Exception:  # noqa: BLE001 - whatever the client sent as reply_to
         return ""
 
 

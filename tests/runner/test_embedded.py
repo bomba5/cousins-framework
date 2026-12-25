@@ -72,12 +72,14 @@ class EmbeddedCase(HermeticCase):
 
 class TestHolding(EmbeddedCase):
     def test_a_second_app_is_refused_until_the_first_is_gone(self):
-        r = self.runner(lease_s=1.0)
+        # a lease no slow host outlasts, then one that ends at once
+        r = self.runner(lease_s=90.0)
         first, second = Caller(r), Caller(r, instance="i2", app="kiosk")
         first.open()
         status, out = second.raw("open", **second.body)
         self.assertEqual((status, out["app"]), (409, "greenhouse"))
-        self.assertLess(out["silent_s"], 1.0)
+        self.assertLess(out["silent_s"], 90.0)
+        r.lease_s = 0.2
         self.assertTrue(_wait(lambda: second.raw("open", **second.body)[0] == 200))
         self.assertEqual(first.raw("next", lease=first.lease)[0], 410)
 

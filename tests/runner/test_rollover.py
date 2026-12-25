@@ -46,6 +46,17 @@ class TestPressure(HermeticCase):
             {"percentage": 63.2, "totalTokens": 252_143, "maxTokens": 400_000}),
             "context pressure 63%, 252,143 of 400,000 tokens")
         self.assertEqual(rollover.pressure_reason({"percentage": 91.0}), "context pressure 91%")
+        self.assertEqual(rollover.pressure_reason({"totalTokens": 300000}),
+                         "context pressure 300,000 tokens")
+        self.assertEqual(rollover.pressure_reason({}), "context pressure")
+
+    def test_a_percentage_that_is_no_limit_is_refused(self):
+        for bad in (True, False, float("nan"), float("inf"), 10 ** 400, "most", None, []):
+            with self.assertRaises(RunnerError, msg=repr(bad)[:20]) as err:
+                rollover.percent_limit({"rollover_at_percent": bad})
+            self.assertLess(len(str(err.exception)), 200)
+        self.assertEqual(rollover.percent_limit({"rollover_at_percent": "25"}), 25.0)
+        self.assertEqual(rollover.percent_limit({}), rollover.ROLLOVER_AT_PERCENT)
 
     def test_a_bad_limit_in_tokens_is_refused(self):
         self.assertIsNone(rollover.token_limit({}))

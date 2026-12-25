@@ -3,6 +3,33 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.33.2 - 2026-12-25
+
+### Fixed
+
+- **A Telegram bridge switched on again does not send its backlog.** It starts at the
+  newest message of each thread. After weeks off it sent every old reply.
+- **A dismissed cousin's folder stays gone.** An index refresh that was already queued
+  made it again, with empty indexes.
+- **A job start waits up to 15 s for each write to the job store**, 5 s before, and the
+  `job` tool gives it the time (55 s in all, 15 s before). A stalled disk made it fail
+  with "database is locked". The check for lost jobs no longer holds the store while it
+  reads `/proc`.
+- **The console's model check always ends.** When the console restarted during the check,
+  the field stayed on "checking..." with save and cancel off.
+- `rollover_at_percent` refuses `true`, `nan`, `inf` and numbers too large to be one. The
+  first meant 1 %, the next two never rolled over, the last stopped with a traceback.
+- The rollover reason writes tokens the same way with and without a percentage:
+  `context pressure 300,000 tokens`.
+- A stack dump (`SIGUSR1`) is taken again when a thread ended under it, which could
+  leave the other threads out.
+- Four tests that failed on a busy machine wait for the state itself, not for a clock.
+
+### Documentation
+
+- `docs/reference/skills.md` names the `dry-run`, `import` and `trigger-test` commands
+  and the folder part of `source`.
+
 ## 4.33.1 - 2026-12-24
 
 ### Fixed

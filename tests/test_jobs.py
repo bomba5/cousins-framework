@@ -657,6 +657,48 @@ class TestLostJobs(JobsCase):
         self.assertIn("lost: its process is gone", job["result_summary"])
         self.assertIsNotNone(job["finished_at"])
 
+    def test_a_write_waits_out_a_stalled_disk(self):
+        """A disk that stalled held the store's write lock for seconds, and
+        every job start failed "database is locked"."""
+        from cousin_lib import jobs
+        for args, seconds in (((), 15), ((jobs.REAP_BUSY_S,), 5)):
+            conn = jobs._db(*args)
+            try:
+                self.assertEqual(conn.execute("PRAGMA busy_timeout").fetchone()[0], seconds * 1000)
+            finally:
+                conn.close()
+
+    def test_the_upkeep_a_reader_runs_waits_the_short_time(self):
+        """The jobs page runs it inside a GET."""
+        from cousin_lib import jobs
+        real, waits = jobs._db, []
+
+        def db(busy_s=jobs.BUSY_S):
+            waits.append(busy_s)
+            return real(busy_s)
+        with mock.patch.object(jobs, "_db", db):
+            jobs.reap_stale()
+            jobs.rotate()
+            jobs.reap_lost()
+        self.assertEqual(waits, [jobs.REAP_BUSY_S] * 3)
+
+    def test_the_lost_check_reads_proc_without_the_write_lock(self):
+        import sqlite3
+        from cousin_lib import jobs
+        first, second = (self._row_with(pid=self._dead_pid()) for _ in range(2))
+        real, path = jobs._process_gone, self.root / "data" / "jobs.db"
+
+        def gone(job, groups):
+            other = sqlite3.connect(path, timeout=0)
+            try:
+                other.execute("BEGIN IMMEDIATE")        # raises when the check holds the lock
+                other.rollback()
+            finally:
+                other.close()
+            return real(job, groups)
+        with mock.patch.object(jobs, "_process_gone", gone):
+            self.assertEqual(jobs.reap_lost(), [first, second])
+
     def test_a_pid_only_row_whose_pid_is_gone_is_lost(self):
         from cousin_lib import jobs
         job_id = self._row_with(pid=self._dead_pid())

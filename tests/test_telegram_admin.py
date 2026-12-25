@@ -107,6 +107,18 @@ class TestReady(AdminCase):
         ta.set_operators(self.home, [{"user_id": 42, "name": "Ana"}])
         self.assertIsNone(ta.ready(self.home, self.root))
 
+    def test_turned_on_again_the_bridge_starts_at_the_newest_message(self):
+        from cousin_lib import telegram
+        state = {"tg_offset": 7, "threads": {"Ana": 41}, "cap_notified_day": "2026-01-02"}
+        ta.set_enabled(self.home, True)
+        telegram.save_cursors(self.home, state)
+        ta.set_enabled(self.home, True)         # it was on: a save is no restart
+        self.assertEqual(telegram.load_cursors(self.home), state)
+        ta.set_enabled(self.home, False)
+        self.assertEqual(telegram.load_cursors(self.home), state)
+        ta.set_enabled(self.home, True)
+        self.assertEqual(telegram.load_cursors(self.home), dict(state, threads={}))
+
     def test_the_legacy_launcher_is_gone(self):
         # a bridge runs only as a cousin-supervisor child; the
         # console still stops one left running outside any supervisor

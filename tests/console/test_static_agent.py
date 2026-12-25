@@ -60,7 +60,8 @@ class AgentJsx(unittest.TestCase):
         panel = _component(self.src, "AgentSettingsPanel")
         self.assertIn("setWaitOp(d.op.id)", panel)
         self.assertIn("agentOpSettled(op, waitOp)", panel)
-        self.assertIn("agentOpSettled(d.op, waitOp)", panel)
+        self.assertIn("agentOpPolled(d, waitOp)", panel)
+        self.assertIn("if (live && ended)", panel)
         self.assertIn("setInterval(", panel)
         self.assertIn("setErrors(r.errors ||", panel)
 
@@ -176,6 +177,20 @@ console.log(JSON.stringify([
   agentOpSettled({id: "a", status: "failed"}, null)]));
 """)
         self.assertEqual(got, [True, False, False, False, False])
+
+    def test_a_polled_op_that_is_gone_ends_the_wait(self):
+        """The console restarted during the check, or a newer op took its
+        place: the field stayed on "checking..." with no way out."""
+        got = self.run_node("""
+console.log(JSON.stringify([
+  agentOpPolled({op: {id: "a", status: "running"}}, "a"), agentOpPolled(null, "a"),
+  agentOpPolled({op: {id: "a", status: "done"}}, "a"), agentOpPolled({op: null}, "a"),
+  agentOpPolled({op: {id: "b", status: "running"}}, "a")]));
+""")
+        self.assertEqual(got[:3], [None, None, {"id": "a", "status": "done"}])
+        for gone in got[3:]:
+            self.assertEqual((gone["id"], gone["status"]), ("a", "failed"))
+            self.assertIn("did not report back", gone["error"])
 
     def test_model_problem_follows_the_rule(self):
         got = self.run_node("""

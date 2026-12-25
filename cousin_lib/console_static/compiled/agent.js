@@ -58,6 +58,12 @@ function agentModelProblem(rule, value, row) {
 function agentOpSettled(op, id) {
   return !!(op && id && op.id === id && op.status !== "running");
 }
+function agentOpPolled(d, id) {
+  if (!d || !id) return null;
+  if (!d.op || d.op.id !== id)
+    return { id, status: "failed", error: "the check did not report back; look at the value before you save again" };
+  return agentOpSettled(d.op, id) ? d.op : null;
+}
 function cousinSettingChanges(fields, draft) {
   const out = {};
   for (const name of Object.keys(draft || {})) {
@@ -382,11 +388,16 @@ function AgentSettingsPanel({ cousin }) {
   }, [op, waitOp, settle]);
   React.useEffect(() => {
     if (!waitOp) return;
+    let live = true;
     const t = setInterval(async () => {
       const d = await apiGet(`/api/cousins/${c.slug}/op`);
-      if (d && agentOpSettled(d.op, waitOp)) settle(d.op);
+      const ended = agentOpPolled(d, waitOp);
+      if (live && ended) settle(ended);
     }, 3e3);
-    return () => clearInterval(t);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
   }, [waitOp, c.slug, settle]);
   if (c.remote) return null;
   if (!data) return /* @__PURE__ */ React.createElement("div", { style: { ...agentMono, color: "var(--fg-3)" } }, loadErr || "loading agent settings...");
@@ -711,5 +722,6 @@ Object.assign(window, {
   cousinSettingChanges,
   cousinRepoToggle,
   agentOpSettled,
+  agentOpPolled,
   openKindSwitch
 });

@@ -153,6 +153,13 @@ class TestIndex(ChatCase):
         self.assertTrue(chat_search.index_path(self.home).exists())
         self.assertIsNone(chat_search.refresh(self.home), "nothing changed since")
 
+    def test_a_home_dismissed_while_it_was_queued_is_not_made_again(self):
+        import shutil
+        from cousin_lib import loops
+        shutil.rmtree(self.home)
+        self.assertIsNone(loops._refresh_one(self.home))
+        self.assertFalse(self.home.exists())
+
 
 class TestSearch(ChatCase):
     def test_a_phrase_is_found_with_a_capped_snippet_and_its_metadata(self):

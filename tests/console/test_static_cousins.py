@@ -366,6 +366,8 @@ class InspectorIdentityEditors(unittest.TestCase):
         self.assertNotIn("setSaved(d[field])", self.field)
         self.assertIn("useLongOp(waitOp ? cousin.slug : null)", self.field)
         self.assertIn("agentOpSettled(op, waitOp.id)", self.field)
+        self.assertIn("agentOpPolled(d, waitOp.id)", self.field)
+        self.assertIn("if (live && ended)", self.field)
         self.assertIn("identityOpOutcome(", self.field)
         # a missed cousin-op event: the field polls the op until it ends
         self.assertIn("`/api/cousins/${cousin.slug}/op`", self.field)

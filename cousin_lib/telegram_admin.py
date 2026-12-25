@@ -198,7 +198,13 @@ def set_token(home, root, slug, token):
 
 
 def set_enabled(home, enabled):
+    """Turn the bridge on or off. Turned on after it was off, it starts each
+    thread at its newest message: what was said meanwhile was read in the
+    chat, and sending it all again would flood the phone."""
+    from cousin_lib import telegram
     section = _current(home)
+    if enabled and not section.get("enabled"):
+        telegram.forget_threads(home)
     section["enabled"] = bool(enabled)
     _write_section(home, section)
 

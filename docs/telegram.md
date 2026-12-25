@@ -236,6 +236,9 @@ not started: no operators configured ...`). `cousin-supervisor status` lists
 the child with the others. The console's switch, token and operator changes
 write `cousin.toml` and ask the supervisor to rescan (`reload`), which adds,
 removes or restarts the bridge; the console never starts a bridge itself.
+Switched on again after it was off, the bridge starts at the newest message of
+each thread: replies written meanwhile are in the chat and are not sent. A
+restart of a bridge that was on resumes where it stopped.
 After editing `[telegram]` by hand, run `cousin-supervisor reload`. Its
 output goes to the supervisor's output (`telegram:wren | ...`) and to
 `data/telegram.log`.

@@ -539,7 +539,11 @@ class TestJobCloseOwner(HermeticCase):
 
 class TestJobLaunchBound(unittest.TestCase):
     def test_the_launch_handshake_is_bounded_tightly(self):
-        self.assertLessEqual(tools._LAUNCH_TIMEOUT, 15)
+        """Room for the launcher's three writes to wait for the store, and an
+        end before the row they made reads as lost."""
+        from cousin_lib import jobs
+        self.assertGreater(tools._LAUNCH_TIMEOUT, 3 * jobs.BUSY_S)
+        self.assertLess(tools._LAUNCH_TIMEOUT, jobs.SPAWN_GRACE_S)
 
 
 class TestJobRun(HermeticCase):
@@ -549,7 +553,7 @@ class TestJobRun(HermeticCase):
 
     # Deadlines, not delays: each returns as soon as its condition holds. A
     # loaded host held the launcher's fresh interpreter past the shipped
-    # 15 s handshake bound; the bound itself is checked by
+    # handshake bound; the bound itself is checked by
     # TestJobLaunchBound, the jobs here only need the launch to finish.
     LAUNCH_S, WAIT_S = 120, 120
 

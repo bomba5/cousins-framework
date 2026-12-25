@@ -158,13 +158,21 @@ class TestOpencodeServer(ServerCase):
         self.assertTrue(_gone(pid))
 
     def test_the_health_wait_is_bounded(self):
-        srv = self.server(timeout=1, FAKE_OPENCODE_MODE="mute")
+        # the pid comes from the start itself: on a slow host the child is
+        # stopped before it has written the file `seen` reads
+        srv, spawned, popen = self.server(timeout=1, FAKE_OPENCODE_MODE="mute"), [], subprocess.Popen
+
+        def spawn(*args, **kw):
+            spawned.append(popen(*args, **kw))
+            return spawned[-1]
         t = time.monotonic()
-        with self.assertRaises(OpencodeError) as err:
+        with mock.patch.object(opencode_http.subprocess, "Popen", spawn), \
+                self.assertRaises(OpencodeError) as err:
             srv.start()
         self.assertLess(time.monotonic() - t, 4.0)
         self.assertIn("healthy", str(err.exception))
-        self.assertTrue(_wait(lambda: _gone(self.seen()["pid"])))
+        self.assertEqual(len(spawned), 1)
+        self.assertTrue(_wait(lambda: _gone(spawned[0].pid)))
 
     def test_a_child_that_exits_is_an_error_with_its_output(self):
         srv = self.server(FAKE_OPENCODE_MODE="exit")

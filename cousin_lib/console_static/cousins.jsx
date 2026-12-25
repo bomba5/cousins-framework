@@ -478,11 +478,13 @@ function IdentityField({ cousin, field, options }) {
   // a missed cousin-op event: poll the op until it ends
   React.useEffect(() => {
     if (!waitOp) return;
+    let live = true;        // a poll still under way when the wait ends says nothing
     const t = setInterval(async () => {
       const d = await apiGet(`/api/cousins/${cousin.slug}/op`);
-      if (d && agentOpSettled(d.op, waitOp.id)) finish(identityOpOutcome(d.op, waitOp.value));
+      const ended = agentOpPolled(d, waitOp.id);
+      if (live && ended) finish(identityOpOutcome(ended, waitOp.value));
     }, 3000);
-    return () => clearInterval(t);
+    return () => { live = false; clearInterval(t); };
   }, [waitOp, cousin.slug, finish]);
 
   const choices = (spec.choices && spec.choices(options)) || [];

@@ -11,6 +11,8 @@ measured on the real server (including its queue and abort behaviour):
   POST /session/{id}/abort       true (also when idle or unknown)
   GET  /session/{id}             the session record (404 when unknown)
   GET  /session/{id}/message     [{info, parts}]
+  DELETE /session/{id}/message/{mid}  true; the message is gone
+  DELETE /session/{id}/message/{mid}/part/{pid}  true; that part of it is gone
   GET  /event                    SSE `data: {...}\\n\\n`, server.connected
                                  first, server.heartbeat every `heartbeat` s
   POST /permission/{id}/reply    true; 400 on a bad reply, 404 unknown id
@@ -47,7 +49,16 @@ run out a turn says "ok". Steps:
                                       clock); ends early on abort
   ("FAIL", error_name, message)       session.error {name, data: {message}}
   ("AUTH_401",)                       the measured APIError 401
+  ("NO_IMAGES",)                      a provider that takes no pictures: the
+                                      measured APIError 400 while the session
+                                      holds one (each prompt sends them all)
   ("COMPACT",)                        session.compacted for the session
+  ("RETRY", seconds, message)         the provider refused: session.status
+                                      {type: "retry", attempt, message, next
+                                      (ms)}, silence until then, then busy
+
+A prompt with a `file` part that is no picture is accepted (204) and never
+stored: session.error (ImageDecodeError, with its stack trace), no idle.
 
 The policy plugin: opencode lists a configured plugin in GET
 /config whether or not it loaded, so the runner waits for the plugin's own
@@ -100,7 +111,8 @@ AUTH_401 = {"name": "APIError", "data": {
         "code": "invalid_api_key"}}),
     "metadata": {"url": "http://127.0.0.1:9/v1/chat/completions"}}}
 _ARITY = {"text": 2, "reasoning": 2, "tool": 4, "tool_error": 4, "ASK": 4, "WORK": 5, "SLOW": 2,
-          "HANG": 1, "HOLD": 1, "FAIL": 3, "AUTH_401": 1, "PARTIAL": 2, "PREP": 2, "COMPACT": 1}
+          "HANG": 1, "HOLD": 1, "FAIL": 3, "AUTH_401": 1, "PARTIAL": 2, "PREP": 2, "COMPACT": 1,
+          "RETRY": 3, "NO_IMAGES": 1}
 PLUGIN_NAME = "cousin-policy.js"
 POLICY_ENV = "COUSIN_POLICY_FILE"
 _ROUTES = [
@@ -110,6 +122,8 @@ _ROUTES = [
     ("POST", re.compile(r"^/session/([^/]+)/abort$"), "abort"),
     ("GET", re.compile(r"^/session/([^/]+)$"), "session"),
     ("GET", re.compile(r"^/session/([^/]+)/message$"), "messages"),
+    ("DELETE", re.compile(r"^/session/([^/]+)/message/([^/]+)$"), "delete_message"),
+    ("DELETE", re.compile(r"^/session/([^/]+)/message/([^/]+)/part/([^/]+)$"), "delete_part"),
     ("GET", re.compile(r"^/event$"), "event"),
     ("POST", re.compile(r"^/permission/([^/]+)/reply$"), "reply"),
     ("GET", re.compile(r"^/config$"), "config"),
@@ -117,6 +131,9 @@ _ROUTES = [
     ("GET", re.compile(r"^/mcp$"), "mcp"),
 ]
 _CLOSE = object()
+
+
+PICTURES = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF8", b"RIFF")
 
 
 def _now_ms():
@@ -365,8 +382,10 @@ class FakeOpencode:
         part = {"id": self._id("prt"), "sessionID": sid, "messageID": info["id"],
                 "type": "text", "text": text}
         self._store(sid, info)
+        files = [dict(_copy(p), id=self._id("prt"), sessionID=sid, messageID=info["id"])
+                 for p in body.get("parts", []) if isinstance(p, dict) and p.get("type") == "file"]
         with self._lock:
-            self._messages[sid][-1]["parts"].append(_copy(part))
+            self._messages[sid][-1]["parts"] += [_copy(part), *files]
         return info, part
 
     def _announce_user(self, sid, user):
@@ -583,9 +602,23 @@ class FakeOpencode:
             elif kind == "FAIL":
                 self._fail(sid, state, info, {"name": step[1], "data": {"message": step[2]}})
                 return "error"
+            elif kind == "NO_IMAGES":
+                with self._lock:
+                    held = any(p["type"] == "file" for m in self._messages[sid] for p in m["parts"])
+                if held:
+                    self._fail(sid, state, info, {"name": "APIError", "data": {
+                        "message": "this model takes no images", "statusCode": 400}})
+                    return "error"
             elif kind == "AUTH_401":
                 self._fail(sid, state, info, _copy(AUTH_401))
                 return "error"
+            elif kind == "RETRY":
+                self._emit("session.status", {"sessionID": sid, "status": {
+                    "type": "retry", "attempt": 1, "message": step[2],
+                    "next": _now_ms() + int(step[1] * 1000)}})
+                if self._sleep(state, step[1]):
+                    break
+                self._status(sid, "busy")
             elif kind == "COMPACT":
                 self._emit("session.compacted", {"sessionID": sid})
         if self._closing.is_set():
@@ -641,6 +674,13 @@ class FakeOpencode:
             if body.get(key) is not None and not isinstance(body[key], str):
                 return self._bad_request('Expected string, got %s\n  at ["%s"]'
                                          % (json.dumps(body[key]), key))
+        for p in body["parts"]:
+            if p.get("type") == "file" and not base64.b64decode(
+                    p["url"].partition("base64,")[2]).startswith(PICTURES):
+                self._emit("session.error", {"sessionID": sid, "error": {
+                    "name": "UnknownError", "data": {"message":
+                        "ImageDecodeError: Image could not be decoded\n    at catch (/$bunfs/x.js:1:1)"}}})
+                return 204, None
         with self._lock:
             state = self._sessions[sid]
             user = self._new_user(sid, body)
@@ -682,6 +722,20 @@ class FakeOpencode:
                 return 404, {"name": "NotFoundError",
                              "data": {"message": "Session not found: %s" % sid}}
             return 200, _copy(self._messages[sid])
+
+    def _route_delete_message(self, req, match, body):
+        sid, mid = match.groups()
+        with self._lock:
+            self._messages[sid] = [m for m in self._messages[sid] if m["info"]["id"] != mid]
+        return 200, True
+
+    def _route_delete_part(self, req, match, body):
+        sid, mid, pid = match.groups()
+        with self._lock:
+            for m in self._messages[sid]:
+                if m["info"]["id"] == mid:
+                    m["parts"] = [p for p in m["parts"] if p["id"] != pid]
+        return 200, True
 
     def _route_reply(self, req, match, body):
         rid = match.group(1)
@@ -776,6 +830,9 @@ class FakeOpencode:
 
             def do_POST(self):
                 self._dispatch("POST")
+
+            def do_DELETE(self):
+                self._dispatch("DELETE")
 
             def _chunk(self, event):
                 data = ("data: %s\n\n" % json.dumps(event)).encode()

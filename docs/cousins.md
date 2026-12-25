@@ -76,7 +76,7 @@ Every option:
 | `--voice` | how the cousin writes; required to create |
 | `--operator` | the person it answers to; written to `[operator] name` and into its MCP registry |
 | `--model` | `[agent] model` |
-| `--effort` | `[agent] effort`: `low`, `medium`, `high`, `xhigh`, `max` (the `sdk` and `tmux` kinds) |
+| `--effort` | `[agent] effort`: `low`, `medium`, `high`, `xhigh`, `max` (the `sdk`, `tmux` and `opencode` kinds) |
 | `--heartbeat` | `[heartbeat] context_beat_seconds` (default 3600) |
 | `--memory-scope` | `[memory] scope`: `private` (default) or `shared` (may propose memories to the [shared tier](glossary.md#shared-tier); the retired `both` is read as `shared`) |
 | `--runner` | `[agent] runner`: `sdk`, `tmux`, `opencode`, `embedded` or `fake`; absent, `COUSIN_DEFAULT_RUNNER` applies, and unset means `sdk` |

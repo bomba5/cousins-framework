@@ -32,7 +32,7 @@ class SpawnOptions(ConsoleCase):
              "models": ["openai/"], "models_by_lane": {"opencode": ["openai/"]}}])
         self.assertIsNone(body["accounts_error"])
         self.assertIn("effort", body["lane_keys"]["sdk"])
-        self.assertNotIn("effort", body["lane_keys"]["opencode"])
+        self.assertIn("effort", body["lane_keys"]["opencode"])
         self.assertNotIn("model", body["lane_keys"]["fake"])
         # COUSIN_DEFAULT_RUNNER unset is sdk, the dialog's preselection
         self.assertEqual(body["default_runner"], "sdk")

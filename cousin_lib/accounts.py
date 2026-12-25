@@ -65,7 +65,7 @@ _ALLOWED = {"claude-login": {"kind", "config_dir"},
             "claude-token": {"kind", "secret_file"},
             "anthropic-key": {"kind", "secret_file"},
             "opencode": {"kind", "data_dir", "providers", "endpoint", "endpoint_model",
-                         "endpoint_context", "endpoint_output", "secret_file"},
+                         "endpoint_context", "endpoint_output", "endpoint_images", "secret_file"},
             "openrouter": {"kind", "secret_file"}}
 # kind = "openrouter": one OpenRouter API key for both lanes. On the SDK
 # lane the CLI goes to OpenRouter's Anthropic-compatible endpoint with the
@@ -133,6 +133,9 @@ class Account:
     # rendered as its `limit`, so context pressure works for it
     endpoint_context: int | None = None
     endpoint_output: int | None = None
+    # the endpoint model reads images: without it opencode sends the model a
+    # line saying it cannot, in the picture's place
+    endpoint_images: bool = False
     # the kind an opencode-lane view was made from (for_lane): "openrouter"
     # on such a view, None on every account as loaded
     via: str | None = None
@@ -240,7 +243,8 @@ def _load_opencode(root, name, table, where):
                                 " %s" % (where, _PROVIDER.pattern))
         if len(set(provs)) != len(provs):
             raise AccountsError("%s providers names a provider twice" % where)
-        for key in ("endpoint_model", "endpoint_context", "endpoint_output", "secret_file"):
+        for key in ("endpoint_model", "endpoint_context", "endpoint_output", "endpoint_images",
+                    "secret_file"):
             if key in table:
                 raise AccountsError("%s %s goes with endpoint, not providers" % (where, key))
         return Account(name, "opencode", None, None, data_dir=data_dir, providers=tuple(provs))
@@ -259,13 +263,17 @@ def _load_opencode(root, name, table, where):
     if output is not None and output >= context:
         raise AccountsError("%s endpoint_output must be less than endpoint_context (opencode"
                             " compacts at the context minus the output)" % where)
+    images = table.get("endpoint_images", False)
+    if not isinstance(images, bool):
+        raise AccountsError("%s endpoint_images must be true or false" % where)
     # an endpoint that wants a key (a shared service with one key per
     # caller): the key file, sent as the provider's bearer key. None:
     # the endpoint takes no key.
     secret = (_under(root, table["secret_file"], "secret_file", where)
               if "secret_file" in table else None)
     return Account(name, "opencode", None, secret, data_dir=data_dir, endpoint=endpoint,
-                   endpoint_model=model, endpoint_context=context, endpoint_output=output)
+                   endpoint_model=model, endpoint_context=context, endpoint_output=output,
+                   endpoint_images=images)
 
 
 def _check_endpoint(endpoint, where):
@@ -438,6 +446,7 @@ def _check_entry(name, entry):
                             % (where, ", ".join(sorted(map(str, unknown))), kind))
     for key, value in entry.items():
         ok = (isinstance(value, str) and "\n" not in value) \
+            or (isinstance(value, bool) and key == "endpoint_images") \
             or (isinstance(value, int) and not isinstance(value, bool)) \
             or (isinstance(value, list) and all(isinstance(v, str) for v in value))
         if not ok:

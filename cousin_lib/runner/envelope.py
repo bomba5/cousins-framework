@@ -113,6 +113,27 @@ def _attachment_blocks(item):
     return blocks
 
 
+def file_parts(item):
+    """The item's images as opencode `file` parts, a data URL each, sent
+    beside `render`'s text, which names every one. An image too large to
+    inline is only in the text, by its path, and so is one that cannot be
+    read any more. A model without image input gets opencode's own line
+    saying so in its place."""
+    parts = []
+    for raw in item.attachments:
+        path = Path(str(raw))
+        media = _image_type(path)
+        if not media or _too_big(path):
+            continue
+        try:
+            data = base64.b64encode(path.read_bytes()).decode("ascii")
+        except OSError:
+            continue
+        parts.append({"type": "file", "mime": media, "filename": path.name,
+                      "url": "data:%s;base64,%s" % (media, data)})
+    return parts
+
+
 def render(item, *, now=None):
     text = _text(item, now)
     names = [_read_marker(a) if _image_type(a) and _too_big(a)

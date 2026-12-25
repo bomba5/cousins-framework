@@ -3,6 +3,26 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.34.0 - 2026-12-25
+
+### Added
+
+- **The `opencode` kind sends pictures.** An image in a message goes to the model as a
+  picture, no longer as its name alone. One too large to send is named by its path. When
+  sending a picture fails, the message goes once more without it. An account with an
+  `endpoint` says with `endpoint_images = true` that its model reads them.
+- **`[agent] effort` works on `opencode`**, also in the console and with `cousin-spawn
+  --effort`. It is sent when the model has a level of that name; if not, the stream says
+  so once per start, with the levels there are.
+- **`rate_limited` on `opencode`.** While opencode waits out a usage limit, the state says
+  so and names the time it asks again. The turn stays open, the wait no longer counts as
+  a stalled stream, and an interrupt ends it.
+
+### Fixed
+
+- When opencode did not answer the question for a model's context limit once, context
+  pressure stayed off until the next start. The next turn asks again now.
+
 ## 4.33.2 - 2026-12-25
 
 ### Fixed

@@ -20,9 +20,11 @@ import os
 import queue
 import signal
 import sqlite3
+import struct
 import tempfile
 import time
 import unittest
+import zlib
 from pathlib import Path
 
 from cousin_lib.delivery import Item
@@ -93,7 +95,7 @@ class _Recording(queue.Queue):
 
 @unittest.skipUnless(LIVE, "set COUSIN_LIVE_OPENCODE=1 and OPENCODE_BIN=<the pinned opencode>")
 class TestLiveOpencode(HermeticCase):
-    def boot(self, script):
+    def boot(self, script, *, account="", agent=""):
         tmp = tempfile.TemporaryDirectory(prefix="oc-live-")
         self.addCleanup(tmp.cleanup)
         self.provider = FakeProvider(script).start()
@@ -105,11 +107,11 @@ class TestLiveOpencode(HermeticCase):
         (root / "config").mkdir()
         (root / "config" / "accounts.toml").write_text(
             '[accounts.lab]\nkind = "opencode"\nendpoint = "%s"\nendpoint_model = "m1"\n'
-            % self.provider.url)
+            % self.provider.url + account)
         (self.home / "cousin.toml").write_text(
             '[cousin]\nslug = "wren"\nname = "Wren"\n\n[agent]\nrunner = "opencode"\n'
             'account = "lab"\nmodel = "local/m1"\nopencode_bin = "%s"\n'
-            'opencode_models_fetch = false\n' % BIN)
+            'opencode_models_fetch = false\nreply_gate = false\npeer_gate = false\n' % BIN + agent)
         r = runner_for(self.home)
         self.assertIsInstance(r, OpencodeRunner)
         self.raw = r._events = _Recording()
@@ -157,6 +159,101 @@ class TestLiveOpencode(HermeticCase):
         idle after an abort or a failure comes after the runner settled)."""
         time.sleep(1.5)
         return self.sigs()
+
+    # -- (0) what a prompt carries, and a refusal opencode waits out ----------------
+    def png(self, side):
+        """A picture of noise, so it is about 3 bytes a pixel."""
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data \
+                + struct.pack(">I", zlib.crc32(kind + data))
+        rows = b"".join(b"\0" + os.urandom(side * 3) for _ in range(side))
+        path = self.home / "data" / "noise.png"
+        path.write_bytes(b"\x89PNG\r\n\x1a\n"
+                         + chunk(b"IHDR", struct.pack(">IIBBBBB", side, side, 8, 2, 0, 0, 0))
+                         + chunk(b"IDAT", zlib.compress(rows, 0)) + chunk(b"IEND", b""))
+        return path
+
+    def content(self):
+        """The last user message of each agent request, as the provider got it."""
+        return [c["body"]["messages"][-1]["content"] for c in self.provider.chats()]
+
+    def test_an_image_reaches_a_model_that_reads_them(self):
+        r = self.boot([("text", "seen")], account="endpoint_images = true\n",
+                      agent='effort = "high"\n')
+        shot = self.png(1000)
+        a = r.enqueue(Item("operator:priya", "chat", "look", sender="Priya",
+                           attachments=(str(shot),)))
+        self.assertEqual(self.done(a), "delivered")
+        text, picture = self.content()[0]
+        self.assertTrue(text["text"].endswith("[image: noise.png]"), text)
+        self.assertTrue(picture["image_url"]["url"].startswith("data:image/"))
+        self.assertGreater(len(picture["image_url"]["url"]), 100_000)
+        # a local endpoint's model has no effort: said, not sent
+        self.assertEqual([p["has"] for p in self.payloads("system")
+                          if p.get("subtype") == "effort_off"], [[]])
+
+    def test_a_model_without_image_input_is_told_so(self):
+        r = self.boot([("text", "ok")])
+        a = r.enqueue(Item("operator:priya", "chat", "look", sender="Priya",
+                           attachments=(str(self.png(8)),)))
+        self.assertEqual(self.done(a), "delivered")
+        self.assertIn("does not support image input", json.dumps(self.content()[0]))
+
+    def held(self, r):
+        """How many pictures opencode's session holds."""
+        return sum(p["type"] == "file" for m in r._client.messages(r.opencode_session)
+                   for p in m["parts"])
+
+    def look(self, r, path, body="look"):
+        return r.enqueue(Item("operator:priya", "chat", body, sender="Priya",
+                              attachments=(str(path),)))
+
+    def test_a_picture_the_provider_refuses_is_left_out_of_the_session(self):
+        r = self.boot([("status", 400, "this model takes no images"), ("text", "words only"),
+                       ("text", "and on")], account="endpoint_images = true\n")
+        a = self.look(r, self.png(8))
+        self.assertEqual(self.done(a), "delivered")
+        b = r.enqueue(_op("next"))
+        self.assertEqual(self.done(b), "delivered")
+        sent = [json.dumps(c["body"]["messages"]) for c in self.provider.chats()]
+        self.assertEqual(["image_url" in s for s in sent], [True, False, False])
+        self.assertIn("sending them failed. APIError: this model takes no images", sent[2])
+
+    def test_a_refused_picture_beside_another_message_costs_neither(self):
+        r = self.boot([("slow", 3, "one"), ("status", 400, "this model takes no images"),
+                       ("text", "two"), ("text", "three")], account="endpoint_images = true\n")
+        a = r.enqueue(_op("words"))
+        self.provider.wait(lambda reqs: any(q.get("chat") and not q.get("aux") for q in reqs),
+                           TURN_S)
+        b = self.look(r, self.png(8))
+        c = r.enqueue(_op("and words"))
+        self.assertEqual([self.done(x) for x in (b, c)], ["delivered"] * 2)
+        self.assertIsNotNone(self.outcome(a))
+        self.assertEqual(self.held(r), 0)
+
+    def test_a_picture_opencode_cannot_decode_costs_nobody_a_turn(self):
+        r = self.boot([("slow", 3, "one"), ("text", "two"), ("text", "three")],
+                      account="endpoint_images = true\n")
+        broken = self.home / "data" / "broken.png"
+        broken.write_bytes(b"not a picture")
+        a = r.enqueue(_op("words"))
+        self.provider.wait(lambda reqs: any(q.get("chat") and not q.get("aux") for q in reqs),
+                           TURN_S)
+        b = self.look(r, broken)
+        self.assertEqual([self.done(x) for x in (a, b)], ["delivered"] * 2)
+        c = self.look(r, broken, "alone")
+        self.assertEqual(self.done(c), "delivered")
+        self.assertIn("sending them failed. UnknownError: ImageDecodeError: Image could not be"
+                      " decoded]", self.content()[-1])
+
+    def test_a_usage_limit_is_waited_out_inside_the_turn(self):
+        r = self.boot([("status", 429, "Rate limit reached for m1"), ("text", "back")])
+        a = r.enqueue(_op("hello"))
+        self.assertEqual(self.done(a), "delivered")
+        self.assertTrue(_wait(lambda: r.state() == "idle", 10))
+        self.assertEqual([p["to"] for p in self.payloads("state")][-4:],
+                         ["running", "rate_limited", "running", "idle"])
+        self.assertIn("status.retry", self.sigs())
 
     # -- (1) one turn --------------------------------------------------------------
     def test_one_turn_is_answered(self):
@@ -355,7 +452,9 @@ class TestLiveOpencode(HermeticCase):
         self.assertIn("second, mid-turn", lasts[1])
         s = self.sigs()
         self.assertEqual(s.count("session.idle"), 1, "one run answered both")
-        self.assertEqual(s.count("msg.assistant:stop"), 4, "two answers, two updates each")
+        # opencode sends a finished answer's message two or three times
+        self.assertGreaterEqual(s.count("msg.assistant:stop"), 4)
+        self.assertEqual(results[0]["num_turns"], 2, "two answers, however often sent")
         kinds = [(e["kind"], e["payload"]) for e in r.events()]
         echo_b = kinds.index(("user", next(p for k, p in kinds if k == "user"
                                            and p["echo_of"] == b.inbox_id)))

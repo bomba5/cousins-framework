@@ -1209,8 +1209,8 @@ def spawn_main(argv=None):
                              " cousin's runner reads (checked by its kind);"
                              " absent, the kind's own default applies")
     parser.add_argument("--effort", choices=EFFORT_LEVELS,
-                        help="cousin.toml [agent] effort (the sdk and tmux"
-                             " kinds read it)")
+                        help="cousin.toml [agent] effort (the sdk, tmux and"
+                             " opencode kinds read it)")
     parser.add_argument("--heartbeat", type=int, metavar="SECONDS",
                         help="cousin.toml [heartbeat] context_beat_seconds"
                              " (absent: the documented default)")

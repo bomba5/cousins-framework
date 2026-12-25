@@ -132,7 +132,7 @@ message. The reply comes in the [thread](glossary.md#thread).
   Zen's current list is in its documentation (opencode.ai/docs/zen). Most
   free models let the vendor use what the cousin sends to train models;
   [accounts.toml](configuration.md#accountstoml) says which ones keep
-  nothing. `--effort` is refused on opencode, which reads no effort.
+  nothing. `--effort` is sent when the model has a level of that name.
 - One opencode account serves one cousin: the runner holds the account
   while it runs, and a second cousin on the same account is refused at its
   start. Give each opencode cousin its own account (`[accounts.zen2]`, the

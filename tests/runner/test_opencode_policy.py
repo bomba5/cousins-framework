@@ -342,6 +342,16 @@ class TestEndpointContext(AccountsCase):
         model = self.render(accounts.load(self.root)["local"])["provider"]["local"]["models"]
         self.assertEqual(model, {"qwen3-coder": {"name": "qwen3-coder"}})     # no limit, as before
 
+    def test_endpoint_images_says_the_model_reads_them(self):
+        self.write(self.BASE + "endpoint_images = true\n")
+        model = self.render(accounts.load(self.root)["local"])["provider"]["local"]["models"]
+        self.assertEqual(model["qwen3-coder"]["modalities"], {"input": ["text", "image"],
+                                                              "output": ["text"]})
+        self.assertIs(model["qwen3-coder"]["attachment"], True)
+        self.write(self.BASE + 'endpoint_images = "yes"\n')
+        with self.assertRaisesRegex(accounts.AccountsError, "endpoint_images must be true or false"):
+            accounts.load(self.root)
+
     def test_endpoint_context_fail_closed_naming_the_key(self):
         for extra, needle in (("endpoint_context = 0\n", "endpoint_context"),
                               ("endpoint_context = -5\n", "endpoint_context"),

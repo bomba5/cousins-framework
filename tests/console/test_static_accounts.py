@@ -133,19 +133,20 @@ class AccountsJsxRuns(unittest.TestCase):
     def test_the_entry_builder(self):
         src = (_STATIC / "accounts.jsx").read_text(encoding="utf-8")
         body = _component(src, "accountEntryFrom")
-        consts = re.search(r"const ACCOUNT_INT_FIELDS = [^\n]+\n", src).group(0)
+        consts = "".join(re.findall(r"const ACCOUNT_(?:INT|BOOL)_FIELDS = [^\n]+\n", src))
         out = subprocess.run(["node", "-e", consts + body + """
 process.stdout.write(JSON.stringify([
   accountEntryFrom("opencode", {providers: " openai, mistral ,", data_dir: ""}),
   accountEntryFrom("opencode", {endpoint: "http://h/v1", endpoint_model: "m",
-                                endpoint_context: "32768", endpoint_output: ""}),
+                                endpoint_context: "32768", endpoint_output: "",
+                                endpoint_images: "true"}),
 ]));"""], capture_output=True, text=True, timeout=30)
         self.assertEqual(out.returncode, 0, out.stderr)
         import json
         self.assertEqual(json.loads(out.stdout), [
             {"kind": "opencode", "providers": ["openai", "mistral"]},
             {"kind": "opencode", "endpoint": "http://h/v1", "endpoint_model": "m",
-             "endpoint_context": 32768}])
+             "endpoint_context": 32768, "endpoint_images": True}])
 
 
 if __name__ == "__main__":

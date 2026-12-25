@@ -58,6 +58,9 @@ class TestRunnerPane(unittest.TestCase):
         self.assertIn("paneLiveness(", pane)
         self.assertIn("live.alive", pane)
         self.assertIn("not running", pane)
+        self.assertIn("disabled={!live.alive || !RP_LIVE_STATES.includes(live.state)}", pane)
+        self.assertIn('const RP_LIVE_STATES = ["running", "waiting_permission", "rate_limited"];',
+                      self.chat, "a turn that waits out a usage limit is interruptible")
         fn = self.chat[self.chat.index("function paneLiveness("):
                        self.chat.index("function RunnerPaneView(")]
         self.assertIn("fleetRunner", fn)

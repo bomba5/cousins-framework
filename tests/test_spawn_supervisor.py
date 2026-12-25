@@ -455,7 +455,7 @@ class TestCreateARunnerCousinsModel(_CreateCase):
 
     def test_the_lane_refuses_what_it_does_not_read(self):
         self.assertIn("model", self.refused(runner="fake", model="claude-x"))
-        self.assertIn("effort", self.refused(runner="opencode", effort="high"))
+        self.assertIn("effort", self.refused(runner="fake", effort="high"))
 
     def test_the_account_must_run_on_the_lane(self):
         (self.root / "config" / "accounts.toml").write_text(

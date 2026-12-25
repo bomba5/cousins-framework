@@ -137,6 +137,7 @@ endpoint = "http://127.0.0.1:11434/v1"
 endpoint_model = "qwen3-coder"
 # endpoint_context = 65536       # the model's context window, in tokens (optional)
 # endpoint_output = 8192         # its output bound (default: a quarter of the context)
+# endpoint_images = true         # the model reads images (default: false)
 # secret_file = ".secrets/accounts/local.key"   # only if the endpoint wants a key (optional)
 
 [accounts.work]
@@ -161,8 +162,8 @@ that names the key, never a secret:
   (`claude-token`, `anthropic-key`, `openrouter`) take `secret_file` and
   nothing else; `opencode` takes `data_dir`,
   `providers`, `endpoint`, `endpoint_model`, `endpoint_context`,
-  `endpoint_output` and `secret_file` and nothing else. An unknown key is
-  refused.
+  `endpoint_output`, `endpoint_images` and `secret_file` and nothing else. An
+  unknown key is refused.
 - Every path is relative to the framework root. An absolute path, or one
   that leaves the root, is refused.
 - An `opencode` account takes exactly one of `providers` or `endpoint`.
@@ -180,6 +181,11 @@ that names the key, never a secret:
   cousin runs on one. `endpoint` is an http(s) base URL with a
   host and no `user:password@`, and needs `endpoint_model`, the model id the
   endpoint serves; `endpoint_model` without `endpoint` is refused.
+- `endpoint_images = true` (optional, with `endpoint` only) says the endpoint's
+  model reads images. Without it opencode sends the model a line that it
+  cannot read the picture, in the picture's place. Said of a model that reads
+  none, every message with a picture costs one refused request before it goes
+  again without the picture.
 - `endpoint_context` (optional, with `endpoint` only) is the endpoint model's
   context window in tokens, a positive whole number; `endpoint_output` (only
   with `endpoint_context`) is its output bound, less than the context, default
@@ -1471,6 +1477,21 @@ compaction is done, so that checkpoint is taken after it, where the SDK's
 `PreCompact` hook fires before: it records the state the compaction left, not
 the transcript it summarised. A subagent's own tool calls (in its child
 session) are vetoed by the plugin but not recorded.
+
+An image in a message goes to the model as a picture. When opencode cannot decode
+it, or the prompt fails before the model did anything, the runner takes the
+picture out of the session (opencode sends a session's pictures again with every
+prompt, so a refused one would fail them all) and sends the message once more
+without it, with the reason in the text; the stream says `pictures_left_out`. A
+message that waited in the same run goes again too. One that does not go again
+(an earlier, interrupted one) loses its picture and keeps its words (`again`
+false).
+
+`[agent] effort` goes with each prompt as opencode's `variant`, when the model
+has a level of that name (`GET /config/providers` lists them; a model with no
+reasoning, and a local endpoint's, has none). opencode drops a level it does not
+know without a word, so the runner sends none then and the stream says so once per
+start (`effort_off`, with the levels there are).
 
 A restart resumes the session
 recorded in `data/runner-session.json` (lane `opencode`) while opencode

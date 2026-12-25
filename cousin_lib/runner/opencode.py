@@ -145,6 +145,13 @@ OPENCODE_OUTPUT_MAX = 32000
 # tool(s)/ (code in the server, which GET /config does not list), so the dir
 # is an allowlist: anything else there refuses the start.
 CONFIG_DIR_OWN = frozenset((".gitignore", "node_modules", "package-lock.json"))
+# A live turn's states: opencode waits out a usage limit inside the turn.
+LIVE_STATES = ("running", "rate_limited")
+# What a provider's refusal says when it is a usage limit, not a fault of its
+# own ("Provider is overloaded", a 5xx): opencode passes on no status code.
+USAGE_LIMIT = re.compile(r"rate.?limit|too many requests|\b429\b|quota|usage.?limit"
+                         r"|usage exceeded|exhausted", re.IGNORECASE)
+IMAGE_ERROR = re.compile(r"\bImage\w*Error\b")     # opencode's own, before the model
 # The loop bound, per run: the same call (the same tool with the same
 # arguments) made REPEAT_LIMIT times gets one nudge into the run; a call
 # that reaches the limit again after the nudge ends the turn as an
@@ -417,6 +424,9 @@ def render_config(account, *, model, small_model, mcp_url, mcp_token, plugin=PLU
         limit = endpoint_limit(account)
         if limit:
             model["limit"] = limit
+        if account.endpoint_images:
+            model.update(attachment=True, modalities={"input": ["text", "image"],
+                                                      "output": ["text"]})
         options = {"baseURL": account.endpoint}
         if account.secret_file is not None:
             # opencode reads the key from the file itself ({file:...} in its
@@ -608,12 +618,13 @@ def _default_server_factory(*, argv0, cwd, env, config_path, timeout):
 
 class _Sent:
     """One prompt sent into the run: its row (None for the runner's own),
-    its text, whether opencode announced it (`echoed`, with its user
-    message id) and whether the model started answering it."""
-    __slots__ = ("row", "text", "echoed", "message_id", "started", "closed")
+    its text, whether it carried pictures, whether opencode announced it
+    (`echoed`, with its user message id) and whether the model started
+    answering it."""
+    __slots__ = ("row", "text", "files", "echoed", "message_id", "started", "closed")
 
-    def __init__(self, row, text):
-        self.row, self.text = row, text
+    def __init__(self, row, text, files=False):
+        self.row, self.text, self.files = row, text, bool(files)
         self.echoed, self.message_id, self.started, self.closed = False, None, False, False
 
 
@@ -636,6 +647,7 @@ class _Run:
         self.open_parts = {}        # part id -> [kind, text]: streaming, not yet complete
         self.open_tools = {}        # call id -> (part, state): running, no result seen yet
         self.last_event = time.monotonic()
+        self.retry_at = 0.0         # opencode waits until then to ask the provider again
         self.over = False
         self.results = 0
         self.fold = True            # the handoff turn folds nothing
@@ -704,6 +716,8 @@ class OpencodeRunner:
                               " (\"<provider>/<model>\"): opencode would otherwise pick a model"
                               " from whatever provider it can reach" % self.home)
         self.small_model = small_model or agent.get("small_model") or self.model
+        from cousin_lib.runner.main import effort_of
+        self.effort = effort_of(agent)
         self.binary = opencode_bin(agent, environ)
         self.models_fetch = agent.get("opencode_models_fetch", True) is not False
         # the sdk lane's reply and peer gates, here at the idle (_gate_reply)
@@ -755,6 +769,10 @@ class OpencodeRunner:
             payload, self.home, self.root, slug=slug))
         self._policy_nonce = None
         self._limit = None            # (model, limit.context or None), read once per start
+        self._model_entry = None      # the model as opencode lists it, read once per start
+        self._variant = None          # `effort`, once the model is seen to have it
+        self._refused = {}            # inbox id -> why its pictures are not sent again
+        self._variant_open = False    # opencode has not said yet whether it has
         # usage.record's client: this runner's own running cost, so a new
         # opencode server or session never resets what it diffs against
         self._usage_client = uuid.uuid4().hex
@@ -887,7 +905,7 @@ class OpencodeRunner:
         the turn's number, so a turn that ends before the loop acts on it
         never passes it to the next one."""
         with self._lock:
-            if self.machine.state != "running" or not self._live:
+            if self.machine.state not in LIVE_STATES or not self._live:
                 return False
             self._interrupt_asked = self._turn_seq
         return True
@@ -977,7 +995,7 @@ class OpencodeRunner:
         an `error` event. Queued rows stay queued."""
         self.fatal = message
         with self._lock:
-            if self.machine.state in ("idle", "running"):
+            if self.machine.state in ("idle",) + LIVE_STATES:
                 self.machine.to("errored", message)
         self.stream.append("error", {"error": message, "fatal": True})
 
@@ -1111,7 +1129,7 @@ class OpencodeRunner:
             if self._stop.is_set():
                 return False
             self._client = OpencodeClient(self._server.url, self._server.password)
-            self._limit = None
+            self._limit = self._model_entry = None
             self._check_plugin_listed(env)
             self._reader = EventReader(self._server.url, self._server.password, self._events.put,
                                        stop_event=self._reader_stop,
@@ -1122,6 +1140,7 @@ class OpencodeRunner:
                                   % (self.connect_timeout_s, self._reader.last_error))
             self._check_mcp()
             self._await_plugin_ack()
+            self._pick_variant()
             self._refuse_foreign_config()         # written while the server started
         except Exception as exc:  # noqa: BLE001 - a runner that cannot start says why
             if not self._stop.is_set():
@@ -1410,7 +1429,7 @@ class OpencodeRunner:
     def _recover_from(self, exc):
         message = "%s: %s" % (type(exc).__name__, exc)
         with self._lock:
-            if self.machine.state in ("idle", "running", "rolling_over"):
+            if self.machine.state in ("idle", "rolling_over") + LIVE_STATES:
                 self.machine.to("errored", message)
         self.turn.end()
         self.stream.append("error", {"error": message})
@@ -1580,23 +1599,48 @@ class OpencodeRunner:
                 self.stream.append("rollover", {"phase": "coalesced", "inbox_id": other["id"],
                                                 "into": row["id"]})
 
+    def _model_info(self):
+        """The cousin's model as GET /config/providers lists it, read once
+        per start; {} when opencode does not list it, None when it did not
+        answer. The providers' keys in that answer never leave here."""
+        if self._model_entry is None:
+            provider, model = split_model(self.model)
+            try:
+                listed = (self._client.request("GET", "/config/providers") or {}).get("providers")
+            except OpencodeError:
+                return None
+            self._model_entry = next(((entry.get("models") or {}).get(model) or {}
+                                      for entry in listed or [] if entry.get("id") == provider), {})
+        return self._model_entry
+
+    def _pick_variant(self):
+        """`[agent] effort` is a prompt's `variant`, when the model has one of
+        that name. opencode drops a name it does not know without a word, so
+        the runner says it, with the names there are, and sends none. When
+        opencode did not answer (a loaded host), the level is sent and the next
+        prompt asks again."""
+        self._variant, self._variant_open = None, False
+        if self.effort is None:
+            return
+        info = self._model_info()
+        has = sorted((info or {}).get("variants") or {})
+        if info is None or self.effort in has:
+            self._variant, self._variant_open = self.effort, info is None
+        else:
+            self.stream.append("system", {"subtype": "effort_off", "effort": self.effort,
+                                          "model": self.model, "has": has})
+
     def _context_limit(self):
-        """The model's limit.context from GET /config/providers, read once
-        per start; None when opencode reports none: only a limit in tokens
-        can then apply, and without one pressure is off, said once. The
-        providers' keys in that answer never leave here."""
+        """The model's limit.context, read once per start; None when opencode
+        reports none: only a limit in tokens can then apply, and without one
+        pressure is off, said once. When opencode did not answer, the next
+        turn asks again."""
         if self._limit is not None:
             return self._limit[1]
-        provider, model = split_model(self.model)
-        limit = None
-        try:
-            for entry in (self._client.request("GET", "/config/providers") or {}).get(
-                    "providers") or []:
-                if entry.get("id") == provider:
-                    limit = ((entry.get("models") or {}).get(model) or {}).get(
-                        "limit", {}).get("context")
-        except OpencodeError:
-            limit = None
+        info = self._model_info()
+        if info is None:
+            return None
+        limit = (info.get("limit") or {}).get("context")
         if not isinstance(limit, (int, float)) or limit <= 0:
             limit = None
             if not self.rollover_at_tokens:
@@ -1668,15 +1712,36 @@ class OpencodeRunner:
         elif kind == "session.idle":
             self._on_idle(run)
         elif kind == "session.status":
-            status = p.get("status") if isinstance(p.get("status"), dict) else {}
-            if status.get("type") == "retry":
-                self.stream.append("system", {"subtype": "retry", "attempt": status.get("attempt"),
-                                              "message": status.get("message"),
-                                              "next": status.get("next")})
+            self._on_status(run, p.get("status") if isinstance(p.get("status"), dict) else {})
         elif kind == "permission.asked":
             self._on_permission(p)
         elif kind == "session.compacted":
             self._on_compacted()
+
+    def _on_status(self, run, status):
+        """opencode asks a provider that refused again by itself, at `next`
+        (ms), inside the turn. Silence until then is that wait, never a
+        stalled stream; a refusal for a usage limit is `rate_limited` until
+        opencode asks again (`busy`)."""
+        kind = status.get("type")
+        if kind == "retry":
+            at, message = status.get("next"), str(status.get("message") or "")
+            self.stream.append("system", {"subtype": "retry", "attempt": status.get("attempt"),
+                                          "message": status.get("message"), "next": at})
+            left = at / 1000.0 - time.time() if isinstance(at, (int, float)) else 0.0
+            if run is None or not self._live:
+                return
+            run.retry_at = time.monotonic() + max(0.0, left)
+            if USAGE_LIMIT.search(message):
+                with self._lock:
+                    if self.machine.state == "running":
+                        self.machine.to("rate_limited", "opencode asks again at %s: %s" % (
+                            datetime.fromtimestamp(time.time() + max(0.0, left), timezone.utc)
+                            .strftime("%H:%M:%S UTC"), message[:200]))
+        elif kind == "busy":
+            with self._lock:
+                if self._live and self.machine.state == "rate_limited":
+                    self.machine.to("running", "opencode asks the provider again")
 
     def _on_message(self, run, info):
         mid, role = info.get("id"), info.get("role")
@@ -1892,11 +1957,31 @@ class OpencodeRunner:
         if run is None or not self._live:
             return
         kind = classify(error)
+        if IMAGE_ERROR.search(kind[1]) and self._never_stored(run, kind[1]):
+            return
         if any(s.echoed and not s.closed for s in run.sent):
             if run.error is None:
                 run.error = kind            # the first error decides
         else:
             run.pending_error, run.pending_at = kind, time.monotonic()
+
+    def _never_stored(self, run, detail):
+        """A picture opencode cannot decode: it drops that prompt before it
+        stores it, and its error names no prompt. Beside other prompts it is
+        this one's alone: the row goes back, the run goes on. A prompt that
+        is alone in its run fails it, at once: one folded in while its error
+        waited would take that error for its own."""
+        lost = next((s for s in run.unclosed() if s.files and not s.echoed), None)
+        if lost is None:
+            return False
+        if len(run.unclosed()) == 1:
+            run.error, lost.echoed = ("failed", detail), True
+            self._settle(run)
+            return True
+        run.sent.remove(lost)
+        self._leave_out(lost, detail)
+        self.inbox.requeue(lost.row["id"])
+        return True
 
     def _on_idle(self, run):
         """The first idle after an announced prompt ends what it answered;
@@ -1978,14 +2063,23 @@ class OpencodeRunner:
 
     def _send(self, run, row, text=None):
         """One prompt into the session: the composed prompt as
-        `system`, the named model, the envelope text as the only part."""
+        `system`, the named model, the envelope text, and a row's images
+        beside it."""
+        files = ()
         if text is None:
-            text = envelope.render(self._row_item(row))
-        sent = _Sent(row, text)
+            item = self._row_item(row)
+            text, refused = envelope.render(item), self._refused.get(row["id"])
+            if refused is None:
+                files = envelope.file_parts(item)
+            else:
+                text += "\n[You do not see the pictures: sending them failed. %s]" % refused
+        if self._variant_open:
+            self._pick_variant()
+        sent = _Sent(row, text, files)
         run.sent.append(sent)
         try:
             self._client.prompt_async(self.opencode_session, text, system=self._system,
-                                      model=self.model)
+                                      model=self.model, files=files, variant=self._variant)
         except Exception:
             run.sent.remove(sent)
             raise
@@ -2057,7 +2151,7 @@ class OpencodeRunner:
         with self._lock:
             self._live = False
             self._run = None
-            if self.machine.state == "running":
+            if self.machine.state in LIVE_STATES:
                 self.machine.to("idle", "turn done")
             elif self.machine.state == "errored" and not self._login_blocked \
                     and self.fatal is None:
@@ -2118,7 +2212,7 @@ class OpencodeRunner:
         elif run.deadline is not None and now >= run.deadline:
             run.error = ("failed", "handoff timeout (%.0fs)" % self.handoff_deadline_s)
             self._abort(quiet=True)
-        elif now - run.last_event >= idle_s:
+        elif now - max(run.last_event, run.retry_at) >= idle_s:
             run.error = ("failed", "no event from opencode for %.0fs%s"
                          % (idle_s, " with a tool call running" if run.open_tools else ""))
             self._abort(quiet=True)
@@ -2237,27 +2331,86 @@ class OpencodeRunner:
             # no reply gate here: the replies sent in the gap were not seen
             self._settle(run)
 
+    def _leave_out(self, sent, why):
+        """The row's next prompt goes without its pictures, and says why."""
+        why = why.partition("\n")[0]       # opencode adds its stack trace
+        self._refused[sent.row["id"]] = why
+        self.stream.append("system", {"subtype": "pictures_left_out",
+                                      "inbox_id": sent.row["id"], "again": True, "error": why})
+
+    def _drop_pictures(self, run, detail, *, resend=True):
+        """After a failed run: take the pictures no answer followed out of
+        the session. opencode sends a session's pictures again with every
+        prompt, so one the provider refuses fails each later prompt too,
+        whoever's prompt this run was. Returns the prompts that can go again
+        (`resend`), their whole messages gone from the session: those the
+        model did nothing after, so nothing is done twice. A message that
+        does not go again keeps its words. [] when no picture was dropped,
+        and the failure is the run's own."""
+        waiting = run.unclosed()
+        try:
+            messages = self._client.messages(self.opencode_session) or []
+        except OpencodeError as err:
+            if any(s.files for s in waiting):
+                self.stream.append("error", {"error": "pictures not left out: %s" % err})
+            return []
+        tail = []                           # what came after the model's last act
+        for m in messages:
+            parts = m.get("parts") or []
+            if m["info"].get("role") == "assistant" and any(
+                    p.get("type") == "tool" or (p.get("type") == "text" and p.get("text"))
+                    for p in parts):
+                tail = []
+            else:
+                tail.append((m["info"], [p["id"] for p in parts if p.get("type") == "file"]))
+        pictures = {info["id"]: files for info, files in tail if files and info.get("role") == "user"}
+        if not pictures and not any(s.files and s.message_id is None for s in waiting):
+            return []
+        asked = {info["id"] for info, _ in tail}
+        again = [s for s in waiting if s.row is not None
+                 and (s.message_id is None or s.message_id in asked)] if resend else []
+        gone = {s.message_id for s in again if s.message_id}
+        try:
+            for info, _ in reversed(tail):      # an answer before its question
+                if info["id"] in gone or info.get("parentID") in gone:
+                    self._client.delete_message(self.opencode_session, info["id"])
+            for mid in pictures.keys() - gone:
+                for part in pictures[mid]:
+                    self._client.delete_part(self.opencode_session, mid, part)
+                self.stream.append("system", {"subtype": "pictures_left_out", "message_id": mid,
+                                              "again": False, "error": detail.partition("\n")[0]})
+        except OpencodeError as err:
+            self.stream.append("error", {"error": "pictures not left out: %s" % err})
+            return []
+        for s in again:
+            if s.files:
+                self._leave_out(s, detail)
+        return again
+
     def _settle(self, run, *, stopping=False):
         """Close what this idle answered. Delivered: every announced prompt
         of a good run. Interrupted: the prompts the model received (the
         turn's first, and any it started); the rest go back, since an abort
-        drops a queued prompt. Failed: the same split, failed. Auth:
+        drops a queued prompt. Failed: the same split, failed, but what a
+        picture stopped goes back, to be sent without it. Auth:
         everything back, and the runner waits for the login."""
         kind, detail = run.error or (None, None)
         interrupted = self._interrupt_requested or kind == "aborted" or stopping
         first = run.sent[0] if run.sent else None
+        again = self._drop_pictures(run, detail, resend=not interrupted) \
+            if kind == "failed" and not stopping else []
         closing, requeue = [], []
         for s in run.unclosed():
             received = s.echoed and (s.started or s is first)
             if kind == "auth" or stopping:
                 requeue.append(s)
             elif interrupted or kind == "failed":
-                (closing if received else requeue).append(s)
+                (closing if received and s not in again else requeue).append(s)
             elif s.echoed:
                 closing.append(s)
         if kind == "failed":
             with self._lock:
-                if self.machine.state == "running":
+                if self.machine.state in LIVE_STATES:
                     self.machine.to("errored", detail)
             self.stream.append("error", {"error": detail})
         outcome = FAILED if kind == "failed" else DELIVERED
@@ -2350,7 +2503,7 @@ class OpencodeRunner:
         """`errored` (detail login_required), data/login-required.json, an
         `auth` event; the loop claims nothing until the fix. Never `fatal`."""
         with self._lock:
-            if self.machine.state in ("idle", "running", "rolling_over"):
+            if self.machine.state in ("idle", "rolling_over") + LIVE_STATES:
                 self.machine.to("errored", auth.LOGIN)
         self._login_blocked = True
         self._restore_pending = True

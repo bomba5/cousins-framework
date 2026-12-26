@@ -22,6 +22,7 @@ from pathlib import Path
 from cousin_lib import atomic, memory_rubric
 from cousin_lib.delivery import Item
 from cousin_lib.runner import wake
+from cousin_lib.runner.base import RunnerError
 
 HANDOFF_DEADLINE_S = 300.0      # flip.HANDOFF_DEADLINE_SECONDS
 WAIT_SLACK_S = 60.0
@@ -47,10 +48,49 @@ def threshold(context_usage, percent=ROLLOVER_AT_PERCENT):
     return float(percent)
 
 
-def pressure_due(context_usage, percent=ROLLOVER_AT_PERCENT):
-    """Due at `percent`, or earlier when the CLI reports its own
-    autocompact threshold: totalTokens compared with it directly, a
-    margin of COMPACT_MARGIN_TOKENS before it."""
+def percent_limit(agent):
+    """cousin.toml [agent] rollover_at_percent, or the default. A bad value
+    is configuration (RunnerError, exit 2), as in token_limit."""
+    value = agent.get("rollover_at_percent", ROLLOVER_AT_PERCENT)
+    try:
+        return float(value)
+    except (TypeError, ValueError):
+        raise RunnerError("cousin.toml [agent] rollover_at_percent must be a number,"
+                          " not %r" % (value,))
+
+
+def token_limit(agent):
+    """cousin.toml [agent] rollover_at_tokens, None when unset. Anything but
+    a whole number over 0 is configuration (RunnerError, exit 2): a limit
+    nobody applies is worse than a runner that does not start."""
+    value = agent.get("rollover_at_tokens")
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise RunnerError("cousin.toml [agent] rollover_at_tokens must be a whole number"
+                          " of tokens, not %r" % (value,))
+    return value
+
+
+def _token_limits(u, tokens):
+    """The limits in tokens a reading is held against: `tokens`, when set,
+    and COMPACT_MARGIN_TOKENS before the CLI's own autocompact threshold,
+    when it reports one."""
+    limits = [float(tokens)] if tokens else []
+    try:
+        if u.get("autoCompactThreshold"):
+            limits.append(float(u["autoCompactThreshold"]) - COMPACT_MARGIN_TOKENS)
+    except (TypeError, ValueError):
+        pass
+    return limits
+
+
+def pressure_due(context_usage, percent=ROLLOVER_AT_PERCENT, tokens=None):
+    """Due at `percent`, at `tokens` used (when set: `rollover_at_tokens`),
+    or once the context is within COMPACT_MARGIN_TOKENS of the CLI's own
+    autocompact threshold, when it reports one; whichever is first. The
+    percentage is the CLI's, of the window it counts against, which is not
+    always the model's: a limit that has to hold is one in tokens."""
     u = context_usage or {}
     try:
         if float(u["percentage"]) >= threshold(u, percent):
@@ -58,16 +98,32 @@ def pressure_due(context_usage, percent=ROLLOVER_AT_PERCENT):
     except (KeyError, TypeError, ValueError):
         pass
     try:
-        auto, total = u.get("autoCompactThreshold"), u.get("totalTokens")
-        return bool(auto) and total is not None and \
-            float(total) >= float(auto) - COMPACT_MARGIN_TOKENS
+        limits, total = _token_limits(u, tokens), u.get("totalTokens")
+        return bool(limits) and total is not None and float(total) >= min(limits)
     except (TypeError, ValueError):
         return False
 
 
+def pressure_reason(context_usage):
+    """The rollover reason for a pressure reading: the percentage and, when
+    the reading has them, the tokens it stands for. A percentage alone hides
+    the window it is of."""
+    u = context_usage or {}
+    try:
+        said = "context pressure %d%%" % int(u["percentage"])
+    except (KeyError, TypeError, ValueError):
+        return "context pressure %s tokens" % u.get("totalTokens")
+    try:
+        return "{}, {:,} of {:,} tokens".format(said, int(u["totalTokens"]), int(u["maxTokens"]))
+    except (KeyError, TypeError, ValueError):
+        return said
+
+
 class Hysteresis:
     """After a rollover, pressure may not fire again until the percentage
-    drops below the threshold minus HYSTERESIS_POINTS, or HYSTERESIS_TURNS
+    drops below the threshold minus HYSTERESIS_POINTS (and, with a limit in
+    tokens, the tokens below it by the same share; a reading without a
+    percentage is held to its limits in tokens alone), or HYSTERESIS_TURNS
     turns have passed, whichever first. Without it a session that starts
     at 91% (a digest can be large) would roll over after every turn. It
     lives in memory: a restarted runner starts armed, which costs at most
@@ -80,14 +136,21 @@ class Hysteresis:
     def rolled_over(self):
         self.armed, self.turns = False, 0
 
-    def allow(self, context_usage, percent=ROLLOVER_AT_PERCENT):
+    def allow(self, context_usage, percent=ROLLOVER_AT_PERCENT, tokens=None):
         """Call once per completed turn. True when pressure may fire."""
         if self.armed:
             return True
         self.turns += 1
+        u = context_usage or {}
         try:
-            low = float((context_usage or {})["percentage"]) < \
-                threshold(context_usage, percent) - HYSTERESIS_POINTS
+            limits = [float(tokens)] if tokens else []
+            if u.get("percentage") is not None:
+                low = float(u["percentage"]) < threshold(u, percent) - HYSTERESIS_POINTS
+            else:
+                limits = _token_limits(u, tokens)
+                low = bool(limits)
+            if low and limits:
+                low = float(u["totalTokens"]) < min(limits) * (1 - HYSTERESIS_POINTS / 100)
         except (KeyError, TypeError, ValueError):
             low = False
         if low or self.turns >= HYSTERESIS_TURNS:

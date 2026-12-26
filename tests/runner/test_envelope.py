@@ -24,6 +24,14 @@ class TestRender(HermeticCase):
         text = envelope.render(Item("peer:testa", "chat", body, sender="Testa"), now=NOW)
         self.assertIn("\n\n" + body, text)
 
+    def test_a_quote_is_the_line_under_the_header(self):
+        quote = '[in reply to #4 from Wren at 2026-09-23 07:58 UTC: "which name?"]'
+        text = envelope.render(Item("operator:priya", "chat", "that one", sender="Priya",
+                                    quote=quote), now=NOW)
+        self.assertEqual(text, "[operator:priya] chat from Priya at 2026-09-23 08:00 UTC\n"
+                               + quote + "\n\nthat one")
+        self.assertTrue(envelope.is_envelope(text))
+
     def test_context_is_marked_and_never_inside_the_body_block(self):
         item = Item("operator:priya", "chat", "the body", sender="Priya",
                     context="[fw-recall] maybe relevant: notes/x.md")
@@ -41,6 +49,32 @@ class TestRender(HermeticCase):
     def test_unknown_sender_is_named_as_such(self):
         text = envelope.render(Item("schedule", "schedule", "tick"), now=NOW)
         self.assertIn("from unknown at", text)
+
+
+class TestQuoteOnEveryLane(HermeticCase):
+    """Each runner kind builds its own item from the claimed row."""
+    QUOTE = '[in reply to #4 from Wren at 2026-09-23 07:58 UTC: "which name?"]'
+
+    def test_the_quote_reaches_the_model(self):
+        from cousin_lib.runner import embedded, opencode, sdk, tmux_runner
+        from cousin_lib.runner.inbox import Inbox
+        inbox = Inbox(pathlib.Path(self.tmp_home()))
+        inbox.put(Item("operator:priya", "chat", "that one", sender="Priya", quote=self.QUOTE))
+        [row] = inbox.claim()
+        fake = SimpleNamespace(_given=set(), _cut_prefix=None)
+        texts = {
+            "sdk": envelope.render(sdk.SdkRunner._row_item(fake, row)),
+            "opencode": envelope.render(opencode.OpencodeRunner._row_item(fake, row)),
+            "embedded": embedded.EmbeddedRunner._content(fake, row)[0]["text"],
+            "tmux": tmux_runner.TmuxRunner._render(fake, row, "ab12")[1],
+        }
+        for lane, text in texts.items():
+            self.assertIn(self.QUOTE + "\n\nthat one", text, lane)
+
+    def tmp_home(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        return tmp.name
 
 
 class TestWaited(HermeticCase):

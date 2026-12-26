@@ -135,7 +135,8 @@ the `handoff` tool, with up to 300 seconds, `HANDOFF_DEADLINE_S`) and the new
 session's state digest. A rollover happens:
 
 - on context pressure: after a turn that left the context at
-  `rollover_at_percent` (default 80), or within 10,000 tokens of the point
+  `rollover_at_percent` (default 80) or at `rollover_at_tokens` (unset by
+  default), or within 10,000 tokens of the point
   where the agent CLI would compact on its own (`pressure_due` in
   `cousin_lib/runner/rollover.py`); after one, pressure cannot trigger
   another until the context drops 10 points below the threshold or five turns
@@ -170,7 +171,8 @@ Every turn re-sends the whole context, so a long session makes each turn
 dearer even with the cache.
 
 **Knob.** `[agent] rollover_at_percent`, default 80: higher means fewer
-rollovers and longer, dearer sessions. `[lifecycle] flip_at`, default the
+rollovers and longer, dearer sessions. `[agent] rollover_at_tokens` sets the
+same limit in tokens and holds when the agent CLI's window changes. `[lifecycle] flip_at`, default the
 install's `default_flip_at` in `config/harness.toml`, itself `04:00`;
 `"never"` (or `"off"`, `"none"`, `"no"`) turns the daily flip off for one
 cousin or, in `default_flip_at`, for every cousin without its own. The

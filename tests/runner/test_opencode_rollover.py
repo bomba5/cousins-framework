@@ -223,7 +223,7 @@ class TestPressure(OpencodeCase):
         self.assertTrue(_wait(lambda: self.outcome(r, a) == "delivered"))
         self.assertTrue(_wait(lambda: boot.read_generation(r.home) == g0 + 1, 10))
         requested = [p for p in self.payloads(r, "rollover") if p["phase"] == "requested"]
-        self.assertEqual(requested[0]["reason"], "context pressure 87%")
+        self.assertEqual(requested[0]["reason"], "context pressure 87%, 14 of 16 tokens")
         stream = "".join(p.read_text() for p in (r.home / "data" / "stream").glob("*.jsonl"))
         self.assertNotIn("sk-testa-not-for-the-stream", stream)   # the answer's keys stay put
 
@@ -254,6 +254,18 @@ class TestPressure(OpencodeCase):
         self.assertEqual(len(off), 1)
         self.assertEqual(off[0]["model"], "local/m1")
         self.assertEqual(r.inbox.open_rows("flip"), [])
+
+    def test_a_limit_in_tokens_needs_no_context_limit_from_opencode(self):
+        """Each answer of the fake holds 14 tokens."""
+        r = self.started(self.runner(home=self.home(extra="rollover_at_tokens = 14\n")))
+        g0 = boot.read_generation(r.home)
+        a = r.enqueue(_op("fill the context"))
+        self.assertTrue(_wait(lambda: self.outcome(r, a) == "delivered"))
+        self.assertTrue(_wait(lambda: boot.read_generation(r.home) == g0 + 1, 10))
+        requested = [p for p in self.payloads(r, "rollover") if p["phase"] == "requested"]
+        self.assertEqual(requested[0]["reason"], "context pressure 14 tokens")
+        self.assertEqual([p for p in self.payloads(r, "system")
+                          if p.get("subtype") == "pressure_off"], [])
 
 
 class TestWiring(OpencodeCase):

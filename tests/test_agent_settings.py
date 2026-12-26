@@ -209,10 +209,12 @@ class Validate(_Case):
         home = self.cousin('runner = "sdk"\n')
         before = (home / "cousin.toml").read_bytes()
         out = agent_settings.validate(home, self.root, {
-            "effort": "max", "rollover_at_percent": 55, "auto_start": False,
+            "effort": "max", "rollover_at_percent": 55, "rollover_at_tokens": 250_000,
+            "auto_start": False,
             "account": "metered", "model": "claude-x", "sessions": {"peer": "own"}})
         self.assertEqual(out["rollover_at_percent"], 55.0)
         self.assertIsInstance(out["rollover_at_percent"], float)
+        self.assertEqual(out["rollover_at_tokens"], 250_000)
         self.assertEqual(out["sessions"], {"peer": "own"})
         self.assertEqual((home / "cousin.toml").read_bytes(), before)
 
@@ -232,6 +234,8 @@ class Validate(_Case):
         home = self.cousin('runner = "sdk"\n')
         for bad in (0, 100.5, "80", True, [80]):
             self.refused(home, {"rollover_at_percent": bad}, "rollover_at_percent")
+        for bad in (0, 49_999, 2_000_001, 250000.5, "250k", True):
+            self.refused(home, {"rollover_at_tokens": bad}, "rollover_at_tokens")
         self.refused(home, {"auto_start": "yes"}, "auto_start")
 
     def test_keys_off_the_lane_unknown_or_read_only_are_refused(self):

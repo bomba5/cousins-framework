@@ -85,6 +85,7 @@ class Item:
     context: str = ""
     message_id: int | None = None
     note: str = ""       # the runner's own line under the body; never stored
+    quote: str = ""      # the earlier message this one replies to (chat_api.quoted)
 
     def __post_init__(self):
         parse_thread(self.thread_id)

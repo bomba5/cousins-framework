@@ -351,15 +351,6 @@ class _Writer:
             raise asyncio.CancelledError()
 
 
-def _pressure_reason(context_usage):
-    """The rollover reason for a pressure reading: the percentage when the
-    reading has one, else the token count that pulled the trigger."""
-    try:
-        return "context pressure %d%%" % int(context_usage["percentage"])
-    except (KeyError, TypeError, ValueError):
-        return "context pressure %s tokens" % (context_usage or {}).get("totalTokens")
-
-
 def _default_factory(options):
     return _sdk().ClaudeSDKClient(options=options)
 
@@ -652,8 +643,8 @@ class SdkRunner:
         # the box, which the rollover awaits; pressure is read after every
         # result, held back by the hysteresis after a rollover.
         self.handoff_deadline_s = float(handoff_deadline_s or rollover.HANDOFF_DEADLINE_S)
-        self.rollover_at_percent = float(self._agent_value("rollover_at_percent",
-                                                           rollover.ROLLOVER_AT_PERCENT))
+        self.rollover_at_percent = rollover.percent_limit(self._agent_table())
+        self.rollover_at_tokens = rollover.token_limit(self._agent_table())
         self.handoff_box = rollover.HandoffBox()
         self.hysteresis = rollover.Hysteresis()
         self.refusal = rollover.RefusalFallback()
@@ -2085,7 +2076,7 @@ class SdkRunner:
         return Item(thread_id=row["thread_id"], source=row["source"], body=row["body"],
                     sender=row["sender"], attachments=tuple(row["attachments"]),
                     context=row["context"], message_id=row["message_id"],
-                    note=envelope.row_note(row))
+                    note=envelope.row_note(row), quote=row.get("quote") or "")
 
     def _prepare(self, row):
         """The row's message and the exact text its echo will carry,
@@ -3131,9 +3122,10 @@ class SdkRunner:
         try:
             with self._waiting_at("after the result: context usage"):
                 usage_now = await self._context_usage()
-            armed = self.hysteresis.allow(usage_now, self.rollover_at_percent)
-            if armed and rollover.pressure_due(usage_now, self.rollover_at_percent):
-                self._request_rollover(_pressure_reason(usage_now))
+            limits = (self.rollover_at_percent, self.rollover_at_tokens)
+            armed = self.hysteresis.allow(usage_now, *limits)
+            if armed and rollover.pressure_due(usage_now, *limits):
+                self._request_rollover(rollover.pressure_reason(usage_now))
         except Exception as exc:  # noqa: BLE001 - the trigger must never fail a turn
             self.stream.append("error", {"error": "rollover trigger: %s: %s"
                                          % (type(exc).__name__, exc)})

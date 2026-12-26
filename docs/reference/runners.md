@@ -500,8 +500,9 @@ none is a contract item:
 - **No `rate_limited` state:** opencode retries a rate-limited provider
   itself; its retry shows as a `system` event.
 - **A local endpoint model has no context limit** unless its account sets
-  `endpoint_context`: without it neither the runner's context-pressure
-  [rollover](../glossary.md#rollover) nor opencode's own compaction happens, only the daily cadence.
+  `endpoint_context`: without it opencode's own compaction never happens, and
+  the runner's context-pressure [rollover](../glossary.md#rollover) only at
+  `rollover_at_tokens`, when that is set. Otherwise only the daily cadence applies.
 - **`cousin-spawn --runner opencode` has no default model:** `--model
   <provider>/<model>` is required, and so is an `opencode` account
   (`--account`). Spawn checks both, and the model against the account's

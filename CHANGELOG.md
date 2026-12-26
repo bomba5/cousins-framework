@@ -3,6 +3,43 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.33.1 - 2026-12-24
+
+### Fixed
+
+- **A reply with a bad link still arrives.** A `reply_to` id too large to be one made
+  the delivery fail, and held up the cousin's other messages waiting to be put again.
+- **`rollover_at_tokens` works without a context limit from opencode.** A local model
+  whose account sets no `endpoint_context` never rolled over on it.
+- A bad `rollover_at_tokens` or `rollover_at_percent` in `cousin.toml` stops the
+  runner with the reason, exit 2. It was started again and again before.
+- The runner pane's line for a turn shows the words of a reply, not the message it
+  quotes.
+
+## 4.33.0 - 2026-12-24
+
+### Added
+
+- **A rollover limit in tokens.** `[agent] rollover_at_tokens` (also in the console's
+  agent settings, `sdk` and `opencode` runners) rolls a cousin over once its context
+  holds that many tokens. A percentage is of the window the agent CLI counts against,
+  and CLI 2.1.354 counts Opus against 400k, not 1M: 25 percent is 100k there. With
+  both limits set, the first one reached counts.
+
+### Changed
+
+- The reason of a pressure rollover names the tokens and the window beside the
+  percentage: `context pressure 63%, 252,143 of 400,000 tokens`.
+
+## 4.32.2 - 2026-12-24
+
+### Fixed
+
+- **A cousin sees which message you reply to.** The console stored it, but the cousin
+  got only the bare text of the reply. The message now comes with a line that quotes
+  the one it answers, on every kind of runner. A reply sent from Telegram still
+  arrives without its quote.
+
 ## 4.32.1 - 2026-12-23
 
 ### Fixed

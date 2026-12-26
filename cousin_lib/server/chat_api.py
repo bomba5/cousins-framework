@@ -265,6 +265,44 @@ def _pictures(body):
     return images
 
 
+QUOTE_CHARS = 600
+
+
+def _same_chat(config, row, target, thread):
+    """Whether the sender of `row` may quote `target`: it is in their own
+    chat, or they are the operator and it is a peer cousin's (the console
+    shows those too). Never another person's."""
+    if target["chat_user"] == row["chat_user"]:
+        return True
+    return (delivery.parse_thread(thread)[0] == "operator"
+            and delivery.parse_thread(
+                delivery.thread_for_chat(config, target["chat_user"]))[0] == "peer")
+
+
+def quoted(config, message_id, thread):
+    """The envelope line for the message that row `message_id` replies to,
+    "" when it replies to none. The words are the stored message's, never
+    the client's `reply_to` text, and only of a chat the sender sees
+    (_same_chat). Never raises: a message without its quote is still a
+    message."""
+    def rows(store):
+        row = store.message(message_id)
+        ref = json.loads((row or {}).get("reply_to") or "null")
+        return row, store.message(int(ref["id"])) if isinstance(ref, dict) else None
+    try:
+        row, target = _with_store(config.home, rows)
+        if target is None or not _same_chat(config, row, target, thread):
+            return ""
+        words = " ".join((target["message"] or "").split()) or "(no text)"
+        if len(words) > QUOTE_CHARS:
+            words = words[:QUOTE_CHARS].rstrip() + "..."
+        return '[in reply to #%d from %s at %s UTC: "%s"]' % (
+            target["id"], " ".join(str(target["user"]).split()),
+            target["timestamp"][:16].replace("T", " "), words)
+    except Exception:  # noqa: BLE001 - whatever the client sent as reply_to
+        return ""
+
+
 def deliver_stored(config, row_id, deliver, *, user, message, key, attachments=()):
     """Deliver a stored inbound row and mark it delivered. The row was
     stored `pending`: a process killed before the mark leaves it so, and
@@ -431,8 +469,10 @@ def make_deliver(config):
         source = "hook" if user == chat_hooks.HOOK_SENDER else "chat"
         thread = (delivery.thread_id("system") if source == "hook"
                   else delivery.thread_for_chat(config, user))
+        quote = quoted(config, message_id, thread) if source == "chat" else ""
         item = delivery.Item(thread_id=thread, source=source, sender=user, body=message,
-                             attachments=tuple(attachments), message_id=message_id)
+                             attachments=tuple(attachments), message_id=message_id,
+                             quote=quote)
         return delivery.deliver(config.home, item, wait=False)
     return deliver
 

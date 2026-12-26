@@ -745,8 +745,8 @@ class OpencodeRunner:
         # The rollover: the handoff tool, reached over MCP, hands its
         # summary to the box; pressure is read after every good turn.
         self.handoff_deadline_s = float(handoff_deadline_s or _rollover.HANDOFF_DEADLINE_S)
-        self.rollover_at_percent = float(agent.get("rollover_at_percent",
-                                                   _rollover.ROLLOVER_AT_PERCENT))
+        self.rollover_at_percent = _rollover.percent_limit(agent)
+        self.rollover_at_tokens = _rollover.token_limit(agent)
         self.handoff_box = _rollover.HandoffBox()
         self.hysteresis = _rollover.Hysteresis()
         self.tool_context.on_handoff = self.handoff_box.set
@@ -1582,8 +1582,9 @@ class OpencodeRunner:
 
     def _context_limit(self):
         """The model's limit.context from GET /config/providers, read once
-        per start; None when opencode reports none (pressure is then off,
-        said once). The providers' keys in that answer never leave here."""
+        per start; None when opencode reports none: only a limit in tokens
+        can then apply, and without one pressure is off, said once. The
+        providers' keys in that answer never leave here."""
         if self._limit is not None:
             return self._limit[1]
         provider, model = split_model(self.model)
@@ -1598,27 +1599,32 @@ class OpencodeRunner:
             limit = None
         if not isinstance(limit, (int, float)) or limit <= 0:
             limit = None
-            self.stream.append("system", {"subtype": "pressure_off", "model": self.model,
-                                          "why": "opencode reports no context limit for it"})
+            if not self.rollover_at_tokens:
+                self.stream.append("system", {
+                    "subtype": "pressure_off", "model": self.model,
+                    "why": "opencode reports no context limit for it"})
         self._limit = (self.model, limit)
         return limit
 
     def _pressure(self, run):
-        """After a good turn: the last answer's tokens against the limit,
+        """After a good turn: the last answer's tokens against the model's
+        context limit, when opencode reports one, and rollover_at_tokens,
         held back by the hysteresis after a rollover."""
         try:
             limit = self._context_limit()
             tokens = run.tokens or {}
-            if not limit or not tokens:
+            if not tokens or not (limit or self.rollover_at_tokens):
                 return
             cache = tokens.get("cache") if isinstance(tokens.get("cache"), dict) else {}
             used = sum(float(x or 0) for x in (tokens.get("input"), tokens.get("output"),
                                                cache.get("read"), cache.get("write")))
-            measured = {"percentage": 100.0 * used / limit, "totalTokens": used,
-                        "maxTokens": limit}
-            if self.hysteresis.allow(measured, self.rollover_at_percent) \
-                    and _rollover.pressure_due(measured, self.rollover_at_percent):
-                self._request_rollover("context pressure %d%%" % int(measured["percentage"]))
+            measured = {"totalTokens": int(used)}
+            if limit:
+                measured.update(percentage=100.0 * used / limit, maxTokens=limit)
+            limits = (self.rollover_at_percent, self.rollover_at_tokens)
+            if self.hysteresis.allow(measured, *limits) \
+                    and _rollover.pressure_due(measured, *limits):
+                self._request_rollover(_rollover.pressure_reason(measured))
         except Exception as exc:  # noqa: BLE001 - the trigger must never fail a turn
             self.stream.append("error", {"error": "rollover trigger: %s: %s"
                                          % (type(exc).__name__, exc)})
@@ -1968,7 +1974,7 @@ class OpencodeRunner:
         return Item(thread_id=row["thread_id"], source=row["source"], body=row["body"],
                     sender=row["sender"], attachments=tuple(row["attachments"]),
                     context=row["context"], message_id=row["message_id"],
-                    note=envelope.row_note(row))
+                    note=envelope.row_note(row), quote=row.get("quote") or "")
 
     def _send(self, run, row, text=None):
         """One prompt into the session: the composed prompt as

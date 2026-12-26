@@ -210,8 +210,7 @@ class EmbeddedRunner:
         self.model, self.effort = agent.get("model"), agent.get("effort")
         self.reply_gate = agent.get("reply_gate", True) is not False
         self.peer_gate = agent.get("peer_gate", True) is not False
-        self.rollover_at_percent = float(agent.get("rollover_at_percent",
-                                                   _rollover.ROLLOVER_AT_PERCENT))
+        self.rollover_at_percent = _rollover.percent_limit(agent)
         self.policy = policy if policy is not None else Policy.load(self.home)
         self.session_id = "embedded-" + uuid.uuid4().hex[:8]   # the stream's, the claimant
         self.stream = EventStream(self.home, self.session_id)
@@ -883,7 +882,8 @@ class EmbeddedRunner:
             row = dict(row, note="\n".join(n for n in (row.get("note"), BEGUN) if n))
         item = Item(row["thread_id"], row["source"], row["body"], sender=row["sender"],
                     attachments=tuple(row["attachments"]), context=row["context"],
-                    message_id=row["message_id"], note=envelope.row_note(row))
+                    message_id=row["message_id"], note=envelope.row_note(row),
+                    quote=row.get("quote") or "")
         blocks = []
         for block in envelope.render_message(item)["message"]["content"]:
             text = block.get("text") or ""

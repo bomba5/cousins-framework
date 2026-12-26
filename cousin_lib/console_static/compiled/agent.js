@@ -226,6 +226,7 @@ function AgentField({ name, row, rule, value, onChange, disabled }) {
     case "bool":
       return /* @__PURE__ */ React.createElement("label", { style: { display: "inline-flex", gap: 6, alignItems: "center" } }, /* @__PURE__ */ React.createElement("input", { type: "checkbox", checked: !!value, disabled, onChange: (e) => onChange(e.target.checked) }), /* @__PURE__ */ React.createElement("span", { style: agentMono }, value ? "true" : "false"));
     case "percent":
+    case "tokens":
       return /* @__PURE__ */ React.createElement(
         "input",
         {
@@ -233,8 +234,8 @@ function AgentField({ name, row, rule, value, onChange, disabled }) {
           type: "number",
           min: row.min,
           max: row.max,
-          step: "1",
           disabled,
+          step: row.type === "tokens" ? 1e3 : 1,
           value: value ?? "",
           style: { width: 90 },
           onChange: (e) => onChange(e.target.value === "" ? null : Number(e.target.value))

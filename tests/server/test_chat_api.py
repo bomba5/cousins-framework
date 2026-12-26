@@ -131,6 +131,55 @@ class TestRunnerCousin(ApiCase):
         self.assertEqual((row["thread_id"], row["sender"], row["body"], row["message_id"]),
                          ("operator:Priya", "Priya", "hello Wren", out["id"]))
 
+    def _quote(self, reply_to, user="Priya", message="this one"):
+        chat_api.send(self.config, {"user": user, "message": message, "reply_to": reply_to},
+                      deliver=chat_api.make_deliver(self.config))
+        return Inbox(self.home).open_rows("chat")[-1]["quote"]
+
+    def test_a_reply_carries_the_message_it_answers(self):
+        [asked] = self._seed(("Priya", "which name?\n\nI need one.", "wren"))
+        # the words are the stored ones, not what the client says they were
+        line = self._quote({"id": asked["id"], "user": "Someone", "snippet": "made up"})
+        self.assertRegex(line, r'^\[in reply to #%d from \S+ at \d{4}-\d\d-\d\d \d\d:\d\d UTC:'
+                               r' "which name\? I need one\."\]$' % asked["id"])
+
+    def test_a_long_quote_is_cut(self):
+        [asked] = self._seed(("Priya", "x" * 5000, "wren"))
+        line = self._quote({"id": asked["id"]})
+        self.assertTrue(line.endswith('x..."]'), line[-20:])
+        self.assertLess(len(line), chat_api.QUOTE_CHARS + 100)
+
+    def test_a_reply_never_quotes_another_persons_chat(self):
+        [private] = self._seed(("Sam", "a secret", "user"))
+        self.assertEqual(self._quote({"id": private["id"]}), "")
+        [mine] = self._seed(("Priya", "a plan", "user"))
+        self.assertEqual(self._quote({"id": mine["id"]}, user="Sam"), "")
+
+    def test_the_operator_may_quote_a_peers_message(self):
+        # the console shows the operator what a peer wrote to this cousin
+        [said] = self._seed(("Testa", "the build is green", "user"))
+        real = chat_api.delivery.thread_for_chat
+        with mock.patch.object(chat_api.delivery, "thread_for_chat", lambda config, user, **k: (
+                "peer:testa" if user.lower() == "testa" else real(config, user, **k))):
+            self.assertIn('from Testa', self._quote({"id": said["id"]}))
+            self.assertEqual(self._quote({"id": said["id"]}, user="Sam"), "")
+
+    def test_a_reply_to_nothing_known_is_delivered_without_a_quote(self):
+        for ref in ({"id": 999}, {"id": "x"}, {"id": 10**30}, {"id": float("inf")}, {},
+                    "text", 7, [1], None):
+            self.assertEqual(self._quote(ref), "", ref)
+
+    def test_a_reply_put_again_after_a_crash_keeps_its_quote(self):
+        [asked] = self._seed(("Priya", "which name?", "wren"))
+        with self.assertRaises(KeyboardInterrupt):
+            chat_api.send(self.config, {"user": "Priya", "message": "Wren",
+                                        "reply_to": {"id": asked["id"]}},
+                          deliver=mock.Mock(side_effect=KeyboardInterrupt))
+        self.assertEqual(Inbox(self.home).open_rows("chat"), [])
+        chat_api.redeliver_pending(self.config, older_than_s=-1)
+        [row] = Inbox(self.home).open_rows("chat")
+        self.assertIn('"which name?"', row["quote"])
+
     def test_an_image_is_delivered_as_its_file(self):
         seen = {}
         out = chat_api.send(self.config, {"user": "Priya", "message": "look",

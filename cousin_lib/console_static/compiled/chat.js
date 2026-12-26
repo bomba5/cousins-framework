@@ -2468,7 +2468,7 @@ function rpTurnHead(turn) {
   let title = head;
   if (/^\[[^\]]+\]/.test(lines[0] || "")) {
     title = lines[0];
-    rest = lines.slice(1).join("\n");
+    rest = lines.slice(/^\[in reply to #/.test(lines[1] || "") ? 2 : 1).join("\n");
     const m = /^\[[^\]]+\]\s+\S+\s+from\s+(.+?)\s+at\s+\d{4}-\d{2}-\d{2}[ T](\d{2}:\d{2})/.exec(title);
     head = m ? m[1] + " " + m[2] : title;
   }

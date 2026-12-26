@@ -50,13 +50,17 @@ def threshold(context_usage, percent=ROLLOVER_AT_PERCENT):
 
 def percent_limit(agent):
     """cousin.toml [agent] rollover_at_percent, or the default. A bad value
-    is configuration (RunnerError, exit 2), as in token_limit."""
+    is configuration (RunnerError, exit 2), as in token_limit; so are a
+    boolean, nan and inf, which float() takes."""
     value = agent.get("rollover_at_percent", ROLLOVER_AT_PERCENT)
     try:
-        return float(value)
-    except (TypeError, ValueError):
+        percent = float("nan" if isinstance(value, bool) else value)
+    except (TypeError, ValueError, OverflowError):
+        percent = math.nan
+    if not math.isfinite(percent):
         raise RunnerError("cousin.toml [agent] rollover_at_percent must be a number,"
-                          " not %r" % (value,))
+                          " not %.80r" % (value,))
+    return percent
 
 
 def token_limit(agent):
@@ -112,7 +116,10 @@ def pressure_reason(context_usage):
     try:
         said = "context pressure %d%%" % int(u["percentage"])
     except (KeyError, TypeError, ValueError):
-        return "context pressure %s tokens" % u.get("totalTokens")
+        try:
+            return "context pressure {:,} tokens".format(int(u["totalTokens"]))
+        except (KeyError, TypeError, ValueError):
+            return "context pressure"
     try:
         return "{}, {:,} of {:,} tokens".format(said, int(u["totalTokens"]), int(u["maxTokens"]))
     except (KeyError, TypeError, ValueError):

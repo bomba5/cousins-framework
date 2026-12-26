@@ -308,11 +308,16 @@ function IdentityField({ cousin, field, options }) {
   }, [op, waitOp, finish]);
   React.useEffect(() => {
     if (!waitOp) return;
+    let live = true;
     const t = setInterval(async () => {
       const d = await apiGet(`/api/cousins/${cousin.slug}/op`);
-      if (d && agentOpSettled(d.op, waitOp.id)) finish(identityOpOutcome(d.op, waitOp.value));
+      const ended = agentOpPolled(d, waitOp.id);
+      if (live && ended) finish(identityOpOutcome(ended, waitOp.value));
     }, 3e3);
-    return () => clearInterval(t);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
   }, [waitOp, cousin.slug, finish]);
   const choices = spec.choices && spec.choices(options) || [];
   const bounds = options?.heartbeat_bounds || [60, 2592e3];

@@ -1,6 +1,7 @@
 """Shared fixtures for the console tests: a temp framework root, a fake
 tmux whose exit code is scriptable per subcommand, a loopback fake chat
 server, and an HTTP client with a cookie jar."""
+import errno
 import http.cookiejar
 import http.server
 import json
@@ -10,6 +11,7 @@ import socket
 import stat
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.parse
@@ -104,7 +106,7 @@ class ConsoleCase(unittest.TestCase):
 
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
+        self.addCleanup(self._remove, tmp)
         self.root = pathlib.Path(tmp.name)
         (self.root / "config").mkdir()
         self.tmux = self.root / "tmux"
@@ -128,6 +130,21 @@ class ConsoleCase(unittest.TestCase):
         with socket.socket() as probe:
             probe.bind(("127.0.0.1", 0))
             self.dead_port = probe.getsockname()[1]
+
+    @staticmethod
+    def _remove(tmp, timeout=30.0):
+        """Remove the temp root. The thread of a pane stream the test dropped
+        polls the fake tmux until its next write fails, some seconds later,
+        and each poll writes the log in here: a file that appears during the
+        removal fails it "Directory not empty", so it is tried again."""
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                return tmp.cleanup()
+            except OSError as err:
+                if err.errno != errno.ENOTEMPTY or time.monotonic() > deadline:
+                    raise
+                time.sleep(0.1)
 
     def cousin(self, slug, *, name=None, port=-1, extra="", role="helper",
                ctype=None, operator=None):

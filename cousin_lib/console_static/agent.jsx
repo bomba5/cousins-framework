@@ -102,6 +102,19 @@ function agentOpSettled(op, id) {
   return !!(op && id && op.id === id && op.status !== "running");
 }
 
+// What a poll's answer (GET .../op) says of the op this panel waits for: the
+// op once it ended, null while it runs. An answer without it (the console
+// restarted, or a newer op took its place) ends the wait too, as failed with
+// the outcome unknown: it never comes back. Only a poll can say so; the op
+// the page holds may be from before the wait.
+function agentOpPolled(d, id) {
+  if (!d || !id) return null;
+  if (!d.op || d.op.id !== id)
+    return { id, status: "failed", error: "the check did not report back;"
+      + " look at the value before you save again" };
+  return agentOpSettled(d.op, id) ? d.op : null;
+}
+
 // The changes a draft makes against GET .../settings fields ("table.key").
 function cousinSettingChanges(fields, draft) {
   const out = {};
@@ -414,11 +427,13 @@ function AgentSettingsPanel({ cousin }) {
   // a missed cousin-op event: poll the op until it ends
   React.useEffect(() => {
     if (!waitOp) return;
+    let live = true;        // a poll still under way when the wait ends says nothing
     const t = setInterval(async () => {
       const d = await apiGet(`/api/cousins/${c.slug}/op`);
-      if (d && agentOpSettled(d.op, waitOp)) settle(d.op);
+      const ended = agentOpPolled(d, waitOp);
+      if (live && ended) settle(ended);
     }, 3000);
-    return () => clearInterval(t);
+    return () => { live = false; clearInterval(t); };
   }, [waitOp, c.slug, settle]);
   if (c.remote) return null;
   if (!data) return <div style={{ ...agentMono, color: "var(--fg-3)" }}>{loadErr || "loading agent settings..."}</div>;
@@ -781,5 +796,5 @@ registerSlot("inspector.lane", { id: "cousin-settings", order: 11,
 
 Object.assign(window, {
   AgentSettingsPanel, CousinSettingsPanel, AgentRestartOffer, AgentField, agentLaneReads,
-  agentChanges, cousinSettingChanges, cousinRepoToggle, agentOpSettled, openKindSwitch,
+  agentChanges, cousinSettingChanges, cousinRepoToggle, agentOpSettled, agentOpPolled, openKindSwitch,
 });

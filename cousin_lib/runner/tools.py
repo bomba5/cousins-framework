@@ -239,7 +239,10 @@ def _j_start(ctx, a):
 # same code; the command's own environment is not touched.
 _JOB_LAUNCHER = ("import sys; sys.path.insert(0, sys.argv.pop(1));"
                  " from cousin_lib.jobs import jobs_main; sys.exit(jobs_main())")
-_LAUNCH_TIMEOUT = 15   # the launcher's double fork answers at once
+# The launcher's double fork answers at once; its three writes to the job
+# store may each wait out jobs.BUSY_S first. Below jobs.SPAWN_GRACE_S, so a
+# start still under way is never read as lost.
+_LAUNCH_TIMEOUT = 55
 
 
 def _j_run(ctx, a):

@@ -95,7 +95,7 @@ differently here and in the agent:
 | `should-trigger` | a prompt | one that SHOULD make the cousin use the skill (the trigger test); a draft without it is not approved |
 | `must-not-trigger` | a prompt | one that MUST NOT; a draft without it is not approved |
 | `scope` | `own`, `shared` | the cousin's folder (the default) or `shared/`; `shared` only for a general skill in `personal` |
-| `source` | `<url>@<commit>`, the full commit | a skill from outside: where it came from |
+| `source` | `<url>@<commit>` or `<url>@<commit>:<folder>`, the full commit | a skill from outside: where it came from |
 | `stops` | stop names, comma-separated, each like a skill name, each once | its stop points: where it asks the operator's choices with the `decision` tool and ends the turn ([stop points](#stop-points)) |
 
 `hosts`, `reads`, `rests-on` and `source` left out, or with nothing after
@@ -203,6 +203,7 @@ server, beside `memory`, `job` and `schedule`:
 | `show` | one skill's `SKILL.md` and file list, approved or draft |
 | `draft` | writes or edits a draft in `<home>/skill-drafts/<name>/`, with the metadata keys above |
 | `diff` | a draft against the approved version |
+| `dry-run` | records the job that ran the allowed dry run of a draft from outside |
 | `check` | whether its loaded skills (or one) went stale: read-only ([Staleness and use](#staleness-and-use)) |
 
 `list` and `show` cover only what the cousin loads (`shared/` and its own
@@ -211,8 +212,9 @@ show another cousin's skill, or another cousin's `private` folder, whose
 name is a private cousin's: Bash can read those (per cousin is not hidden), but the
 framework's own tool does not hand them out.
 
-`cousin-skill` is the same for a terminal, with the same commands, and the
-fallback where the tool is missing. Neither can approve, reject or remove
+`cousin-skill` is the same for a terminal, and the fallback where the tool is
+missing. It has two commands more: `import`, which is the operator's, and
+`trigger-test`, which the console runs. Neither can approve, reject or remove
 anything. Those happen only in the console, so no cousin can approve its own
 skill.
 

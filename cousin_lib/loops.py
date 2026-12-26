@@ -1432,6 +1432,8 @@ def _refresh_one(home):
     current; a chat index that fails is its own error, never the memory
     pass's."""
     from cousin_lib import chat_search, memory_search
+    if not (Path(home) / "cousin.toml").is_file():
+        return None         # dismissed while it was queued: a pass would make the home again
     out = memory_search.refresh_if_stale(home)
     try:
         chat = chat_search.refresh(home)

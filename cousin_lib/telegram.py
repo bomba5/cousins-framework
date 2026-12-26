@@ -109,6 +109,15 @@ def save_cursors(home, state):
     os.replace(tmp, path)
 
 
+def forget_threads(home):
+    """Drop the threads' cursors, so the bridge starts each at its newest
+    row (load_cursors). The rest of the state stays: Telegram's own offset,
+    and the notices already sent."""
+    state = load_cursors(home)
+    if state["threads"]:
+        save_cursors(home, dict(state, threads={}))
+
+
 def _describe(err):
     """An error for the log. An HTTPError's str() is only the status
     line; the reason is in its body - Telegram's `description`, the chat

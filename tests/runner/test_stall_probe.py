@@ -174,6 +174,26 @@ class TestStallProbe(HermeticCase):
         self.assertEqual([e.get("tasks") for e in r.events if e.get("subtype") == "stacks"],
                          [True, True])
 
+    def test_a_thread_that_ends_under_the_dump_does_not_cost_the_stacks(self):
+        import faulthandler
+        from cousin_lib.runner import main as runner_main
+        real, calls = faulthandler.dump_traceback, []
+
+        def dump(file, all_threads):
+            calls.append(1)
+            if len(calls) == 1:
+                file.write("  %s\n" % runner_main.FREED_THREAD)
+                return file.flush()
+            return real(file=file, all_threads=all_threads)
+        r = GatedRunner(temp_home(self))
+        r.gate.set()
+        with mock.patch.object(faulthandler, "dump_traceback", dump):
+            text = runner_main.dump_stacks(r).read_text()
+        self.assertEqual(len(calls), 2)
+        self.assertNotIn(runner_main.FREED_THREAD, text)
+        self.assertIn("most recent call first", text)
+        self.assertEqual(text.count(" stacks at "), 1)
+
     def test_a_blocked_loop_still_gets_its_thread_stacks(self):
         # a loop that never writes its half: after TASKS_WAIT_S the dump
         # ends anyway, and its event says the tasks are missing

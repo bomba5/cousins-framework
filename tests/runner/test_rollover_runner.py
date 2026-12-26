@@ -492,7 +492,7 @@ class TestPressureTrigger(RolloverCase):
         self.assertEqual(r.inbox.get(rec.inbox_id)["outcome"], "delivered")
         events = [e["payload"] for e in r.events()
                   if e["kind"] == "rollover" and e["payload"].get("phase") == "start"]
-        self.assertEqual([e["reason"] for e in events], ["context pressure 150000 tokens"])
+        self.assertEqual([e["reason"] for e in events], ["context pressure 150,000 tokens"])
 
 
 class TestRefusalFallback(RolloverCase):
@@ -613,11 +613,12 @@ class TestRefusalFallback(RolloverCase):
         self.assertEqual([w["model"] for w in limits.view(r.root)["host"]], [self.OTHER])
 
     def test_a_limit_of_the_whole_account_holds_it_and_the_message_stays_unsent(self):
-        r = self.start(self.moved(limited(1.0, "five_hour"), failed=True))
+        r = self.start(self.moved(limited(3600, "five_hour"), failed=True))
         rec = self.work(r, "the message that was stopped")
         self.assertTrue(_wait(lambda: r.state() == "rate_limited" and "requested" in self.names(r)))
         time.sleep(0.4)
         self.assertEqual(self.names(r), ["requested"])
+        r._limited_until = time.time()          # the window reopens now, not on a clock the host races
         self.assertTrue(_wait(lambda: "done" in self.names(r)))
         self.assertEqual(r.inbox.get(rec.inbox_id)["outcome"], "failed")
         self.assertEqual(self.sent("the message that was stopped"), [0])

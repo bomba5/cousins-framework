@@ -24,10 +24,20 @@ from cousin_lib.sqlite_util import add_column, wal
 _ACTIVE = ("running",)
 
 
-def _db():
+# How long a write waits for another one: a stalled disk holds the store's
+# lock for seconds. A start makes three writes, so three waits have to fit
+# into the job tool's launch limit (tools._LAUNCH_TIMEOUT), and that into
+# SPAWN_GRACE_S.
+BUSY_S = 15.0
+# ... and the upkeep any reader runs (a GET of the jobs page too): the next
+# reader repeats it.
+REAP_BUSY_S = 5.0
+
+
+def _db(busy_s=BUSY_S):
     path = FrameworkConfig.from_env().root / "data" / "jobs.db"
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, timeout=5)
+    conn = sqlite3.connect(path, timeout=busy_s)
     wal(conn)
     conn.row_factory = sqlite3.Row
     conn.execute(
@@ -317,7 +327,7 @@ def reap_stale(*, max_age_hours=24):
     owner accepts from any reader."""
     cutoff = (datetime.now(timezone.utc) - timedelta(hours=max_age_hours)
               ).isoformat(timespec="seconds")
-    conn = _db()
+    conn = _db(REAP_BUSY_S)
     try:
         cur = conn.execute(
             "UPDATE jobs SET status='failed', finished_at=?,"
@@ -351,7 +361,7 @@ def rotate(*, cap=1000):
     """Cap the table: the oldest FINISHED rows beyond cap go, with their
     minted log files; running rows are never rotated. Returns how many
     rows were removed."""
-    conn = _db()
+    conn = _db(REAP_BUSY_S)
     try:
         total = conn.execute("SELECT COUNT(*) FROM jobs").fetchone()[0]
         excess = total - cap
@@ -636,9 +646,9 @@ LOST_NOTE = " [lost: its process is gone]"
 # the fork; one that still has none this long after it started was never
 # forked (its starter died in between), so nothing will ever close it
 # (#286, job.registered). Well
-# past a live starter's worst case: each of its writes may wait out a 5 s
-# busy timeout before the pid lands.
-SPAWN_GRACE_S = 60
+# past a live starter's worst case: each of its three writes may wait out
+# BUSY_S before the pid lands.
+SPAWN_GRACE_S = 4 * BUSY_S
 UNSPAWNED_NOTE = " [lost: its command was never started]"
 
 
@@ -652,13 +662,16 @@ def reap_lost():
     Not final: a runner that does finish later still closes the row."""
     if not os.path.isdir("/proc/self"):
         return []
-    conn = _db()
+    conn = _db(REAP_BUSY_S)
     try:
         unspawned = [dict(r) for r in conn.execute(
             "SELECT * FROM jobs WHERE status='running' AND pid IS NULL"
             " AND launched=1")]
         rows = [dict(r) for r in conn.execute(
             "SELECT * FROM jobs WHERE status='running' AND pid IS NOT NULL")]
+        # /proc is read before the first write, so the write lock is never held for it
+        groups = _groups() if rows else None
+        gone = [job for job in rows if _process_gone(job, groups)]
         marked, lost = [], []
         now = datetime.now(timezone.utc)
         for job in unspawned:
@@ -676,10 +689,7 @@ def reap_lost():
             if cur.rowcount:
                 marked.append(job["id"])
                 lost.append(dict(job, result_summary=UNSPAWNED_NOTE.strip()))
-        groups = _groups() if rows else None
-        for job in rows:
-            if not _process_gone(job, groups):
-                continue
+        for job in gone:
             cur = conn.execute(
                 "UPDATE jobs SET status='lost', finished_at=?,"
                 " result_summary=COALESCE(result_summary, '') || ?"
@@ -792,7 +802,7 @@ def _spawn_tracked(cmd, log_path, job_id, *, artifacts=(), commit=None, owner=No
 
 
 # How long a runner keeps trying to close its row while the store is
-# busy. The store's own 5 s wait can run out on a loaded host, and a
+# busy. The store's own wait (BUSY_S) can run out on a loaded host, and a
 # close that never lands leaves a running row for reap_lost, which then
 # calls a normal exit lost (#478).
 CLOSE_RETRY_S = 60

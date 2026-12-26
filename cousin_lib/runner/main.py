@@ -744,6 +744,10 @@ TASKS_WAIT_S = 5.0
 # one dump at a time: each one rewrites the file, so two SIGUSR1s close
 # together would cut into each other's dump
 _DUMP_LOCK = threading.Lock()
+# what faulthandler prints for a thread that ended under its walk, which
+# can end there and leave the other threads out: that dump is taken again
+FREED_THREAD = "<freed thread state>"
+STACK_TRIES = 5
 
 
 def dump_stacks(runner):
@@ -760,11 +764,17 @@ def dump_stacks(runner):
     with _DUMP_LOCK:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            with open(path, "w") as fh:
-                fh.write("cousin-runner %d stacks at %s\n\n" % (
-                    os.getpid(), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
-                fh.flush()
-                faulthandler.dump_traceback(file=fh, all_threads=True)
+            with open(path, "w+") as fh:
+                for _ in range(STACK_TRIES):
+                    fh.seek(0)
+                    fh.truncate()
+                    fh.write("cousin-runner %d stacks at %s\n\n" % (
+                        os.getpid(), time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())))
+                    fh.flush()
+                    faulthandler.dump_traceback(file=fh, all_threads=True)
+                    fh.seek(0)
+                    if FREED_THREAD not in fh.read():
+                        break
             tasks, written = getattr(runner, "dump_tasks", None), threading.Event()
             if tasks is not None and tasks(path, done=written):
                 written.wait(TASKS_WAIT_S)

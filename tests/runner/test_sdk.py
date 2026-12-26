@@ -354,7 +354,7 @@ class TestSdkRunner(HermeticCase):
             made["clients"].append(made["client"])
             return made["client"]
         r = SdkRunner(self.home, client_factory=factory, **kw)
-        self.addCleanup(lambda: r.stop(timeout=5))
+        self.addCleanup(r.stop)
         return r, made
 
     def _op(self, body):
@@ -604,7 +604,7 @@ class TestSdkRunner(HermeticCase):
             made["client"].stream.append(result(num_turns=9))
             return made["client"]
         r = SdkRunner(self.home, client_factory=factory)
-        self.addCleanup(lambda: r.stop(timeout=5))
+        self.addCleanup(r.stop)
         r.start()
         a = r.enqueue(self._op("x"))
         # the result is appended, then the row closes: wait for both
@@ -988,7 +988,7 @@ class TestSdkRunner(HermeticCase):
                 raise RuntimeError("transport died")
                 yield  # pragma: no cover
         r = SdkRunner(self.home, client_factory=lambda o: Boom(o, []))
-        self.addCleanup(lambda: r.stop(timeout=5))
+        self.addCleanup(r.stop)
         r.start()
         receipt = r.enqueue(self._op("x"))
         self.assertTrue(_wait(lambda: any(e["kind"] == "error" for e in r.events())))
@@ -1029,7 +1029,7 @@ class TestSdkRunner(HermeticCase):
                 await super().query(prompt, session_id)
         r = SdkRunner(self.home, client_factory=lambda o: Recording(
             o, [[init_msg(), assistant(text="ok"), result()]]))
-        self.addCleanup(lambda: r.stop(timeout=5))
+        self.addCleanup(r.stop)
         r.start()
         r.enqueue(self._op("hello"))
         self.assertTrue(_wait(lambda: any(e["kind"] == "result" for e in r.events())))
@@ -1135,7 +1135,7 @@ class TestSdkRunner(HermeticCase):
             return clients[-1]
         r = SdkRunner(self.home, client_factory=factory, idle_timeout_s=1.0,
                       drain_timeout_s=1.0)
-        self.addCleanup(lambda: r.stop(timeout=5))
+        self.addCleanup(r.stop)
         r.start()
         a = r.enqueue(self._op("first"))
         self.assertTrue(_wait(lambda: any(e.startswith("reconnected:") for e in _errors(r))))
@@ -1170,7 +1170,7 @@ class TestSdkRunner(HermeticCase):
             clients.append(cls(options, [[init_msg(), assistant(text="ok"), result()]]))
             return clients[-1]
         r = SdkRunner(self.home, client_factory=factory, drain_timeout_s=1.0)
-        self.addCleanup(lambda: r.stop(timeout=5))
+        self.addCleanup(r.stop)
         r.start()
         a = r.enqueue(self._op("x"))
         self.assertTrue(_wait(lambda: r.inbox.get(a.inbox_id)["state"] == "done"))
@@ -1203,7 +1203,7 @@ class TestSdkRunner(HermeticCase):
             async def connect(self, prompt=None):
                 raise RuntimeError("no cli")
         r = SdkRunner(self.home, client_factory=lambda o: NoConnect(o, []))
-        self.addCleanup(lambda: r.stop(timeout=5))
+        self.addCleanup(r.stop)
         r.start()
         self.assertTrue(_wait(lambda: not r.worker_alive()))
         self.assertEqual(r.state(), "errored")
@@ -1220,7 +1220,7 @@ class TestSdkRunner(HermeticCase):
             return clients[-1]
         r = SdkRunner(self.home, client_factory=factory, idle_timeout_s=1.0,
                       drain_timeout_s=1.0)
-        self.addCleanup(lambda: r.stop(timeout=5))
+        self.addCleanup(r.stop)
         r.start()
         a = r.enqueue(self._op("first"))
         self.assertTrue(_wait(lambda: r.state() == "running"))
@@ -1660,7 +1660,7 @@ class TestFoldWriteNeverBlocksTheReader(HermeticCase):
             made["client"] = BackpressureClient(options, scripts)
             return made["client"]
         r = SdkRunner(self.home, client_factory=factory)
-        self.addCleanup(lambda: r.stop(timeout=5))
+        self.addCleanup(r.stop)
         return r, made
 
     def test_a_fold_into_a_full_stdout_keeps_the_reader_reading(self):
@@ -1700,7 +1700,7 @@ class TestFoldWriteNeverBlocksTheReader(HermeticCase):
                 [init_msg(), assistant(tool="Bash"), "PAUSE", assistant(text="x"), result()]]))
             return made["clients"][-1]
         r = SdkRunner(self.home, client_factory=factory, drain_timeout_s=1.0)
-        self.addCleanup(lambda: r.stop(timeout=5))
+        self.addCleanup(r.stop)
         r.start()
         a = r.enqueue(Item("operator:priya", "chat", "first", sender="Priya"))
         self.assertTrue(_wait(lambda: made.get("clients") and made["clients"][0].paused))
@@ -1730,7 +1730,7 @@ class TestFoldWriteNeverBlocksTheReader(HermeticCase):
                 [init_msg(), assistant(tool="Bash"), "PAUSE", assistant(text="x"), result()]])
             return made["client"]
         r = SdkRunner(self.home, client_factory=factory)
-        self.addCleanup(lambda: r.stop(timeout=5))
+        self.addCleanup(r.stop)
         r.start()
         r.enqueue(Item("operator:priya", "chat", "first", sender="Priya"))
         self.assertTrue(_wait(lambda: made.get("client") and made["client"].paused))
@@ -1768,7 +1768,7 @@ class TestFoldWriteNeverBlocksTheReader(HermeticCase):
                 [init_msg(), assistant(tool="Bash"), "PAUSE", assistant(text="x"), result()]])
             return made["client"]
         r = SdkRunner(self.home, client_factory=factory)
-        self.addCleanup(lambda: r.stop(timeout=5))
+        self.addCleanup(r.stop)
         self.addCleanup(gate.set)
         r.start()
         r.enqueue(Item("operator:priya", "chat", "first", sender="Priya"))
@@ -1805,7 +1805,7 @@ class TestFoldWriteNeverBlocksTheReader(HermeticCase):
                 [init_msg(), assistant(tool="Bash"), "PAUSE", assistant(text="x"), result()]]))
             return made["clients"][-1]
         r = SdkRunner(self.home, client_factory=factory, drain_timeout_s=1.0)
-        self.addCleanup(lambda: r.stop(timeout=5))
+        self.addCleanup(r.stop)
         r.start()
         r.enqueue(Item("operator:priya", "chat", "first", sender="Priya"))
         self.assertTrue(_wait(lambda: made.get("clients") and made["clients"][0].paused))
@@ -2039,7 +2039,7 @@ class TestUnrenderableRow(HermeticCase):
             made["client"] = ScriptedClient(options, [])
             return made["client"]
         r = SdkRunner(self.home, client_factory=factory)
-        self.addCleanup(lambda: r.stop(timeout=5))
+        self.addCleanup(r.stop)
         r.start()
         bad = r.enqueue(Item("operator:priya", "chat", "broken", sender="Priya"))
         self.assertTrue(_wait(lambda: r.inbox.get(bad.inbox_id)["state"] == "done"),
@@ -2060,7 +2060,7 @@ class TestUnrenderableRow(HermeticCase):
                 [init_msg(), assistant(tool="Bash"), "PAUSE", assistant(text="x"), result()]])
             return made["client"]
         r = SdkRunner(self.home, client_factory=factory)
-        self.addCleanup(lambda: r.stop(timeout=5))
+        self.addCleanup(r.stop)
         requeued = []
         real_requeue = r.inbox.requeue
 
@@ -2165,7 +2165,7 @@ class TestMirrorError(HermeticCase):
         err = MirrorErrorMessage(subtype="mirror_error", data={}, key=None, error="disk full")
         r = SdkRunner(home, client_factory=lambda o: ScriptedClient(
             o, [[init_msg(), err, assistant(text="ok"), result()]]))
-        self.addCleanup(lambda: r.stop(timeout=5))
+        self.addCleanup(r.stop)
         r.start()
         rec = r.enqueue(Item("operator:priya", "chat", "hi", sender="Priya"))
         self.assertTrue(_wait(lambda: r.inbox.get(rec.inbox_id)["state"] == "done"))
@@ -2199,7 +2199,7 @@ class TestIdlePump(HermeticCase):
             made["client"] = ScriptedClient(options, scripts)
             return made["client"]
         r = SdkRunner(self.home, client_factory=factory)
-        self.addCleanup(lambda: r.stop(timeout=5))
+        self.addCleanup(r.stop)
         return r, made
 
     def _idle_after_one_turn(self, r):
@@ -2524,7 +2524,7 @@ class TestTaskEvents(HermeticCase):
         home = temp_home(self)
         r = SdkRunner(home, client_factory=lambda o: ScriptedClient(
             o, [[init_msg()] + self._messages() + [assistant(text="ok"), result()]]))
-        self.addCleanup(lambda: r.stop(timeout=5))
+        self.addCleanup(r.stop)
         r.start()
         r.enqueue(Item("operator:priya", "chat", "hi", sender="Priya"))
         self.assertTrue(_wait(lambda: _results(r)))
@@ -2630,7 +2630,7 @@ class TestCliReplayQuirks(HermeticCase):
             quirks.clear()
             return made["client"]
         r = SdkRunner(self.home, client_factory=factory, **kw)
-        self.addCleanup(lambda: r.stop(timeout=5))
+        self.addCleanup(r.stop)
         return r, made
 
     def _op(self, body):

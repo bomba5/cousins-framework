@@ -88,8 +88,9 @@ class FakeProvider:
     URL an opencode `provider` block names (`.../v1`). `start()` serves,
     `close()` stops it and ends every slow reply at once."""
 
-    def __init__(self, script=(), *, model=MODEL, port=0):
+    def __init__(self, script=(), *, model=MODEL, port=0, prompt_tokens=(11,)):
         self.model = model
+        self._prompt_tokens = list(prompt_tokens)   # reported per answer, the last for the rest
         self.requests = []
         self._script = [_compile(r) for r in script]
         self._lock = threading.Lock()
@@ -101,6 +102,13 @@ class FakeProvider:
         self.port = self._httpd.server_address[1]
         self.url = "http://127.0.0.1:%d/v1" % self.port
         self._thread = None
+
+    def _usage(self):
+        with self._lock:
+            n = self._prompt_tokens[0]
+            if len(self._prompt_tokens) > 1:
+                self._prompt_tokens.pop(0)
+        return {"prompt_tokens": n, "completion_tokens": 3, "total_tokens": n + 3}
 
     # -- lifecycle -----------------------------------------------------------
     def start(self):
@@ -276,8 +284,7 @@ class FakeProvider:
                 return {"id": cid, "object": "chat.completion", "created": int(time.time()),
                         "model": fake.model, "choices": [{"index": 0, "message": message,
                                                           "finish_reason": finish}],
-                        "usage": {"prompt_tokens": 11, "completion_tokens": 3,
-                                  "total_tokens": 14}}
+                        "usage": fake._usage()}
 
             def _send(self, payload):
                 self.wfile.write(b"data: " + json.dumps(payload).encode() + b"\n\n")
@@ -292,8 +299,7 @@ class FakeProvider:
                 self._chunk(cid, {}, reason)
                 self._send({"id": cid, "object": "chat.completion.chunk",
                             "created": int(time.time()), "model": fake.model, "choices": [],
-                            "usage": {"prompt_tokens": 11, "completion_tokens": 3,
-                                      "total_tokens": 14}})
+                            "usage": fake._usage()})
                 self.wfile.write(b"data: [DONE]\n\n")
                 self.wfile.flush()
 

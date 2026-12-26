@@ -43,6 +43,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import tomllib
 from datetime import datetime, timezone
@@ -1113,8 +1114,16 @@ def remove_skill(root, repo, folder, name=None, *, user, diff_sha):
 
 # ---------------------------------------------------------------- loading
 
+_EXPORTING = threading.Lock()
+
+
 def export_dir(home):
     return Path(home).joinpath(*EXPORT)
+
+
+def _beside(base):
+    """Where an export is built, and where the one it replaces waits."""
+    return base.with_name(".%s-new" % base.name), base.with_name(".%s-old" % base.name)
 
 
 def _writable_tree(path):
@@ -1174,11 +1183,32 @@ def export_plugins(root, home, slug, *, base=None, omit=None, full_names=False):
     moved past its last approval. omit, a (repo, folder, name), leaves
     that one skill out: the approved copy a draft under test would
     replace. full_names writes `<plugin>:<name>` as each skill's name.
-    Never raises for a skill problem."""
+    Never raises for a skill problem. Built beside `base` and then put in
+    its place, one export at a time: a cousin's sessions share the folder,
+    and one may start while another starts or reads a skill."""
     base = Path(base) if base is not None else export_dir(home)
-    if base.exists():
-        _writable_tree(base)
-        shutil.rmtree(base)
+    fresh, old = _beside(base)
+    with _EXPORTING:
+        _drop_export(fresh)
+        _drop_export(old)
+        paths, report = _build_export(root, home, slug, fresh, omit, full_names)
+        if os.path.lexists(base):
+            base.rename(old)
+        if fresh.exists():
+            fresh.rename(base)
+        _drop_export(old)
+    return [base / path.name for path in paths], report
+
+
+def _drop_export(path):
+    if path.is_symlink() or path.is_file():
+        path.unlink()               # not one of ours: never followed
+    elif path.exists():
+        _writable_tree(path)
+        shutil.rmtree(path)
+
+
+def _build_export(root, home, slug, base, omit, full_names):
     report = {"loaded": [], "skipped": []}
     try:
         repos = cousin_repos(home)
@@ -1907,7 +1937,10 @@ def _protected(path, root, home, cwd):
     if root is not None and (_inside(p, repos_dir(root))
                              or _inside(p, Path(root) / "data" / "skills")):
         return True
-    return home is not None and _inside(p, export_dir(home))
+    if home is None:
+        return False
+    exported = export_dir(home)
+    return any(_inside(p, where) for where in (exported, *_beside(exported)))
 
 
 GIT_ENV = ("GIT_DIR", "GIT_WORK_TREE")

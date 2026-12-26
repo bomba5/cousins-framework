@@ -559,7 +559,8 @@ class TestLivePlugin(HermeticCase):
         self.addCleanup(provider.close)
         home = temp_home(self, runner="opencode")
         with open(home / "cousin.toml", "a") as f:
-            f.write('model = "local/m1"\nopencode_bin = "%s"\n' % os.environ["OPENCODE_BIN"])
+            f.write('model = "local/m1"\nopencode_bin = "%s"\nreply_gate = false\n'
+                    % os.environ["OPENCODE_BIN"])
         (home / "policy.toml").write_text('deny_bash_patterns = ["forbidden"]\n')
         data = home.parent.parent / ".secrets" / "accounts" / "live.opencode"
         account = accounts.Account("live", "opencode", None, None, data_dir=data,

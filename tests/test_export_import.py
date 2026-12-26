@@ -742,7 +742,7 @@ class TestLiveAndOdd(BundleCase):
             "/mnt/backup/srv/cf/x /new/x /srv/cf2 file:///new ~/srv/cf")
 
     def test_a_held_worker_fires_nothing_until_it_is_started(self):
-        from cousin_lib import loops
+        from cousin_lib import jobs, loops
         toml = self.home / "cousin.toml"
         text = toml.read_text().replace("[cousin]\n", '[cousin]\ntype = "worker"\n')
         toml.write_text(text.replace('runner = "fake"\n', "")
@@ -756,6 +756,12 @@ class TestLiveAndOdd(BundleCase):
         self.assertEqual(import_home._start({"home": str(self.new)}, self.dst),
                          "its loops run with cousin-loops")
         self.assertEqual(len(fired()), 1)
+        # the worker's own process writes its log and its row: wait for it,
+        # or the cleanup finds a folder that is still filling
+        deadline = time.monotonic() + 20
+        while jobs.list_jobs(active_only=True) and time.monotonic() < deadline:
+            time.sleep(0.05)
+        self.assertEqual([j["status"] for j in jobs.list_jobs(spawned_by="wren")], ["done"])
 
 
 class TestRefusals(BundleCase):

@@ -283,7 +283,8 @@ the operator, so the house commit rule holds unchanged.
   shown. Skills it had in `private` stay there and show nowhere: remove them in
   its inspector before the dismissal.
 - **The policy hook denies** tool writes under `<install>/skills/`, under
-  `<home>/run/skills/` (the exports below), to the approval records and to
+  `<home>/run/skills/` (the exports below) and the two folders beside it that
+  an export is built in, to the approval records and to
   the trigger test results (all under `<install>/data/skills/`). For
   git it allows only `log`, `show`, `diff`, `status`, `cat-file` and
   `ls-files` with `-C` or a working directory under `<install>/skills/`;

@@ -4,6 +4,7 @@ and turns: events, fold, a peer held, interrupt with requeue, the doubled
 idle, auth, a reconnect's gap, stop. Never the opencode binary."""
 import base64
 import http.client
+import itertools
 import json
 import os
 import secrets
@@ -221,6 +222,10 @@ class OpencodeCase(HermeticCase):
     def payloads(self, r, kind):
         return [e["payload"] for e in r.events() if e["kind"] == kind]
 
+    def states(self, r):
+        """The states in the record. `r.state()` is ahead of it for a moment."""
+        return [p["to"] for p in self.payloads(r, "state")]
+
     def outcome(self, r, receipt):
         row = r.inbox.get(receipt.inbox_id)
         return row["outcome"] if row and row["state"] == "done" else None
@@ -436,11 +441,86 @@ class TestPromptParts(OpencodeCase):
             self.runner(home=self.home(extra='effort = "ultra"\n'))
 
 
+class TestNoAnswer(OpencodeCase):
+    """A turn opencode ends before the model was asked is not `delivered`."""
+
+    def test_the_error_that_follows_the_idle_fails_the_row(self):
+        r = self.started(self.runner([
+            [("NO_ANSWER", "UnknownError", "Error: All fibers interrupted without error")],
+            [("text", "two")]]))
+        a = r.enqueue(_op("hello"))
+        self.assertTrue(_wait(lambda: self.settled(r, a) == "failed"))
+        self.assertIn("All fibers interrupted", self.payloads(r, "result")[0]["error"])
+        b = r.enqueue(_op("again"))
+        self.assertTrue(_wait(lambda: self.settled(r, b) == "delivered"))
+
+    def test_with_no_error_it_says_there_was_no_answer(self):
+        r = self.runner([[("NO_ANSWER", None, None)]])
+        r.error_grace_s = 0.3
+        self.started(r)
+        a = r.enqueue(_op("hello"))
+        self.assertTrue(_wait(lambda: self.settled(r, a) == "failed"))
+        self.assertEqual(self.payloads(r, "result")[0]["error"],
+                         "opencode ended the turn without an answer")
+
+    def test_an_earlier_turns_late_idle_ends_nothing(self):
+        r = self.runner([[("PREP", 1.0), ("text", "slow")]])
+        r.error_grace_s = 0.3
+        self.started(r)
+        a = r.enqueue(_op("hello"))
+        self.assertTrue(_wait(lambda: self.payloads(r, "user")))
+        fake = self.factory.fake
+        with fake._lock:
+            fake._idle(r.opencode_session)
+            fake._status(r.opencode_session, "busy")
+        self.assertTrue(_wait(lambda: self.settled(r, a) is not None))
+        self.assertEqual((self.outcome(r, a), [p["text"] for p in self.payloads(r, "text")]),
+                         ("delivered", ["slow"]))
+
+    def test_what_follows_a_compaction_is_the_same_turns(self):
+        """opencode compacts by itself and goes on under a message of its
+        own; the summary is no answer."""
+        r = self.started(self.runner([[
+            ("text", "before"), ("COMPACTED", "a summary"),
+            ("tool", "bash", {"command": "date"}, "now"), ("text", "after")]]))
+        a = r.enqueue(_op("hello"))
+        self.assertTrue(_wait(lambda: self.settled(r, a) == "delivered"))
+        # up to its result: the rollover a compaction asks for prompts again after it
+        turn = list(itertools.takewhile(lambda e: e["kind"] != "result", r.events()))
+        self.assertEqual([e["payload"]["text"] for e in turn if e["kind"] == "text"],
+                         ["before", "after"])
+        self.assertEqual(sum(e["kind"] == "tool" for e in turn), 1)
+
+    def test_a_prompt_that_goes_back_is_in_the_session_once(self):
+        r = self.started(self.runner([[("HANG",)], [("text", "two")]]))
+        a = r.enqueue(_op("first"))
+        self.assertTrue(_wait(lambda: self.payloads(r, "user")))
+        b = r.enqueue(_op("second"))
+        self.assertTrue(_wait(lambda: len(self.payloads(r, "user")) == 2))
+        r.interrupt()
+        self.assertTrue(_wait(lambda: self.settled(r, a) == self.settled(r, b) == "delivered"))
+        asked = [m["parts"][0]["text"].rpartition("\n")[2]
+                 for m in self.factory.fake._messages[r.opencode_session] if m["info"]["role"] == "user"]
+        self.assertEqual(asked, ["first", "second"])
+
+    def test_a_picture_that_waited_behind_a_cut_turn_goes_again_with_it(self):
+        r = self.started(self.runner([[("HANG",)], [("text", "seen")]], idle_timeout_s=1.0))
+        a = r.enqueue(_op("first"))
+        self.assertTrue(_wait(lambda: self.payloads(r, "user")))
+        shot = self.root / "shot.png"
+        shot.write_bytes(TestPromptParts.PNG)
+        b = r.enqueue(Item("operator:priya", "chat", "look", sender="Priya", attachments=(str(shot),)))
+        self.assertTrue(_wait(lambda: self.settled(r, b) == "delivered", 10))
+        self.assertEqual(self.outcome(r, a), "failed")
+        self.assertEqual([[p["type"] for p in q["body"]["parts"]] for q in self.prompts()],
+                         [["text"], ["text", "file"], ["text", "file"]])
+        self.assertEqual(sum(m["info"]["role"] == "user" for m in
+                             self.factory.fake._messages[r.opencode_session]), 2)
+        self.assertNotIn("pictures_left_out", [p["subtype"] for p in self.payloads(r, "system")])
+
+
 class TestUsageLimit(OpencodeCase):
     """opencode waits out a provider's refusal inside the turn."""
-
-    def states(self, r):
-        return [p["to"] for p in self.payloads(r, "state")]
 
     def test_a_usage_limit_is_rate_limited_until_opencode_asks_again(self):
         r = self.started(self.runner([[("RETRY", 0.6, "Rate limit reached for m1"),
@@ -449,7 +529,7 @@ class TestUsageLimit(OpencodeCase):
         self.assertTrue(_wait(lambda: r.state() == "rate_limited"))
         self.assertIsNone(self.outcome(r, a))
         self.assertTrue(_wait(lambda: self.settled(r, a) == "delivered"))
-        self.assertTrue(_wait(lambda: r.state() == "idle"))
+        self.assertTrue(_wait(lambda: self.states(r)[-1] == "idle"))
         self.assertEqual(self.states(r)[-4:], ["running", "rate_limited", "running", "idle"])
 
     def test_a_fault_of_the_provider_is_not_a_usage_limit(self):
@@ -1434,7 +1514,7 @@ class TestSubagents(OpencodeCase):
         r = self.started(self.runner(factory=Factory([script], **kw), recorder=seen.append))
         a = r.enqueue(_op("look"))
         self.assertTrue(_wait(lambda: self.settled(r, a) == "delivered"))
-        self.assertTrue(_wait(lambda: r.state() == "idle"))
+        self.assertTrue(_wait(lambda: self.states(r)[-1] == "idle"))
         return r, seen
 
     def test_its_tool_calls_are_recorded_as_its_own(self):
@@ -1471,8 +1551,7 @@ class TestSubagents(OpencodeCase):
 
     def test_a_usage_limit_it_waits_out_is_the_turns(self):
         r, _seen = self.turn([("RETRY", 0.3, "Rate limit reached for m1")])
-        self.assertEqual([p["to"] for p in self.payloads(r, "state")][-4:],
-                         ["running", "rate_limited", "running", "idle"])
+        self.assertEqual(self.states(r)[-4:], ["running", "rate_limited", "running", "idle"])
 
     def test_a_session_whose_creation_was_missed_is_known_from_the_call(self):
         r = self.started(self.runner([[("HOLD",), ("text", "done")]]))

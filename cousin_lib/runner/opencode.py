@@ -695,6 +695,7 @@ class _Run:
     def __init__(self):
         self.sent = []
         self.user_ids = {}          # user message id -> _Sent
+        self.own_ids = set()        # user messages opencode wrote itself in this run
         self.assistant_ids = set()  # assistant messages answering this turn's prompts
         self.costs = {}
         self.tokens = None          # the LAST answer's tokens: the context's size
@@ -703,6 +704,7 @@ class _Run:
         self.error = None           # (kind, detail) seen after an echo
         self.pending_error = None   # seen before any echo: stale, or a prompt never stored
         self.pending_at = None
+        self.unanswered = False     # an idle came and no answer had begun
         self.emitted = set()
         self.open_parts = {}        # part id -> [kind, text]: streaming, not yet complete
         self.open_tools = {}        # call id -> (part, state): running, no result seen yet
@@ -1990,6 +1992,7 @@ class OpencodeRunner:
                             datetime.fromtimestamp(time.time() + max(0.0, left), timezone.utc)
                             .strftime("%H:%M:%S UTC"), message[:200]))
         elif kind == "busy":
+            self._goes_on(run)
             with self._lock:
                 if self._live and self.machine.state == "rate_limited":
                     self.machine.to("running", "opencode asks the provider again")
@@ -1998,14 +2001,28 @@ class OpencodeRunner:
         mid, role = info.get("id"), info.get("role")
         if not mid:
             return
+        fresh = mid not in self._roles
         self._roles[mid] = role
-        if role != "assistant" or run is None:
+        if run is None:
+            return
+        open_now = [s for s in run.sent if s.echoed and not s.closed]
+        if role == "user" and fresh and open_now:
+            run.own_ids.add(mid)        # or a folded prompt, until its echo names it
+        if role != "assistant":
             return
         sent = run.user_ids.get(info.get("parentID"))
+        if sent is None and info.get("parentID") in run.own_ids and open_now:
+            # opencode compacted the session by itself and goes on under a
+            # message of its own: still this turn's work
+            sent = next((s for s in reversed(open_now) if s.started), open_now[0])
         if sent is None:
+            return
+        if info.get("summary") is True:     # the compaction's text, not an answer
+            self._count(run, info)
             return
         sent.started = True
         run.assistant_ids.add(mid)
+        self._goes_on(run)
         self._count(run, info)
         tokens = info.get("tokens")
         if isinstance(tokens, dict) and any(tokens.get(k) for k in ("input", "output", "total")):
@@ -2225,7 +2242,10 @@ class OpencodeRunner:
         kind = classify(error)
         if IMAGE_ERROR.search(kind[1]) and self._never_stored(run, kind[1]):
             return
-        if any(s.echoed and not s.closed for s in run.sent):
+        if run.unanswered:
+            run.error, run.pending_error = kind, None
+            self._settle(run)
+        elif any(s.echoed and not s.closed for s in run.sent):
             if run.error is None:
                 run.error = kind            # the first error decides
         else:
@@ -2257,8 +2277,20 @@ class OpencodeRunner:
         if any(s and not s.echoed for s in (run.follow_up, run.nudge)) \
                 and run.error is None and not self._interrupt_requested:
             return          # a send-back is not stored yet: its idle ends the turn
-        if any(s.echoed and not s.closed for s in run.sent) and not self._gate_reply(run):
+        if not any(s.echoed and not s.closed for s in run.sent):
+            return
+        if not run.assistant_ids and run.error is None and not self._interrupt_requested:
+            # nothing was answered: opencode's error for it follows the idle
+            run.unanswered, run.pending_at = True, time.monotonic()
+            run.pending_error = ("failed", "opencode ended the turn without an answer")
+        elif not self._gate_reply(run):
             self._settle(run)
+
+    @staticmethod
+    def _goes_on(run):
+        """opencode works on it after all: that idle was an earlier turn's."""
+        if run is not None and run.unanswered:
+            run.unanswered, run.pending_error = False, None
 
     def _gate_reply(self, run):
         """The reply gate (the sdk lane's Stop hook, hooks.unanswered_threads):
@@ -2849,6 +2881,18 @@ class OpencodeRunner:
                 self._leave_out(s, detail)
         return again
 
+    def _take_back(self, sent):
+        """The stored messages of prompts the model never got to: their rows
+        go back to the queue, and sent again their words would be in the
+        session twice."""
+        for s in sent:
+            if s.message_id is None:
+                continue
+            try:
+                self._client.delete_message(self.opencode_session, s.message_id)
+            except OpencodeError as err:
+                self.stream.append("error", {"error": "prompt not taken back: %s" % err})
+
     def _settle(self, run, *, stopping=False):
         """Close what this idle answered. Delivered: every announced prompt
         of a good run. Interrupted: the prompts the model received (the
@@ -2859,6 +2903,9 @@ class OpencodeRunner:
         kind, detail = run.error or (None, None)
         interrupted = self._interrupt_requested or kind == "aborted" or stopping
         first = run.sent[0] if run.sent else None
+        if interrupted and not stopping:
+            self._take_back(s for s in run.unclosed()
+                            if not (s.echoed and (s.started or s is first)))
         again = self._drop_pictures(run, detail, resend=not interrupted) \
             if kind == "failed" and not stopping else []
         closing, requeue = [], []
@@ -2870,6 +2917,8 @@ class OpencodeRunner:
                 (closing if received and s not in again else requeue).append(s)
             elif s.echoed:
                 closing.append(s)
+        if kind == "failed" and not interrupted:
+            self._take_back(s for s in requeue if s not in again)
         if kind == "failed":
             with self._lock:
                 if self.machine.state in LIVE_STATES:

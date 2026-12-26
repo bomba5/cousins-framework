@@ -52,12 +52,19 @@ run out a turn says "ok". Steps:
   ("HOLD",)                           silence until the test calls release()
                                       (a turn held open on state, not on a
                                       clock); ends early on abort
+  ("NO_ANSWER", error_name, message)  as the first step: the idle pair with no
+                                      assistant message, and the error after
+                                      it (none when error_name is None)
   ("FAIL", error_name, message)       session.error {name, data: {message}}
   ("AUTH_401",)                       the measured APIError 401
   ("NO_IMAGES",)                      a provider that takes no pictures: the
                                       measured APIError 400 while the session
                                       holds one (each prompt sends them all)
   ("COMPACT",)                        session.compacted for the session
+  ("COMPACTED", summary)              opencode compacts by itself: the answer
+                                      ends, a summary message, and the rest of
+                                      the script under a user message opencode
+                                      wrote itself
   ("SUB", args, calls, result)        a `task` call: a subagent in a session of
                                       its own (parentID this one) makes `calls`
                                       [(tool, args, status, text)], then ends;
@@ -122,7 +129,7 @@ AUTH_401 = {"name": "APIError", "data": {
         "code": "invalid_api_key"}}),
     "metadata": {"url": "http://127.0.0.1:9/v1/chat/completions"}}}
 _ARITY = {"text": 2, "reasoning": 2, "tool": 4, "tool_error": 4, "ASK": 4, "WORK": 5, "SLOW": 2,
-          "HANG": 1, "HOLD": 1, "FAIL": 3, "AUTH_401": 1, "PARTIAL": 2, "PREP": 2, "COMPACT": 1,
+          "HANG": 1, "HOLD": 1, "FAIL": 3, "NO_ANSWER": 3, "AUTH_401": 1, "PARTIAL": 2, "PREP": 2, "COMPACT": 1, "COMPACTED": 2,
           "RETRY": 3, "SUB": 4, "NO_IMAGES": 1}
 PLUGIN_NAME = "cousin-policy.js"
 POLICY_ENV = "COUSIN_POLICY_FILE"
@@ -411,13 +418,13 @@ class FakeOpencode:
         self._emit("message.updated", {"sessionID": sid, "info": info})
         self._emit("message.part.updated", {"sessionID": sid, "part": part, "time": _now_ms()})
 
-    def _new_assistant(self, sid, user_info):
+    def _new_assistant(self, sid, user_info, **more):
         model = user_info["model"]
         info = {"id": self._id("msg"), "sessionID": sid, "parentID": user_info["id"],
                 "role": "assistant", "mode": user_info["agent"], "agent": user_info["agent"],
                 "path": {"cwd": self.directory, "root": self.directory}, "cost": 0,
                 "tokens": _copy(ZERO_TOKENS), "modelID": model["modelID"],
-                "providerID": model["providerID"], "time": {"created": _now_ms()}}
+                "providerID": model["providerID"], "time": {"created": _now_ms()}, **more}
         self._store(sid, info)
         self._emit("message.updated", {"sessionID": sid, "info": info})
         return info
@@ -628,6 +635,16 @@ class FakeOpencode:
                     state.pending.clear()
                     state.busy = False
                 return "aborted"
+        if script and script[0][0] == "NO_ANSWER":
+            _, name, message = script[0]
+            with self._lock:
+                self._idle(sid)
+                if name:
+                    self._emit("session.error", {"sessionID": sid, "error": {
+                        "name": name, "data": {"message": message}}})
+                state.pending.clear()
+                state.busy = False
+            return "error"
         info = self._new_assistant(sid, user_info)
         state.step = None
         for step in script:
@@ -671,6 +688,19 @@ class FakeOpencode:
                 if self._sleep(state, step[1]):
                     break
                 self._status(sid, "busy")
+            elif kind == "COMPACTED":
+                self._finish(sid, state, info, "stop")
+                state.step = None
+                asked = self._new_user(sid, {"parts": []})
+                self._emit("message.updated", {"sessionID": sid, "info": asked[0]})
+                summary = self._new_assistant(sid, asked[0], summary=True, mode="compaction")
+                self._stream_part(sid, state, summary, "text", step[1])
+                self._finish(sid, state, summary, "stop")
+                state.step = None
+                more = self._new_user(sid, {"parts": [{"type": "text", "text": "Continue."}]})
+                self._announce_user(sid, more)
+                self._emit("session.compacted", {"sessionID": sid})
+                info = self._new_assistant(sid, more[0])
             elif kind == "COMPACT":
                 self._emit("session.compacted", {"sessionID": sid})
         if self._closing.is_set():

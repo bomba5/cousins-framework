@@ -31,7 +31,7 @@ class SkillsJsx(unittest.TestCase):
 
     def test_it_says_where_a_private_cousins_skills_are(self):
         self.assertIn("a private cousin's are in its inspector", self.src)
-        self.assertIn('data.lane === "opencode"', self.src)
+        self.assertNotIn("data.lane", self.src, "every lane loads skills")
 
     def test_it_shows_health_and_starts_a_staleness_run(self):
         self.assertIn('<SkillsCheckPanel run={data.check_run}', self.src)

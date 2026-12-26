@@ -23,7 +23,7 @@ from urllib.parse import urlsplit
 
 from cousin_lib import accounts
 from cousin_lib.delivery import Item
-from cousin_lib.runner import envelope, hooks, opencode, opencode_http
+from cousin_lib.runner import envelope, hooks, opencode, opencode_http, tools
 from cousin_lib.runner.base import RunnerError
 from cousin_lib.runner.opencode import OpencodeRunner
 from cousin_lib.runner.opencode_http import OpencodeServer
@@ -407,12 +407,20 @@ class TestPromptParts(OpencodeCase):
                          [{"subtype": "effort_off", "effort": "max", "model": "local/m1",
                            "has": ["high", "low"]}])
 
+    def test_the_providers_are_loaded_before_the_first_prompt(self):
+        """An interrupt while opencode loads them, at the first prompt,
+        breaks the load for the server's life."""
+        r = self.started(self.runner([[("text", "ok")]]))
+        self.assertIn("/config/providers", [q["path"] for q in self.factory.fake.requests])
+        a = r.enqueue(_op("hello"))
+        self.assertTrue(_wait(lambda: self.settled(r, a) == "delivered"))
+
     def test_a_model_list_that_did_not_come_is_asked_for_again(self):
         real, asked = OpencodeRunner._model_info, []
 
-        def info(runner):
+        def info(runner, timeout=None):
             asked.append(1)
-            return None if len(asked) == 1 else real(runner)
+            return None if len(asked) <= 2 else real(runner)
         with mock.patch.object(OpencodeRunner, "_model_info", info):
             r = self.started(self.runner(home=self.home(extra='effort = "max"\n'), factory=Factory(
                 [[("text", "ok")]], providers=self.model(variants={"high": {}}))))
@@ -480,7 +488,7 @@ class TestConfig(OpencodeCase):
         self.assertEqual((config["model"], config["small_model"]), ("local/m1", "local/m1-mini"))
         self.assertIs(config["autoupdate"], False)
         self.assertEqual(config["share"], "disabled")
-        self.assertEqual(config["permission"], {"*": "allow"})
+        self.assertEqual(config["permission"], {"*": "allow", "skill": {"*": "deny"}})
         self.assertEqual(config["plugin"], [opencode.PLUGIN.as_uri()])
         self.assertTrue(config["plugin"][0].endswith("/plugins/opencode/cousin-policy.js"))
         self.assertEqual(config["mcp"], {"cousin": {
@@ -495,7 +503,7 @@ class TestConfig(OpencodeCase):
         self.assertNotIn("enabled_providers", config)
         self.assertEqual(sorted(config), sorted(["$schema", "model", "small_model",
                                                  "disabled_providers", "autoupdate", "share",
-                                                 "permission", "plugin", "mcp", "provider"]))
+                                                 "permission", "plugin", "mcp", "provider", "skills"]))
         self.assertEqual(self.factory.fake.mcp, {"cousin": {"status": "connected"}})
 
     def test_an_endpoint_key_is_referenced_by_file_never_inlined(self):
@@ -612,11 +620,12 @@ class TestEnvironment(OpencodeCase):
         srv.password, srv.marker = "pw", "m"
         child = srv.child_env()
         for name in ("OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_SHARE",
-                     "OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_PROJECT_CONFIG"):
+                     "OPENCODE_DISABLE_CLAUDE_CODE", "OPENCODE_DISABLE_PROJECT_CONFIG",
+                     "OPENCODE_DISABLE_EXTERNAL_SKILLS"):
             self.assertEqual(child[name], "1")
         self.assertEqual(sorted(set(child) - set(env)), sorted([
             "COUSIN_OPENCODE_START", "OPENCODE_CONFIG", "OPENCODE_DISABLE_AUTOUPDATE", "OPENCODE_DISABLE_CLAUDE_CODE",
-            "OPENCODE_DISABLE_PROJECT_CONFIG", "OPENCODE_DISABLE_SHARE",
+            "OPENCODE_DISABLE_EXTERNAL_SKILLS", "OPENCODE_DISABLE_PROJECT_CONFIG", "OPENCODE_DISABLE_SHARE",
             "OPENCODE_SERVER_PASSWORD"]))
 
     def test_models_fetch_off_is_a_cousin_setting(self):
@@ -1040,7 +1049,7 @@ class TestTurns(OpencodeCase):
         self.assertIn("hi there", body["parts"][0]["text"])
         self.assertIn("`cousin_reply`", body["system"])
         self.assertNotIn("mcp__cousin__", body["system"])
-        self.assertNotIn("[fw-skills]", body["system"])     # this lane loads no skills
+        self.assertIn("through the `skill` tool", body["system"])   # opencode's own name for it
 
     def test_an_operator_message_mid_turn_is_folded_into_the_run(self):
         r = self.started(self.runner([[("HOLD",), ("text", "first")], [("text", "second")]]))
@@ -1413,7 +1422,7 @@ class TestTurns(OpencodeCase):
     def test_stop_during_a_turn_is_bounded_and_stops_everything(self):
         r = self.started(self.runner([[("HANG",)]]))
         a = r.enqueue(_op("hang"))
-        self.assertTrue(_wait(lambda: r.state() == "running"))
+        self.assertTrue(_wait(lambda: self.prompts()))
         mcp, reader = r._mcp, r._reader
         # the turn hangs until aborted, so a worker gone when stop() returns
         # is the bound; a wall-clock one (3 s) read 3.3 on a slowed store
@@ -1426,6 +1435,132 @@ class TestTurns(OpencodeCase):
         self.assertEqual(self.outcome(r, a), "delivered")     # aborted: the model received it
         r.stop(timeout=5)
         self.assertEqual(r.state(), "stopped")
+
+
+class TestSubagents(OpencodeCase):
+    """A `task` call's own session (parentID this one) is part of the turn."""
+
+    CALLS = [("bash", {"command": "ls"}, "completed", "notes.txt"),
+             ("cousin_reply", {"text": "hi"}, "error",
+              "denied by policy: " + hooks.SUBAGENT_REPLY_REASON)]
+
+    def turn(self, calls, **kw):
+        seen = []
+        script = [("SUB", {"description": "look", "prompt": "p", "subagent_type": "general"},
+                   calls, "looked"), ("text", "done")]
+        r = self.started(self.runner(factory=Factory([script], **kw), recorder=seen.append))
+        a = r.enqueue(_op("look"))
+        self.assertTrue(_wait(lambda: self.settled(r, a) == "delivered"))
+        self.assertTrue(_wait(lambda: r.state() == "idle"))
+        return r, seen
+
+    def test_its_tool_calls_are_recorded_as_its_own(self):
+        r, seen = self.turn(self.CALLS)
+        tools_ = self.payloads(r, "tool")
+        self.assertEqual([p["name"] for p in tools_], ["task", "bash", "cousin_reply"])
+        self.assertNotIn("agent_id", tools_[0])
+        child = tools_[1]["agent_id"]
+        self.assertTrue(child and child != r.opencode_session)
+        self.assertEqual([(p.get("agent_id"), p["is_error"]) for p in
+                          self.payloads(r, "tool_result")],
+                         [(child, False), (child, True), (None, False)])
+        self.assertEqual([(p["decision"], p["agent_id"]) for p in self.payloads(r, "policy")
+                          if p.get("decision")], [("deny", child)])
+        # the ledger's payloads: the refused reply never ran, so it has no start
+        self.assertEqual([(p["hook_event_name"], p["tool_name"], p.get("agent_id"))
+                          for p in seen],
+                         [("PreToolUse", "Agent", None), ("PreToolUse", "Bash", child),
+                          ("PostToolUse", "Bash", child),
+                          ("PostToolUseFailure", "mcp__cousin__reply", child),
+                          ("PostToolUse", "Agent", None)])
+        # one call id in two sessions is two calls, in the record and on the stream
+        self.assertEqual(len({p["tool_use_id"] for p in seen}), 3)
+        ids = [p["id"] for p in tools_]
+        self.assertEqual(len(set(ids)), 3)
+        self.assertEqual({p["tool_use_id"] for p in self.payloads(r, "tool_result")}, set(ids))
+
+    def test_its_tokens_are_the_turns_and_never_the_context(self):
+        r, _seen = self.turn(self.CALLS[:1], tokens=SPENT, cost=0.25)
+        result = self.payloads(r, "result")[-1]
+        self.assertEqual(result["total_cost_usd"], 0.75)        # two answers and its one
+        self.assertEqual(result["usage"]["input_tokens"], 33)
+        self.assertEqual(result["num_turns"], 2)
+
+    def test_a_usage_limit_it_waits_out_is_the_turns(self):
+        r, _seen = self.turn([("RETRY", 0.3, "Rate limit reached for m1")])
+        self.assertEqual([p["to"] for p in self.payloads(r, "state")][-4:],
+                         ["running", "rate_limited", "running", "idle"])
+
+    def test_a_session_whose_creation_was_missed_is_known_from_the_call(self):
+        r = self.started(self.runner([[("HOLD",), ("text", "done")]]))
+        a = r.enqueue(_op("wait"))
+        self.assertTrue(_wait(lambda: r.state() == "running" and r._run.assistant_ids))
+        mine = {"id": "p1", "messageID": sorted(r._run.assistant_ids)[0], "type": "tool",
+                "sessionID": r.opencode_session, "tool": "task", "callID": "c1",
+                "state": {"status": "running", "input": {}, "metadata": {"sessionId": "ses_low"}}}
+        low = {"id": "p2", "messageID": "m9", "sessionID": "ses_low", "type": "tool",
+               "tool": "bash", "callID": "c1", "state": {"status": "running", "input": {}}}
+        for part in (mine, low):
+            self.factory.fake._emit("message.part.updated", {"sessionID": part["sessionID"],
+                                                             "part": part})
+        self.factory.fake.release()
+        self.assertTrue(_wait(lambda: self.settled(r, a) == "delivered"))
+        self.assertEqual([(p["name"], p.get("agent_id")) for p in self.payloads(r, "tool")],
+                         [("task", None), ("bash", "ses_low")])
+
+    def test_what_it_still_sends_after_its_turn_is_not_the_next_turns(self):
+        r = self.started(self.runner([[("HOLD",), ("text", "a")], [("HOLD",), ("text", "b")]]))
+        part = {"id": "p1", "messageID": "m9", "sessionID": "ses_low", "type": "tool",
+                "tool": "bash", "callID": "c1", "state": {"status": "running", "input": {}}}
+        fake = self.factory.fake
+        for n, body in enumerate(("one", "two"), 1):
+            a = r.enqueue(_op(body))
+            self.assertTrue(_wait(lambda: len(self.prompts()) == n and r._run is not None
+                                  and r._run.assistant_ids))
+            if n == 1:
+                fake._emit("session.created", {"sessionID": "ses_low", "info": {
+                    "id": "ses_low", "parentID": r.opencode_session}})
+            fake._emit("message.part.updated", {"sessionID": "ses_low", "part": dict(
+                part, id="p%d" % n, callID="c%d" % n)})
+            fake.release()
+            self.assertTrue(_wait(lambda: self.settled(r, a) == "delivered"))
+            fake._released.clear()
+        self.assertEqual([p["id"] for p in self.payloads(r, "tool")], ["ses_low.c1"])
+
+    def test_the_cousins_own_session_is_never_one(self):
+        r = self.started(self.runner([[("HOLD",), ("text", "done")]]))
+        a = r.enqueue(_op("wait"))
+        self.assertTrue(_wait(lambda: r.state() == "running" and r._run.assistant_ids))
+        own = r.opencode_session
+        for call, tool in (("c1", "task"), ("c2", "bash")):
+            self.factory.fake._emit("message.part.updated", {"sessionID": own, "part": {
+                "id": "p" + call, "messageID": sorted(r._run.assistant_ids)[0], "type": "tool",
+                "sessionID": own, "tool": tool, "callID": call,
+                "state": {"status": "running", "input": {}, "metadata": {"sessionId": own}}}})
+        self.factory.fake.release()
+        self.assertTrue(_wait(lambda: self.settled(r, a) == "delivered"))
+        self.assertEqual([(p["id"], p.get("agent_id")) for p in self.payloads(r, "tool")],
+                         [("c1", None), ("c2", None)])
+
+    def test_its_reply_answers_no_thread_of_the_turn(self):
+        note = mock.Mock()
+        with mock.patch.object(hooks.ReplyLedger, "note", note):
+            self.turn([("cousin_reply", {"text": "hi", "thread": "operator:priya"},
+                        "completed", tools.REPLIED + " operator:priya")])
+        note.assert_not_called()
+
+    def test_another_session_is_not_a_subagent(self):
+        r = self.started(self.runner([[("HOLD",), ("text", "done")]]))
+        a = r.enqueue(_op("wait"))
+        self.assertTrue(_wait(lambda: r.state() == "running"))
+        part = {"id": "p1", "messageID": "m1", "sessionID": "ses_other", "type": "tool",
+                "tool": "bash", "callID": "c1", "state": {"status": "running", "input": {}}}
+        self.factory.fake._emit("session.created", {"sessionID": "ses_other",
+                                                    "info": {"id": "ses_other"}})
+        self.factory.fake._emit("message.part.updated", {"sessionID": "ses_other", "part": part})
+        self.factory.fake.release()
+        self.assertTrue(_wait(lambda: self.settled(r, a) == "delivered"))
+        self.assertEqual(self.payloads(r, "tool"), [])
 
 
 # opencode's per-message shape: `input` is the uncached input, `output`

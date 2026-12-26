@@ -489,9 +489,10 @@ none is a contract item:
   `apply_patch` (opencode's own file-editing tool) has no SDK name, so
   denying `Edit` and `Write` does not deny it: deny `apply_patch` by that
   name too.
-- **A subagent's own tool calls are vetoed but not recorded** (they run in a
-  child session the runner does not read), and the SDK lane's rule that a
-  subagent's `reply` must name its thread is not enforced.
+- **A subagent's words are not on the stream:** its tool calls are, marked with
+  its session (`agent_id`), and its tokens and cost count for the turn that
+  started it. Its text and thinking stay in its own session; the parent gets
+  its last answer as the `task` call's result.
 - **No side sessions** (`[agent.sessions]` with `"own"` is refused).
 - **No background task events:** the `task_*` `system` events and the
   pane's bg tasks list are the SDK lane's; a subagent here is a job.
@@ -545,11 +546,6 @@ none is a contract item:
 - **`auth.json` is checked at every turn start, not during a turn.** A key
   or login changed without a 401 binds from the next turn, when the per-turn
   check reads the file again.
-- **A subagent's events do not reset the turn's idle clock.** A `task`
-  subagent runs in a child session whose events the runner drops before it
-  notes the turn's last event; while its tool part in the parent is running
-  the turn's bound is the 3600 s one for a running tool call. Not measured
-  for a subagent that runs longer than that.
 - **The server's port is picked before the server binds it** (bind, close,
   hand the number over). A collision fails closed: the server exits or its
   password answers 401, and the runner restarts.

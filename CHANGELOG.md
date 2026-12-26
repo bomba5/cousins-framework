@@ -3,6 +3,33 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.35.0 - 2026-12-25
+
+### Added
+
+- **The `opencode` kind loads skills.** Each start exports the approved skills and names
+  them to opencode (`shared:<name>` and so on). The stream says which ones opencode took.
+- **Recall and the skills hint on `opencode`**, beside each chat message from the operator
+  or a person, as on the `sdk` kind.
+- **A subagent's work on `opencode` is recorded:** its tool calls are on the stream and in
+  the activity log, marked with its session, and its tokens and cost count for the turn.
+
+### Fixed
+
+- **`opencode` read skills nobody approved.** It looks in `.claude/skills` and
+  `.agents/skills`, in the cousin's home and the account's folder. That is off now, and
+  only approved skills are allowed.
+- **An interrupt at the first message no longer kills an `opencode` session.** opencode
+  loads its providers when first asked, for some seconds, and an interrupt during that
+  load broke it until the next start. The runner now has them loaded before the first
+  message.
+- On `opencode`, a subagent's `reply` must name its thread. Before, it went to the thread
+  of the turn.
+- A long subagent on `opencode` no longer counts as a silent turn.
+- A skill draft's trigger test marks a prompt that got no answer as not passed, and says
+  why. For a cousin on `opencode` it says that the test does not run there yet. Before, it
+  started the Claude agent with the wrong account.
+
 ## 4.34.0 - 2026-12-25
 
 ### Added

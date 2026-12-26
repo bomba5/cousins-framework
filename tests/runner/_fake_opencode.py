@@ -17,8 +17,10 @@ measured on the real server (including its queue and abort behaviour):
                                  first, server.heartbeat every `heartbeat` s
   POST /permission/{id}/reply    true; 400 on a bad reply, 404 unknown id
   GET  /config                   the config it was given
+  GET  /agent                    two agents with the rules that config gives them, in order
   GET  /config/providers         {"providers": <the providers it was given>, "default": {}}
   GET  /mcp                      the MCP status it was given
+  GET  /skill                    the SKILL.md files under the config's skills.paths
 
 Each prompt consumes the next script (a list of steps); when the scripts
 run out a turn says "ok". Steps:
@@ -53,6 +55,11 @@ run out a turn says "ok". Steps:
                                       measured APIError 400 while the session
                                       holds one (each prompt sends them all)
   ("COMPACT",)                        session.compacted for the session
+  ("SUB", args, calls, result)        a `task` call: a subagent in a session of
+                                      its own (parentID this one) makes `calls`
+                                      [(tool, args, status, text)], then ends;
+                                      a call ("RETRY", seconds, message) is the
+                                      provider's refusal, below
   ("RETRY", seconds, message)         the provider refused: session.status
                                       {type: "retry", attempt, message, next
                                       (ms)}, silence until then, then busy
@@ -94,6 +101,7 @@ import threading
 import time
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 VERSION = "1.18.31"
@@ -112,7 +120,7 @@ AUTH_401 = {"name": "APIError", "data": {
     "metadata": {"url": "http://127.0.0.1:9/v1/chat/completions"}}}
 _ARITY = {"text": 2, "reasoning": 2, "tool": 4, "tool_error": 4, "ASK": 4, "WORK": 5, "SLOW": 2,
           "HANG": 1, "HOLD": 1, "FAIL": 3, "AUTH_401": 1, "PARTIAL": 2, "PREP": 2, "COMPACT": 1,
-          "RETRY": 3, "NO_IMAGES": 1}
+          "RETRY": 3, "SUB": 4, "NO_IMAGES": 1}
 PLUGIN_NAME = "cousin-policy.js"
 POLICY_ENV = "COUSIN_POLICY_FILE"
 _ROUTES = [
@@ -128,7 +136,9 @@ _ROUTES = [
     ("POST", re.compile(r"^/permission/([^/]+)/reply$"), "reply"),
     ("GET", re.compile(r"^/config$"), "config"),
     ("GET", re.compile(r"^/config/providers$"), "providers"),
+    ("GET", re.compile(r"^/agent$"), "agents"),
     ("GET", re.compile(r"^/mcp$"), "mcp"),
+    ("GET", re.compile(r"^/skill$"), "skill"),
 ]
 _CLOSE = object()
 
@@ -208,6 +218,7 @@ class FakeOpencode:
         self.plugin_env, self.plugin_mode = plugin_env, plugin_mode
         self.config = _copy(config if config is not None else {})
         self.mcp = _copy(mcp if mcp is not None else {})
+        self.skills = []        # [{name, location}] over what it finds; no location: not taken
         self.providers = _copy(providers if providers is not None else [])
         self.heartbeat = heartbeat
         self.tokens = _copy(tokens if tokens is not None else TOKENS)
@@ -515,6 +526,8 @@ class FakeOpencode:
 
     def _tool(self, sid, state, info, step):
         kind, name, args, result = step[0], step[1], step[2], step[-1]
+        if kind == "SUB":
+            name, args = "task", step[1]
         self._open_step(sid, state, info)
         part = {"id": self._id("prt"), "sessionID": sid, "messageID": info["id"], "type": "tool",
                 "tool": name, "callID": "call_%d" % (_now_ms() * 1000 + next(self._ids) % 1000),
@@ -523,7 +536,9 @@ class FakeOpencode:
         started = _now_ms()
         part["state"] = {"status": "running", "input": args, "time": {"start": started}}
         self._part_updated(sid, part)
-        ok = kind in ("tool", "WORK")
+        ok = kind in ("tool", "WORK", "SUB")
+        if kind == "SUB":
+            self._subagent(sid, part["callID"], step[2])
         if kind == "WORK" and self._sleep(state, step[3]):
             if self._closing.is_set():
                 return False
@@ -543,6 +558,38 @@ class FakeOpencode:
                              "time": {"start": started, "end": _now_ms()}}
         self._part_updated(sid, part)
         return True
+
+    def _retry(self, sid, step):
+        self._emit("session.status", {"sessionID": sid, "status": {
+            "type": "retry", "attempt": 1, "message": step[2],
+            "next": _now_ms() + int(step[1] * 1000)}})
+
+    def _subagent(self, parent, call, calls):
+        """The events of a `task` call's child session, as measured on
+        1.18.31. Its first call has the parent call's id: a provider may
+        number each session's calls from the start again."""
+        sid = self._id("ses")
+        self._emit("session.created", {"sessionID": sid, "info": {
+            "id": sid, "parentID": parent, "agent": "general", "title": "look (@general subagent)"}})
+        self._status(sid, "busy")
+        info = {"id": self._id("msg"), "sessionID": sid, "role": "assistant", "cost": self.cost,
+                "tokens": _copy(self.tokens or ZERO_TOKENS)}
+        self._emit("message.updated", {"sessionID": sid, "info": info})
+        for n, step in enumerate(calls):
+            if step[0] == "RETRY":
+                self._retry(sid, step)
+                time.sleep(step[1])
+                self._status(sid, "busy")
+                continue
+            tool, args, status, text = step
+            part = {"id": self._id("prt"), "sessionID": sid, "messageID": info["id"],
+                    "type": "tool", "tool": tool, "callID": "%s-%d" % (call, n) if n else call}
+            for state in ({"status": "running", "input": args},
+                          {"status": status, "input": args,
+                           "output" if status == "completed" else "error": text}):
+                self._emit("message.part.updated", {"sessionID": sid,
+                                                    "part": dict(part, state=state)})
+        self._idle(sid)
 
     def _ask(self, sid, state, info, part, name, args):
         pattern = args.get("command") if isinstance(args, dict) and "command" in args \
@@ -586,7 +633,7 @@ class FakeOpencode:
                 self._stream_part(sid, state, info, kind, step[1])
             elif kind == "PARTIAL":
                 self._stream_part(sid, state, info, "text", step[1], leave_open=True)
-            elif kind in ("tool", "tool_error", "ASK", "WORK"):
+            elif kind in ("tool", "tool_error", "ASK", "WORK", "SUB"):
                 if not self._tool(sid, state, info, step):
                     break
                 self._finish(sid, state, info, "tool-calls")
@@ -613,9 +660,7 @@ class FakeOpencode:
                 self._fail(sid, state, info, _copy(AUTH_401))
                 return "error"
             elif kind == "RETRY":
-                self._emit("session.status", {"sessionID": sid, "status": {
-                    "type": "retry", "attempt": 1, "message": step[2],
-                    "next": _now_ms() + int(step[1] * 1000)}})
+                self._retry(sid, step)
                 if self._sleep(state, step[1]):
                     break
                 self._status(sid, "busy")
@@ -755,11 +800,36 @@ class FakeOpencode:
     def _route_config(self, req, match, body):
         return 200, self.config
 
+    def _route_agents(self, req, match, body):
+        def rules(permission):
+            return [{"permission": tool, "pattern": pattern, "action": action}
+                    for tool, given in (permission or {}).items()
+                    for pattern, action in (given.items() if isinstance(given, dict)
+                                            else [("*", given)])]
+        config = self.config or {}
+        own = config.get("agent") or {}
+        return 200, [{"name": name, "permission": [
+            *rules({"*": "allow", "doom_loop": "ask"}), *rules(config.get("permission")),
+            *rules((own.get(name) or {}).get("permission")),
+            *rules({"external_directory": {"/tmp/x/*": "allow"}})]} for name in ("build", "general")]
+
     def _route_providers(self, req, match, body):
         return 200, {"providers": self.providers, "default": {}}
 
     def _route_mcp(self, req, match, body):
         return 200, self.mcp
+
+    def _route_skill(self, req, match, body):
+        """Every SKILL.md under the config's skills.paths by the name it
+        says, opencode's built-in one, then what a test adds (`skills`)."""
+        found = [{"name": "customize-opencode", "location": "<built-in>"}]
+        for path in (self.config.get("skills") or {}).get("paths") or []:
+            for md in sorted(Path(path).glob("**/SKILL.md")):
+                name = re.search(r"(?m)^name: *(.+)$", md.read_text()).group(1).strip('" ')
+                found.append({"name": name, "location": str(md)})
+        gone = [s["name"] for s in self.skills]
+        return 200, [s for s in found if s["name"] not in gone] \
+            + [s for s in self.skills if s.get("location")]
 
     # -- HTTP --------------------------------------------------------------
 

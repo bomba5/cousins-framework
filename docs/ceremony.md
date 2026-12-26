@@ -214,7 +214,7 @@ false). `config/embedding.toml` `[recall]` sets `min_chars` (24),
 
 ## The skills hint
 
-**Costs.** No model turn. On the `sdk` kind, after recall, the runner
+**Costs.** No model turn. On the `sdk` and `opencode` kinds, after recall, the runner
 embeds the same message and adds one `[fw-skills]` line naming up to three
 of the skills the cousin loads whose name and description are near it
 (cosine 0.62 or more), best first (`cousin_lib/skills_hint.py`). It reads
@@ -228,7 +228,7 @@ tells the cousin to use the skill that fits instead of working from memory.
 task from memory and never load the skill.
 
 **Knob.** None. A cousin that loads no skills, an install without an
-embedding service, and the `opencode` and `tmux` kinds get no line
+embedding service, and the `tmux` kind get no line
 ([skills](reference/skills.md#the-per-turn-hint)).
 
 ## Memory proposals

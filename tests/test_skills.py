@@ -1036,8 +1036,6 @@ class TestExport(SkillsCase):
         text = skills.text_list(self.root, self.wren, "wren")
         self.assertIn("personal:board-check - Check a board.", text)
         self.assertIn("next-one -> personal:wren", text)
-        self.assertEqual(skills.text_list(self.root, self.wren, "wren", lane="opencode"),
-                         "none: this lane loads no skills")
         self.assertIn("1. Read the board.", skills.text_show(self.root, self.wren, "wren",
                                                             "personal:board-check"))
         self.assertIn("draft next-one", skills.text_show(self.root, self.wren, "wren", "next-one"))
@@ -1229,6 +1227,23 @@ class TestTriggerTest(SkillsCase):
                                      checker=lambda prompt, dirs: ("draft:board-check", "ok"))
         self.assertFalse(result["pass"])
         self.assertFalse(result["must-not-trigger"]["pass"])
+
+    def test_a_prompt_without_an_answer_has_not_passed(self):
+        self.draft(self.wren)
+        result = skills.trigger_test(self.root, self.wren, "wren", "board-check",
+                                     checker=lambda prompt, dirs: (None, "error: no login"))
+        self.assertEqual([result[k]["pass"] for k in skills.TRIGGER_KEYS], [False, False])
+
+    def test_an_opencode_cousins_draft_starts_no_claude_agent(self):
+        self.draft(self.wren)
+        (self.wren / "cousin.toml").write_text(
+            (self.wren / "cousin.toml").read_text() + '\n[agent]\nrunner = "opencode"\n')
+        with mock.patch("cousin_lib.accounts.for_cousin"), \
+                mock.patch("cousin_lib.runner.sdk.skill_trigger_check") as check:
+            result = skills.trigger_test(self.root, self.wren, "wren", "board-check")
+        check.assert_not_called()
+        self.assertFalse(result["pass"])
+        self.assertIn("not run", result["must-not-trigger"]["detail"])
 
     def test_a_draft_without_its_prompts_cannot_be_tested(self):
         self.draft(self.wren, prompts=False)

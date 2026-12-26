@@ -261,9 +261,27 @@ the operator, so the house commit rule holds unchanged.
   by one OS user under one configured identity, so a git author proves
   nothing. A repository whose `main` has moved past its last approved commit
   loads nothing at all until the operator approves the difference, and
-  `cousin-doctor` says so.
+  `cousin-doctor` says so. The console shows that difference with its commits
+  and approves it as a whole: `personal` and `work` in System > skills, each
+  repository a cousin loads in its inspector too. It is a review of everything
+  the diff shows: no trigger test and no dry run stand behind it. The record
+  (`action` `approve-main`) names the commit that was shown, and one made
+  since then is not approved.
+- **Work by hand in a repository.** An approval or a removal in the console
+  commits the shown skill alone, byte for byte as the diff showed it, whatever a
+  `.gitignore` or `.gitattributes` says: what somebody staged there stays staged.
+  Both are refused while another branch than `main` is checked out or a merge is
+  under way, and when a file of the skill was changed or staged there by hand.
+  When git refuses the commit, nothing in the repository has changed. A commit
+  made by hand at the same moment is never approved along with it: nothing is
+  recorded, and the console shows the difference.
 - **Removing** an approved skill is a change like any other: proposed,
   shown, approved.
+- **What a dismissed cousin leaves.** Its skills stay in `personal` or `work`,
+  loaded by nobody, and a new cousin of the same name would load them. System >
+  skills marks the folder "dismissed" and removes it in one go, for the diff
+  shown. Skills it had in `private` stay there and show nowhere: remove them in
+  its inspector before the dismissal.
 - **The policy hook denies** tool writes under `<install>/skills/`, under
   `<home>/run/skills/` (the exports below), to the approval records and to
   the trigger test results (all under `<install>/data/skills/`). For

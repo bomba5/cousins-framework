@@ -831,7 +831,7 @@ def plugin_of(repo, folder):
 
 def approved_at(root, repo, folder, name):
     """When the skill's current version was approved (the newest approve
-    record for it), or None."""
+    record for it), or None: an approval of main as a whole names no skill."""
     for rec in reversed(skills.records(root, repo)):
         if rec.get("action") == "approve" and rec.get("folder") == folder \
                 and rec.get("skill") == name:

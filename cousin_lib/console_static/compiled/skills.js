@@ -267,6 +267,54 @@ function SkillApproved({ showUrl, removalUrl, removeUrl, stalenessUrl, rebaselin
     }
   )));
 }
+function SkillDiffAct({ open, showUrl, actUrl, label, confirm, said, onDone }) {
+  const [d, setD] = React.useState(null);
+  const [err, setErr] = React.useState(null);
+  if (!d) return /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, /* @__PURE__ */ React.createElement(
+    "button",
+    {
+      className: "btn ghost",
+      style: { alignSelf: "flex-start" },
+      onClick: () => apiGet(showUrl).then((x) => {
+        setErr(x ? null : "the difference cannot be read");
+        setD(x || null);
+      })
+    },
+    open
+  ), err && /* @__PURE__ */ React.createElement(SysNote, { msg: { ok: false, text: err } }));
+  return /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, (d.commits || []).map((c) => /* @__PURE__ */ React.createElement("span", { key: c, style: SKILL_MONO }, c)), /* @__PURE__ */ React.createElement(SkillDiff, { text: d.diff }), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement(
+    SysConfirmButton,
+    {
+      label,
+      confirmLabel: confirm,
+      small: false,
+      onConfirm: async () => {
+        try {
+          const res = await skillPost(actUrl, { diff_sha256: d.diff_sha256 });
+          onDone({ ok: true, text: `${said}: ${res.note}` });
+        } catch (e) {
+          setErr(String(e.message || e));
+          setD(null);
+        }
+      }
+    }
+  )));
+}
+function SkillRepoApproval({ repo, base, onDone }) {
+  const url = `${base}/${skillPath(repo)}`;
+  return /* @__PURE__ */ React.createElement(
+    SkillDiffAct,
+    {
+      open: `${repo}: show what changed since the approval...`,
+      showUrl: `${url}/difference`,
+      actUrl: `${url}/approve`,
+      label: "approve this difference",
+      confirm: "click again: approve main as it is",
+      said: `${repo} approved`,
+      onDone
+    }
+  );
+}
 function skillWhen(iso) {
   return iso ? String(iso).replace("T", " ").slice(0, 16) : "never";
 }
@@ -338,8 +386,20 @@ function SkillsSystemView() {
       title: repo.repo,
       sub: !repo.exists ? "no repository yet: the first approval creates it" : repo.trusted ? `approved at ${String(repo.approved).slice(0, 10)}` : "main has moved past its last approval: nothing loads from it"
     },
-    repo.exists && repo.folders.length === 0 && /* @__PURE__ */ React.createElement("span", { className: "muted", style: SKILL_MONO }, "no skills"),
-    repo.folders.map((f) => /* @__PURE__ */ React.createElement("div", { key: f.folder, style: { display: "flex", flexDirection: "column", gap: 8 } }, /* @__PURE__ */ React.createElement(SectionLabel, { style: { marginTop: 6 } }, f.folder === "shared" ? "shared (every cousin)" : f.folder), f.skills.map((sk) => {
+    repo.exists && !repo.trusted && /* @__PURE__ */ React.createElement(SkillRepoApproval, { repo: repo.repo, base: "/api/skills/repos", onDone: done }),
+    repo.exists && repo.trusted && repo.folders.length === 0 && /* @__PURE__ */ React.createElement("span", { className: "muted", style: SKILL_MONO }, "no skills"),
+    repo.folders.map((f) => /* @__PURE__ */ React.createElement("div", { key: f.folder, style: { display: "flex", flexDirection: "column", gap: 8 } }, /* @__PURE__ */ React.createElement(SectionLabel, { style: { marginTop: 6 } }, f.folder === "shared" ? "shared (every cousin)" : f.left ? `${f.folder} (dismissed)` : f.folder), f.left && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { className: "muted", style: SKILL_MONO }, "nobody loads: ", f.skills.map((sk) => sk.name).join(", ")), /* @__PURE__ */ React.createElement(
+      SkillDiffAct,
+      {
+        open: "remove them...",
+        showUrl: `/api/skills/left/${skillPath(repo.repo, f.folder)}/removal`,
+        actUrl: `/api/skills/left/${skillPath(repo.repo, f.folder)}/remove`,
+        label: "remove them",
+        confirm: "click again: commit the removal",
+        said: "removed",
+        onDone: done
+      }
+    )), !f.left && f.skills.map((sk) => {
       const key = `${repo.repo}/${f.folder}/${sk.name}`;
       const urls = f.folder === "shared" ? { base: `/api/skills/shared/${skillPath(sk.name)}` } : { base: `/api/cousins/${skillPath(f.folder)}/skills/approved/${skillPath(repo.repo, sk.name)}` };
       return /* @__PURE__ */ React.createElement(
@@ -445,7 +505,7 @@ function CousinSkillsPanel({ cousin }) {
     load();
   };
   const toggle = (key) => setOpen((o) => o === key ? null : key);
-  return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(SectionLabel, { style: { marginTop: 20 } }, "skills"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, note && /* @__PURE__ */ React.createElement(SysNote, { msg: note }), data.error && /* @__PURE__ */ React.createElement(SysNote, { msg: { ok: false, text: data.error } }), /* @__PURE__ */ React.createElement("span", { className: "muted", style: SKILL_MONO }, "repositories: ", (data.repos || []).join(", ") || "none", " (cousin settings: skill repos); loads at the next start"), (data.loaded || []).map((sk) => {
+  return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(SectionLabel, { style: { marginTop: 20 } }, "skills"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, note && /* @__PURE__ */ React.createElement(SysNote, { msg: note }), data.error && /* @__PURE__ */ React.createElement(SysNote, { msg: { ok: false, text: data.error } }), /* @__PURE__ */ React.createElement("span", { className: "muted", style: SKILL_MONO }, "repositories: ", (data.repos || []).join(", ") || "none", " (cousin settings: skill repos); loads at the next start"), (data.states || []).filter((st) => st.exists && !st.trusted).map((st) => /* @__PURE__ */ React.createElement(SkillRepoApproval, { key: st.repo, repo: st.repo, base: `${base}/repos`, onDone: done })), (data.loaded || []).map((sk) => {
     const key = `loaded/${sk.plugin}/${sk.name}`;
     const url = `${base}/approved/${skillPath(sk.plugin, sk.name)}`;
     return /* @__PURE__ */ React.createElement(

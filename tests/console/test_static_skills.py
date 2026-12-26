@@ -24,6 +24,20 @@ class SkillsJsx(unittest.TestCase):
         # both ask twice
         self.assertGreaterEqual(self.src.count("<SysConfirmButton"), 3)
 
+    def test_a_main_past_its_approval_and_a_dismissed_cousins_skills_go_the_same_way(self):
+        act = self.src[self.src.index("function SkillDiffAct("):
+                       self.src.index("function SkillRepoApproval(")]
+        self.assertIn("skillPost(actUrl, { diff_sha256: d.diff_sha256 })", act)
+        self.assertIn("<SysConfirmButton", act)
+        # a refused one is shown afresh: the old difference goes, its button is back
+        self.assertIn("setErr(String(e.message || e)); setD(null);", act)
+        # in System for personal and work, in the inspector for each the cousin loads
+        self.assertIn('<SkillRepoApproval repo={repo.repo} base="/api/skills/repos"', self.src)
+        self.assertIn("<SkillRepoApproval key={st.repo} repo={st.repo} base={`${base}/repos`}",
+                      self.src)
+        self.assertIn("showUrl={`/api/skills/left/${skillPath(repo.repo, f.folder)}/removal`}",
+                      self.src)
+
     def test_the_draft_review_shows_the_declared_stops(self):
         meta = self.src[self.src.index("function SkillMeta("):self.src.index("function SkillTrigger(")]
         self.assertIn('"stops"', meta[meta.index("const keys = ["):])

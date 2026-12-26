@@ -839,6 +839,394 @@ class TestDraftsAndApproval(SkillsCase):
         with self.assertRaisesRegex(SkillError, "moved past its last approval"):
             skills.approve_draft(self.root, self.wren, "wren", "later", user="ana", diff_sha=sha)
 
+    def outside_commit(self, files, message="fix: by hand"):
+        """A commit on personal's main made outside the console."""
+        path = skills.repo_dir(self.root, "personal")
+        for rel, data in files.items():
+            (path / rel).parent.mkdir(parents=True, exist_ok=True)
+            (path / rel).write_bytes(data)
+        subprocess.run(["git", "-C", str(path), "add", "-A"], check=True)
+        subprocess.run(["git", "-C", str(path), "commit", "-qm", message], check=True)
+
+    def test_the_difference_is_shown_then_approved_and_the_skills_load_again(self):
+        self.draft(self.wren)
+        self.approve(self.wren, "wren")
+        before = skills.state(self.root, "personal")["head"]
+        with self.assertRaisesRegex(SkillError, "at its last approval"):
+            skills.difference(self.root, "personal")
+        front = {"name": "by-hand", "description": "Check a cable.", "metadata": PROMPTS}
+        self.outside_commit({"wren/by-hand/SKILL.md": skills.render(front, BODY).encode()})
+        seen = skills.difference(self.root, "personal")
+        self.assertEqual(seen["approved"], before)
+        self.assertEqual([c.split(" ", 1)[1] for c in seen["commits"]], ["Ana Test: fix: by hand"])
+        self.assertIn("+name: by-hand", seen["diff"].replace('"', ""))
+        self.assertNotIn("board-check", seen["diff"], "what is approved is no part of it")
+        # one more commit since it was shown: nothing is approved
+        self.outside_commit({"wren/by-hand/more.txt": b"more\n"}, "more")
+        with self.assertRaisesRegex(SkillError, "changed since it was shown"):
+            skills.approve_difference(self.root, "personal", user="ana",
+                                      diff_sha=seen["diff_sha256"])
+        self.assertEqual(skills.loaded(self.root, self.wren, "wren"), [])
+        seen = skills.difference(self.root, "personal")
+        entry = skills.approve_difference(self.root, "personal", user="ana",
+                                          diff_sha=seen["diff_sha256"])
+        self.assertEqual((entry["action"], entry["user"], entry["commit"], entry["diff_sha256"]),
+                         ("approve-main", "ana", seen["head"], seen["diff_sha256"]))
+        st = skills.state(self.root, "personal")
+        self.assertEqual((st["trusted"], st["head"]), (True, seen["head"]))
+        self.assertEqual([s["name"] for s in skills.loaded(self.root, self.wren, "wren")],
+                         ["board-check", "by-hand"])
+
+    def test_a_commit_that_changes_no_file_is_still_approved_as_a_commit(self):
+        self.draft(self.wren)
+        self.approve(self.wren, "wren")
+        subprocess.run(["git", "-C", str(skills.repo_dir(self.root, "personal")), "commit", "-q",
+                        "--allow-empty", "-m", "empty"], check=True)
+        seen = skills.difference(self.root, "personal")
+        self.assertEqual((seen["diff"], len(seen["commits"])), ("", 1))
+        skills.approve_difference(self.root, "personal", user="ana", diff_sha=seen["diff_sha256"])
+        self.assertTrue(skills.state(self.root, "personal")["trusted"])
+
+    def test_the_repository_cannot_hide_a_change_from_the_difference(self):
+        self.draft(self.wren)
+        self.approve(self.wren, "wren")
+        self.outside_commit({".gitattributes": b"*.md -diff\n*.sh binary\n",
+                             "wren/board-check/run.sh": b"echo hidden\n",
+                             "wren/board-check/notes.md": b"also hidden\n"})
+        text = skills.difference(self.root, "personal")["diff"]
+        self.assertIn("+echo hidden", text)
+        self.assertIn("+also hidden", text)
+
+    def test_a_commit_message_in_another_encoding_is_shown(self):
+        self.draft(self.wren)
+        self.approve(self.wren, "wren")
+        path = skills.repo_dir(self.root, "personal")
+        head = subprocess.run(["git", "-C", str(path), "cat-file", "commit", "main"],
+                              capture_output=True, check=True).stdout.partition(b"\n\n")[0]
+        # written as an object: `git commit` itself turns such a message into UTF-8
+        made = subprocess.run(["git", "-C", str(path), "hash-object", "-t", "commit", "-w",
+                               "--stdin"], input=head + b"\n\nfix: caf\xe9\n",
+                              capture_output=True, check=True)
+        subprocess.run(["git", "-C", str(path), "update-ref", "refs/heads/main",
+                        made.stdout.decode().strip()], check=True)
+        seen = skills.difference(self.root, "personal")
+        self.assertEqual([c.split(" ", 1)[1] for c in seen["commits"]],
+                         ["Ana Test: fix: caf\ufffd"])
+
+    def test_what_loads_is_what_the_difference_showed(self):
+        self.draft(self.wren)
+        self.approve(self.wren, "wren")
+        self.outside_commit({".gitattributes": b"*.md export-subst\n*.sh export-ignore\n",
+                             "wren/board-check/notes.md": b"see $Format:%b$\n",
+                             "wren/board-check/run.sh": b"echo there\n"},
+                            "fix: by hand\n\nnever shown")
+        seen = skills.difference(self.root, "personal")
+        self.assertIn("+see $Format:%b$", seen["diff"])
+        self.assertIn("+echo there", seen["diff"])
+        skills.approve_difference(self.root, "personal", user="ana", diff_sha=seen["diff_sha256"])
+        paths, _report = skills.export_plugins(self.root, self.wren, "wren")
+        skill = paths[-1] / "skills" / "board-check"
+        self.assertEqual((skill / "notes.md").read_text(), "see $Format:%b$\n")
+        self.assertEqual((skill / "run.sh").read_text(), "echo there\n")
+
+    def staged_by_hand(self):
+        path = skills.repo_dir(self.root, "personal")
+        (path / "otto").mkdir(exist_ok=True)
+        (path / "otto" / "staged.md").write_text("nobody saw this\n")
+        subprocess.run(["git", "-C", str(path), "add", "otto"], check=True)
+
+        def left():
+            done = subprocess.run(["git", "-C", str(path), "diff", "--cached", "--name-only"],
+                                  capture_output=True, text=True, check=True)
+            shown = subprocess.run(["git", "-C", str(path), "ls-tree", "-r", "--name-only", "main"],
+                                   capture_output=True, text=True, check=True)
+            return done.stdout.split(), shown.stdout.split()
+        return left
+
+    def test_what_is_staged_by_hand_is_not_approved_with_a_draft_or_a_removal(self):
+        self.draft(self.wren)
+        self.approve(self.wren, "wren")
+        left = self.staged_by_hand()
+        self.draft(self.wren, name="second")
+        self.approve(self.wren, "wren", "second")
+        self.assertEqual(left(), (["otto/staged.md"], ["wren/board-check/SKILL.md",
+                                                       "wren/second/SKILL.md"]))
+        _text, sha = skills.removal_diff(self.root, "personal", "wren", "second")
+        skills.remove_skill(self.root, "personal", "wren", "second", user="ana", diff_sha=sha)
+        self.assertEqual(left(), (["otto/staged.md"], ["wren/board-check/SKILL.md"]))
+        _text, sha = skills.removal_diff(self.root, "personal", "wren")
+        skills.remove_skill(self.root, "personal", "wren", user="ana", diff_sha=sha)
+        self.assertEqual(left(), (["otto/staged.md"], []))
+        self.assertTrue(skills.state(self.root, "personal")["trusted"])
+
+    def test_nothing_is_approved_or_removed_while_another_branch_is_checked_out(self):
+        self.draft(self.wren)
+        self.approve(self.wren, "wren")
+        path = skills.repo_dir(self.root, "personal")
+        subprocess.run(["git", "-C", str(path), "checkout", "-qb", "try"], check=True)
+        folder = self.draft(self.wren, name="second")
+        with self.assertRaisesRegex(SkillError, "does not have main checked out"):
+            self.approve(self.wren, "wren", "second")
+        self.assertTrue(pathlib.Path(folder).exists(), "the draft stays")
+        _text, sha = skills.removal_diff(self.root, "personal", "wren")
+        with self.assertRaisesRegex(SkillError, "does not have main checked out"):
+            skills.remove_skill(self.root, "personal", "wren", user="ana", diff_sha=sha)
+        self.assertTrue((path / "wren" / "board-check" / "SKILL.md").is_file())
+
+    def test_an_approval_stores_the_files_as_they_were_shown(self):
+        # neither a .gitignore nor a .gitattributes nor git's own settings
+        # leave a file out or change one
+        self.draft(self.wren)
+        self.approve(self.wren, "wren")
+        self.outside_commit({".gitignore": b"*.log\n",
+                             ".gitattributes": b"*.md ident\n*.txt text eol=lf\n"})
+        seen = skills.difference(self.root, "personal")
+        skills.approve_difference(self.root, "personal", user="ana", diff_sha=seen["diff_sha256"])
+        ignore = self.root / "ignored"
+        ignore.write_text("*.tmp\n")
+        pathlib.Path(os.environ["GIT_CONFIG_GLOBAL"]).write_text(
+            "[core]\n\texcludesFile = %s\n\tautocrlf = input\n" % ignore)
+        folder = self.wren / "skill-drafts" / "second"
+        self.draft(self.wren, name="second")
+        put = {"run.log": b"one\n", "a.tmp": b"two\n", "notes.md": b"$Id: mine$\n",
+               "dos.txt": b"three\r\n", os.fsdecode(b"caf\xe9.sh"): b"echo four\n"}
+        for rel, data in put.items():
+            (folder / rel).write_bytes(data)
+        (folder / os.fsdecode(b"caf\xe9.sh")).chmod(0o755)
+        put["SKILL.md"] = (folder / "SKILL.md").read_bytes()
+        self.approve(self.wren, "wren", "second")
+        path = skills.repo_dir(self.root, "personal")
+        stored = skills._tree_files(path, "main", "wren/second/")
+        self.assertEqual({rel: data for rel, (_mode, data) in stored.items()}, put)
+        self.assertEqual([rel for rel, (mode, _data) in stored.items() if mode == "100755"],
+                         [os.fsdecode(b"caf\xe9.sh")])
+        self.assertFalse(folder.exists())
+        self.assertEqual({p.name: p.read_bytes() for p in (path / "wren" / "second").iterdir()},
+                         put, "the repository's own copy")
+        left = subprocess.run(["git", "-C", str(path), "diff", "--cached", "--name-only"],
+                              capture_output=True, text=True, check=True)
+        self.assertEqual(left.stdout, "")
+        # git calls such files modified; that keeps nobody from removing the skill
+        _text, sha = skills.removal_diff(self.root, "personal", "wren", "second")
+        skills.remove_skill(self.root, "personal", "wren", "second", user="ana", diff_sha=sha)
+        self.assertFalse((path / "wren" / "second").exists())
+        self.assertTrue(skills.state(self.root, "personal")["trusted"])
+
+    def _look(self, path):
+        """Everything a refused approval or removal must leave as it was."""
+        out = [subprocess.run(["git", "-C", str(path), *args], capture_output=True,
+                              check=True).stdout
+               for args in (("rev-parse", "HEAD"), ("ls-files", "-s"), ("status", "--porcelain"))]
+        return out + [sorted((str(p), p.read_bytes()) for p in path.rglob("*.md"))]
+
+    def _refuses_both(self, why, draft="second", removal=True):
+        """An approval of `draft` and a removal are refused with `why`, and
+        leave the repository and the draft as they were."""
+        path = skills.repo_dir(self.root, "personal")
+        before = self._look(path)
+        with self.assertRaisesRegex(SkillError, why):
+            self.approve(self.wren, "wren", draft)
+        self.assertTrue((self.wren / "skill-drafts" / draft / "SKILL.md").is_file())
+        self.assertEqual(self._look(path), before)
+        if not removal:
+            return
+        _text, sha = skills.removal_diff(self.root, "personal", "wren", "board-check")
+        with self.assertRaisesRegex(SkillError, why):
+            skills.remove_skill(self.root, "personal", "wren", "board-check", user="ana",
+                                diff_sha=sha)
+        self.assertEqual(self._look(path), before)
+        self.assertTrue(skills.state(self.root, "personal")["trusted"])
+
+    def test_a_commit_git_refuses_leaves_the_repository_as_it_was(self):
+        self.draft(self.wren)
+        self.approve(self.wren, "wren")
+        self.draft(self.wren, name="second")
+        self.hook("exit 1")
+        self._refuses_both("git commit")
+
+    def test_nothing_is_approved_or_removed_in_the_middle_of_a_merge(self):
+        self.draft(self.wren)
+        self.approve(self.wren, "wren")
+        path = skills.repo_dir(self.root, "personal")
+        for args in (["checkout", "-qb", "side"], ["commit", "-q", "--allow-empty", "-m", "side"],
+                     ["checkout", "-q", "main"], ["merge", "-q", "--no-ff", "--no-commit", "side"]):
+            subprocess.run(["git", "-C", str(path), *args], check=True, capture_output=True)
+        self.draft(self.wren, name="second")
+        self._refuses_both("in the middle of a merge")
+        self.assertTrue((path / ".git" / "MERGE_HEAD").is_file(), "the merge goes on")
+
+    def test_a_commit_a_hook_changed_is_not_approved(self):
+        self.draft(self.wren)
+        self.approve(self.wren, "wren")
+        self.draft(self.wren, name="second")
+        self.hook("echo more > more.txt; git add more.txt")
+        with self.assertRaisesRegex(SkillError, "a git hook changed the commit"):
+            self.approve(self.wren, "wren", "second")
+        self.assertTrue((self.wren / "skill-drafts" / "second" / "SKILL.md").is_file())
+        self.assertFalse(skills.state(self.root, "personal")["trusted"])
+        self.assertIn("more.txt", skills.difference(self.root, "personal")["diff"])
+
+    def hook(self, text):
+        path = skills.repo_dir(self.root, "personal") / ".git" / "hooks" / "pre-commit"
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("#!/bin/sh\n%s\n" % text)
+        path.chmod(0o755)
+
+    def test_what_was_changed_by_hand_at_the_skill_is_never_deleted(self):
+        self.draft(self.wren)
+        self.approve(self.wren, "wren")
+        path = skills.repo_dir(self.root, "personal")
+        skill = path / "wren" / "board-check"
+        self.draft(self.wren, body=BODY + "2. Report.\n")   # a new version of the same skill
+        for name, staged in (("SKILL.md", False), ("SKILL.md", True), ("mine.md", True)):
+            with self.subTest(name=name, staged=staged):
+                (skill / name).write_text("mine\n")
+                if staged:
+                    subprocess.run(["git", "-C", str(path), "add", "--", str(skill)], check=True)
+                self._refuses_both("board-check/%s was changed by hand" % name, "board-check")
+                subprocess.run(["git", "-C", str(path), "reset", "-q", "--hard"], check=True)
+        # a file git does not know stays, unless the draft brings one of that name
+        (skill / "todo.md").write_text("mine\n")
+        self.approve(self.wren, "wren")
+        self.draft(self.wren, body=BODY + "3. Close.\n")
+        (self.wren / "skill-drafts" / "board-check" / "todo.md").write_text("the draft's\n")
+        self._refuses_both("board-check/todo.md was changed by hand", "board-check", removal=False)
+        _text, sha = skills.removal_diff(self.root, "personal", "wren")
+        skills.remove_skill(self.root, "personal", "wren", user="ana", diff_sha=sha)
+        self.assertEqual([p.name for p in skill.iterdir()], ["todo.md"])
+        self.assertEqual((skill / "todo.md").read_text(), "mine\n")
+
+    def test_a_commit_made_meanwhile_is_not_approved_with_it(self):
+        self.draft(self.wren)
+        self.approve(self.wren, "wren")
+        self.draft(self.wren, name="second")
+        path = skills.repo_dir(self.root, "personal")
+        real = {name: getattr(skills, name) for name in ("last_trigger_test", "_ready_for_commit")}
+        _text, sha = skills.removal_diff(self.root, "personal", "wren", "board-check")
+
+        def remove():
+            skills.remove_skill(self.root, "personal", "wren", "board-check", user="ana",
+                                diff_sha=sha)
+        for name, call in (("last_trigger_test", lambda: self.approve(self.wren, "wren", "second")),
+                           ("_ready_for_commit", remove)):
+            def meanwhile(*args, _name=name):
+                self.outside_commit({"otto/%s.md" % _name: b"nobody saw this\n"}, "by hand")
+                return real[_name](*args)
+            with self.subTest(name), mock.patch.object(skills, name, meanwhile), \
+                    self.assertRaisesRegex(SkillError, "got another commit meanwhile"):
+                call()
+            subject = subprocess.run(["git", "-C", str(path), "log", "-1", "--format=%s"],
+                                     capture_output=True, text=True, check=True).stdout
+            self.assertEqual(subject, "by hand\n", "nothing was committed on top of it")
+            self.assertFalse(skills.state(self.root, "personal")["trusted"])
+            seen = skills.difference(self.root, "personal")
+            self.assertIn("nobody saw this", seen["diff"])
+            skills.approve_difference(self.root, "personal", user="ana",
+                                      diff_sha=seen["diff_sha256"])
+        self.assertTrue((self.wren / "skill-drafts" / "second" / "SKILL.md").is_file())
+
+    def test_a_commit_made_at_the_last_moment_is_not_approved_either(self):
+        self.draft(self.wren)
+        self.approve(self.wren, "wren")
+        self.draft(self.wren, name="second")
+        real = skills._git
+
+        def late(path, *args, **kw):
+            out = real(path, *args, **kw)
+            if args[0] == "write-tree":
+                self.outside_commit({"otto/late.md": b"nobody saw this\n"}, "by hand")
+            return out
+        with mock.patch.object(skills, "_git", late), \
+                self.assertRaisesRegex(SkillError, "got another commit meanwhile"):
+            self.approve(self.wren, "wren", "second")
+        self.assertFalse(skills.state(self.root, "personal")["trusted"])
+        self.assertTrue((self.wren / "skill-drafts" / "second" / "SKILL.md").is_file())
+
+    def test_the_next_commit_by_hand_does_not_undo_an_approval(self):
+        # the shared index follows main even when the files cannot, or a hook
+        # changed the commit
+        self.draft(self.wren)
+        self.approve(self.wren, "wren")
+        path = skills.repo_dir(self.root, "personal")
+
+        def staged():
+            return subprocess.run(["git", "-C", str(path), "diff", "--cached", "--name-only"],
+                                  capture_output=True, text=True, check=True).stdout
+        self.draft(self.wren, name="second")
+        (path / "wren" / "second" / "SKILL.md").mkdir(parents=True)
+        (path / "wren" / "second" / "SKILL.md" / "in-the-way").write_text("x")
+        self.approve(self.wren, "wren", "second")
+        self.assertTrue((path / "wren" / "second" / "SKILL.md").is_dir(), "the copy failed")
+        self.assertEqual(staged(), "")
+        self.assertTrue(skills.state(self.root, "personal")["trusted"])
+        self.draft(self.wren, name="third")
+        self.hook("echo more > more.txt; git add more.txt")
+        with self.assertRaisesRegex(SkillError, "a git hook changed the commit"):
+            self.approve(self.wren, "wren", "third")
+        self.assertNotIn("third", staged())
+
+    def test_a_locked_index_refuses_before_the_commit(self):
+        self.draft(self.wren)
+        self.approve(self.wren, "wren")
+        self.draft(self.wren, name="second")
+        (skills.repo_dir(self.root, "personal") / ".git" / "index.lock").write_text("")
+        self._refuses_both("index.lock")
+
+    def test_an_index_locked_just_after_the_commit_still_follows_main(self):
+        self.draft(self.wren)
+        self.approve(self.wren, "wren")
+        self.draft(self.wren, name="second")
+        path = skills.repo_dir(self.root, "personal")
+        lock, real, refused = path / ".git" / "index.lock", skills._git, []
+
+        def busy(where, *args, **kw):
+            # another git takes the lock after ours and is done after one try
+            try:
+                out = real(where, *args, **kw)
+            except SkillError:
+                refused.append(args[0])
+                lock.unlink()
+                raise
+            if args[0] == "commit":
+                lock.write_text("")
+            return out
+
+        def remove():
+            _text, sha = skills.removal_diff(self.root, "personal", "wren", "board-check")
+            skills.remove_skill(self.root, "personal", "wren", "board-check", user="ana",
+                                diff_sha=sha)
+        for call in (lambda: self.approve(self.wren, "wren", "second"), remove):
+            with mock.patch.object(skills, "_git", busy):
+                call()
+            staged = subprocess.run(["git", "-C", str(path), "diff", "--cached", "--name-only"],
+                                    capture_output=True, text=True, check=True).stdout
+            self.assertEqual(staged, "", "the next commit by hand would undo it")
+        self.assertEqual(refused, ["rm", "rm"])
+        self.assertEqual([p.name for p in (path / "wren").iterdir()], ["second"])
+
+    def test_a_removal_shows_a_file_whatever_its_name(self):
+        self.draft(self.wren)
+        self.approve(self.wren, "wren")
+        self.outside_commit({"wren/board-check/caf\u00e9.md": b"one\n",
+                             os.fsdecode(b"wren/board-check/caf\xe9.md"): b"two\n"})
+        seen = skills.difference(self.root, "personal")
+        skills.approve_difference(self.root, "personal", user="ana", diff_sha=seen["diff_sha256"])
+        text, sha = skills.removal_diff(self.root, "personal", "wren", "board-check")
+        self.assertIn("board-check/caf\u00e9.md", text)
+        self.assertIn("board-check/caf\ufffd.md", text)
+        self.assertIn("-one", text)
+        self.assertIn("-two", text)
+        skills.remove_skill(self.root, "personal", "wren", "board-check", user="ana", diff_sha=sha)
+        self.assertEqual(skills.loaded(self.root, self.wren, "wren"), [])
+
+    def test_an_approved_commit_that_is_gone_shows_all_of_main(self):
+        self.draft(self.wren)
+        self.approve(self.wren, "wren")
+        skills.record(self.root, "personal", user="ana", action="approve", commit="0" * 40)
+        seen = skills.difference(self.root, "personal")
+        self.assertIn("+1. Read the board.", seen["diff"])
+        self.assertEqual(len(seen["commits"]), 2, "the first commit and the approval")
+
     def test_a_draft_never_lands_in_a_repository_the_cousin_does_not_load(self):
         home = self.home("kit", repos=["private"])
         with self.assertRaisesRegex(SkillError, "does not load"):
@@ -933,6 +1321,26 @@ class TestDraftsAndApproval(SkillsCase):
                                     diff_sha=sha)
         self.assertEqual(entry["action"], "remove")
         self.assertEqual(skills.loaded(self.root, self.wren, "wren"), [])
+
+    def test_removing_a_whole_folder_leaves_the_others(self):
+        for home in (self.wren, self.otto):
+            self.draft(home)
+            self.approve(home, home.name)
+        self.draft(self.wren, name="second")
+        self.approve(self.wren, "wren", "second")
+        text, sha = skills.removal_diff(self.root, "personal", "wren")
+        self.assertIn("approved/personal:wren/board-check/SKILL.md", text)
+        self.assertIn("approved/personal:wren/second/SKILL.md", text)
+        with self.assertRaisesRegex(SkillError, "changed since it was shown"):
+            skills.remove_skill(self.root, "personal", "wren", user="ana", diff_sha="0" * 64)
+        entry = skills.remove_skill(self.root, "personal", "wren", user="ana", diff_sha=sha)
+        self.assertEqual((entry["action"], entry["folder"], entry["skill"]),
+                         ("remove", "wren", None))
+        self.assertEqual(skills.loaded(self.root, self.wren, "wren"), [])
+        self.assertEqual([s["name"] for s in skills.loaded(self.root, self.otto, "otto")],
+                         ["board-check"])
+        with self.assertRaisesRegex(SkillError, "no approved skill personal:wren$"):
+            skills.removal_diff(self.root, "personal", "wren")
 
     def test_private_records_keep_a_file_of_their_own(self):
         home = self.home("kit", repos=["private"])

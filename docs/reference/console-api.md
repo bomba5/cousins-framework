@@ -1093,11 +1093,27 @@ A cousin's skills ([the skills reference](skills.md)): what it loads, its drafts
 
 ### `GET /api/skills`
 
-`{"repos": [{"repo", "exists", "head", "approved", "trusted", "folders": [{"folder", "skills": [...]}]}], "drafts": [...], "check_run", "unused_days"}` for `personal` and `work`. A skill is `{"name", "description", "metadata", "problems", "repo", "folder", "check", "usage", "approved_at", "unused"}`; `shared` is the folder every cousin loads. `check` is its last staleness check (`{"at", "stale", "update", "changed", "unknown"}`: `changed` names the items that changed or went missing, `unknown` counts the ones not checkable), or null before its first; `usage` is `{"last", "count"}` across the cousins that load it (none that loads `private`); `unused` is true after `unused_days` with no use, counted from the later of its approval (`approved_at`) and its last use. `check_run` is the last staleness run, counts only (`{"at", "checked", "stale", "updates", "unknown", "errors", "running"?, "finished"?}`), or null. `trusted` is false when `main` has moved past the commit of the repository's last approval record, and then nothing loads from it. `drafts` are the waiting drafts of every cousin that does not load `private`, each with `cousin`, `repo` and `folder` (where approving would put it).
+`{"repos": [{"repo", "exists", "head", "approved", "trusted", "folders": [{"folder", "skills": [...], "left"}]}], "drafts": [...], "check_run", "unused_days"}` for `personal` and `work`. A skill is `{"name", "description", "metadata", "problems", "repo", "folder", "check", "usage", "approved_at", "unused"}`; `shared` is the folder every cousin loads, and `left` is true for the folder of a cousin whose home is gone (dismissed). `check` is its last staleness check (`{"at", "stale", "update", "changed", "unknown"}`: `changed` names the items that changed or went missing, `unknown` counts the ones not checkable), or null before its first; `usage` is `{"last", "count"}` across the cousins that load it (none that loads `private`); `unused` is true after `unused_days` with no use, counted from the later of its approval (`approved_at`) and its last use. `check_run` is the last staleness run, counts only (`{"at", "checked", "stale", "updates", "unknown", "errors", "running"?, "finished"?}`), or null. `trusted` is false when `main` has moved past the commit of the repository's last approval record, and then nothing loads from it. `drafts` are the waiting drafts of every cousin that does not load `private`, each with `cousin`, `repo` and `folder` (where approving would put it).
 
 ### `POST /api/skills/check`
 
 Starts a staleness run of every approved skill now, in a child process of its own (read-only; it may fetch for a few minutes). `202 {"ok": true, "pid"}`; `409` while a run is in progress, or when the last began less than five minutes ago. Its outcome shows as `check_run` in `GET /api/skills`. The loops daemon starts one every 20 hours by itself.
+
+### `GET /api/skills/repos/<repo>/difference`
+
+What `main` of `personal` or `work` holds past its last approval: `{"repo", "approved", "head", "commits", "diff", "diff_sha256"}`, the approved commit, the head, the commits between them (newest first) and their diff, every file as text. `404` for `private` (its cousin's own route has it), `409` when the repository is at its last approval.
+
+### `POST /api/skills/repos/<repo>/approve`
+
+Body `{"diff_sha256"}`, the difference shown. Records that head as approved (`action` `approve-main`) and commits nothing: `{"ok": true, "record", "note"}`. `409` when `main` moved again since it was shown.
+
+### `GET /api/skills/left/<repo>/<folder>/removal`
+
+`{"diff", "diff_sha256"}` of removing every skill a dismissed cousin left in `personal` or `work`. `409` for `shared` and for a cousin whose home is there.
+
+### `POST /api/skills/left/<repo>/<folder>/remove`
+
+Body `{"diff_sha256"}`. Commits the removal of the folder and records it (`skill` null): `{"ok": true, "record", "note"}`.
 
 ### `GET /api/skills/shared/<name>`
 
@@ -1126,6 +1142,14 @@ Body `{"staleness_sha256"}`, the staleness shown: the operator's "reviewed, stil
 ### `POST /api/cousins/<slug>/skills/import`
 
 The operator imports a skill published outside into the cousin's drafts. Body `{"source", "context", "side_effect", "name"?, "scope"?, "should_trigger"?, "must_not_trigger"?, "dry_run_task"?, "hosts"?, "reads"?, "rests_on"?, "license"?}`: `source` is `<https url>@<full commit>:<folder>`; `hosts`, `reads` and `rests_on`, when given (even empty), are declared. Fetched once, at that commit (60 seconds at most). `{"ok": true, "draft", "by", "text"}`: the draft's name, the console user, and what the import kept and left out. `409` for a refusal (a bad source or path, a licence the repository does not take, `outward`, `work`). The draft then shows in `GET .../drafts/<name>` for review, the dry run and approval.
+
+### `GET /api/cousins/<slug>/skills/repos/<repo>/difference`
+
+As `GET /api/skills/repos/<repo>/difference`, for a repository the cousin loads, `private` included.
+
+### `POST /api/cousins/<slug>/skills/repos/<repo>/approve`
+
+As `POST /api/skills/repos/<repo>/approve`, for a repository the cousin loads.
 
 ### `GET /api/cousins/<slug>/skills/approved/<plugin>/<name>`
 

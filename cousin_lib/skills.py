@@ -35,7 +35,6 @@ from __future__ import annotations
 import argparse
 import difflib
 import hashlib
-import io
 import json
 import os
 import re
@@ -43,7 +42,6 @@ import shutil
 import stat
 import subprocess
 import sys
-import tarfile
 import tempfile
 import time
 import tomllib
@@ -85,6 +83,7 @@ DESCRIPTION_MAX = 1024
 DRAFTS = "skill-drafts"
 EXPORT = ("run", "skills")
 BRANCH = "main"
+INDEX_WAIT_S = 2.0      # for another git's lock on the shared index, after our commit
 DRAFT_MAX_BYTES = 2 * 1024 * 1024
 # git under <install>/skills/ is read-only to a tool call: these pass, every
 # other subcommand there is refused (an allowlist, so reset, checkout,
@@ -389,6 +388,9 @@ def _normal(key, value):
 
 # ---------------------------------------------------------------- repositories
 
+EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904"     # git's own, in every repository
+
+
 def repos_dir(root):
     return Path(root) / "skills"
 
@@ -399,11 +401,12 @@ def repo_dir(root, repo):
     return repos_dir(root) / repo
 
 
-def _git(repo_path, *args, check=True, text=True, env_extra=None):
+def _git(repo_path, *args, check=True, text=True, env_extra=None, data=None):
     env = dict(os.environ, GIT_TERMINAL_PROMPT="0", LC_ALL="C")
     env.update(env_extra or {})
     proc = subprocess.run(["git", "-C", str(repo_path), *args], capture_output=True,
-                          text=text, env=env, timeout=60)
+                          text=text, errors="replace" if text else None, env=env, timeout=60,
+                          input=data)
     if check and proc.returncode != 0:
         err = proc.stderr if text else proc.stderr.decode("utf-8", "replace")
         raise SkillError("git %s: %s" % (args[0], (err or "").strip() or "exit %d" % proc.returncode))
@@ -479,6 +482,106 @@ def ensure_repo(root, repo, *, user):
     return path
 
 
+def _ready_for_commit(path, repo):
+    """Refuse while another branch is checked out there (a commit would land
+    on that one, and the record would name main), and in the middle of a
+    merge, a cherry-pick or a revert (the commit would end it)."""
+    if _git(path, "symbolic-ref", "-q", "--short", "HEAD", check=False).strip() != BRANCH:
+        raise SkillError("the %s repository does not have %s checked out; switch it back first"
+                         % (repo, BRANCH))
+    for ref in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"):
+        if _git(path, "rev-parse", "-q", "--verify", ref, check=False).strip():
+            raise SkillError("the %s repository is in the middle of a merge, a cherry-pick or"
+                             " a revert; finish or abort it first" % repo)
+
+
+def _changed_by_hand(path, what, approved, files):
+    """The first file at `what` in the repository's index or working tree
+    that holds something neither approved nor about to be, or None: an
+    approval or a removal would delete it."""
+    def names(*args):
+        out = _git(path, "diff", "--name-only", "-z", "--no-renames", *args, "--", what, text=False)
+        return [os.fsdecode(name) for name in out.split(b"\0") if name]
+    staged = names("--cached", "HEAD")
+    if staged:
+        return staged[0]
+    # git also calls a file changed that only a .gitattributes makes look so
+    seen = {name[len(what) + 1:] for name in names()} | (set(files) - set(approved))
+    for rel in sorted(seen):
+        mine = path / what / rel
+        if mine.is_file() and mine.read_bytes() not in [
+                held[rel][1] for held in (approved, files) if rel in held]:
+            return "%s/%s" % (what, rel)
+    return None
+
+
+def _when_unlocked(path, *args):
+    """A git command on the shared index, tried again for INDEX_WAIT_S while
+    another git holds its lock. The commit stands by then, so a failure that
+    stays is let go."""
+    until = time.monotonic() + INDEX_WAIT_S
+    while True:
+        try:
+            _git(path, *args)
+            return
+        except SkillError as err:
+            if "index.lock" not in str(err) or time.monotonic() > until:
+                return
+            time.sleep(0.05)
+
+
+def _commit(path, message, what, parent, files=None):
+    """Commit `what` alone on the approved commit `parent`, as exactly
+    `files` ({path below it: (mode, bytes)}) or as gone, and return the
+    commit; its caller records it. It is built in an index of its own and
+    never from the working tree: `git add` skips what a .gitignore names,
+    and a .gitattributes can store other bytes than the diff showed. What
+    somebody staged elsewhere stays staged and out of the commit. When it
+    is refused before the commit, nothing in the repository changed."""
+    files = files or {}
+    moved = SkillError("the %s repository got another commit meanwhile, so nothing is recorded;"
+                       " look again" % path.name)
+    if _head(path) != parent:
+        raise moved
+    mine = _changed_by_hand(path, what, _tree_files(path, parent, "%s/" % what), files)
+    if mine:
+        raise SkillError("%s was changed by hand in the %s repository; commit that or undo it"
+                         " first" % (os.fsencode(mine).decode("utf-8", "replace"), path.name))
+    _git(path, "reset", "-q", "--", what)   # changes nothing; a locked index refuses here
+    with tempfile.TemporaryDirectory(prefix="cousin-skill-commit-") as tmp:
+        env = {"GIT_INDEX_FILE": os.path.join(tmp, "index")}
+        _git(path, "read-tree", parent, env_extra=env)
+        _git(path, "rm", "-r", "-q", "--cached", "--ignore-unmatch", "--", what, env_extra=env)
+        lines = []
+        for rel, (mode, data) in sorted(files.items()):
+            oid = _git(path, "hash-object", "-w", "--stdin", text=False, data=data).strip()
+            lines.append(b"%s %s\t%s\0" % (mode.encode(), oid, os.fsencode("%s/%s" % (what, rel))))
+        if lines:
+            _git(path, "update-index", "-z", "--index-info", text=False, env_extra=env,
+                 data=b"".join(lines))
+        tree = _git(path, "write-tree", env_extra=env).strip()
+        _git(path, "commit", "-q", "-m", message, env_extra=env)
+    commit = _head(path)
+    # the shared index first, or the next commit by hand would undo this one;
+    # then the files, which nothing loads: a failure there undoes nothing
+    _when_unlocked(path, "rm", "-r", "-q", "-f", "--ignore-unmatch", "--", what)
+    _when_unlocked(path, "reset", "-q", "--", what)
+    try:
+        for rel, (mode, data) in files.items():
+            dest = path / what / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(data)
+            dest.chmod(0o755 if mode == "100755" else 0o644)
+    except OSError:
+        pass
+    if _git(path, "rev-parse", "%s^" % commit).strip() != parent:
+        raise moved
+    if _git(path, "rev-parse", "%s^{tree}" % commit).strip() != tree:
+        raise SkillError("a git hook changed the commit, so it is not what was shown and is not"
+                         " approved; look at the repository's difference")
+    return commit
+
+
 def _head(path):
     return _git(path, "rev-parse", "--verify", "-q", "refs/heads/%s" % BRANCH).strip()
 
@@ -508,6 +611,36 @@ def _show(path, commit, file_path):
     proc = subprocess.run(["git", "-C", str(path), "show", "%s:%s" % (commit, file_path)],
                           capture_output=True, timeout=60)
     return proc.stdout if proc.returncode == 0 else None
+
+
+def _tree_files(path, commit, below):
+    """{path below `below`: (mode, bytes)} of a commit's files, as they are
+    stored. Never through `git archive` or a checkout: those obey the
+    repository's .gitattributes, which can leave a file out or write other
+    text into it, so what loads would not be the diff that was approved."""
+    listing = _git(path, "ls-tree", "-r", "-z", commit, below, check=False, text=False)
+    found = []
+    for entry in listing.split(b"\0"):
+        info, _tab, name = entry.partition(b"\t")
+        name = os.fsdecode(name)
+        if name.startswith(below):
+            mode, kind, oid = info.split(b" ")
+            if kind == b"blob":
+                found.append((name[len(below):], mode.decode(), oid))
+    if not found:
+        return {}
+    proc = subprocess.run(["git", "-C", str(path), "cat-file", "--batch"], capture_output=True,
+                          input=b"".join(oid + b"\n" for _rel, _mode, oid in found), timeout=120)
+    out, data, at = {}, proc.stdout, 0
+    for rel, mode, oid in found:
+        end = data.find(b"\n", at)
+        head = data[at:end].split(b" ") if end >= 0 else []
+        if len(head) != 3 or head[0] != oid:
+            raise SkillError("git cat-file: %s cannot be read" % rel)
+        size = int(head[2])
+        out[rel] = (mode, data[end + 1:end + 1 + size])
+        at = end + 1 + size + 1
+    return out
 
 
 def approved(root, repo, folder):
@@ -619,6 +752,12 @@ def _draft_path(home, name):
     if not NAME_RE.match(name or "") or len(name) > NAME_MAX:
         raise SkillError("bad skill name %r" % name)
     return drafts_dir(home) / name
+
+
+def _with_modes(folder, files):
+    """{path: (git's mode, bytes)} of a draft's files, for _commit."""
+    return {rel: ("100755" if os.stat(folder / rel).st_mode & stat.S_IXUSR else "100644", data)
+            for rel, data in files.items()}
 
 
 def _files(folder):
@@ -769,19 +908,11 @@ def _seed_from_approved(root, slug, name, front, folder):
     if not st["exists"] or not st["approved"]:
         return
     path = repo_dir(root, repo)
-    listing = _git(path, "ls-tree", "-r", "-z", st["approved"], "%s/%s/" % (where, name),
-                   check=False)
-    for entry in listing.split("\0"):
-        info, _tab, f = entry.partition("\t")
-        mode = info.split(" ", 1)[0]
-        rel = f.split("/", 2)[2] if f.count("/") >= 2 else None
-        if not rel or rel == SKILL_FILE or mode not in ("100644", "100755"):
+    for rel, (mode, data) in _tree_files(path, st["approved"], "%s/%s/" % (where, name)).items():
+        if rel == SKILL_FILE or mode not in ("100644", "100755"):
             continue
         dest = folder / rel
         if dest.exists():
-            continue
-        data = _show(path, st["approved"], f)
-        if data is None:
             continue
         dest.parent.mkdir(parents=True, exist_ok=True)
         dest.write_bytes(data)
@@ -789,19 +920,14 @@ def _seed_from_approved(root, slug, name, front, folder):
             dest.chmod(0o755)
 
 
-def _approved_files(root, repo, folder, name):
+def _approved_files(root, repo, folder, name=None):
+    """{path below it: bytes} of one approved skill, or of the whole folder."""
     st = state(root, repo)
     if not st["exists"] or not st["approved"]:
         return {}
-    path = repo_dir(root, repo)
-    listing = _git(path, "ls-tree", "-r", "--name-only", st["approved"],
-                   "%s/%s/" % (folder, name), check=False)
-    out = {}
-    for f in listing.splitlines():
-        rel = f.split("/", 2)[2] if f.count("/") >= 2 else None
-        if rel:
-            out[rel] = _show(path, st["approved"], f) or b""
-    return out
+    below = "%s/" % folder if name is None else "%s/%s/" % (folder, name)
+    files = _tree_files(repo_dir(root, repo), st["approved"], below)
+    return {rel: data for rel, (_mode, data) in files.items()}
 
 
 def _unified(old, new, label):
@@ -810,6 +936,7 @@ def _unified(old, new, label):
         a, b = old.get(rel), new.get(rel)
         if a == b:
             continue
+        rel = os.fsencode(rel).decode("utf-8", "replace")   # a name in another encoding
         try:
             a_lines = a.decode("utf-8").splitlines(keepends=True) if a is not None else []
             b_lines = b.decode("utf-8").splitlines(keepends=True) if b is not None else []
@@ -823,15 +950,17 @@ def _unified(old, new, label):
     return "".join(out)
 
 
-def diff_draft(root, home, slug, name):
+def diff_draft(root, home, slug, name, files=None):
     """(diff text, sha256) of a draft against what is approved at its
-    target; the console shows the text and approves only that sha."""
+    target; the console shows the text and approves only that sha. `files`
+    is the draft as read already (_files)."""
     folder = _draft_path(home, name)
     if not (folder / SKILL_FILE).is_file():
         raise SkillError("no draft %s" % name)
     front, _ = parse((folder / SKILL_FILE).read_text())
     repo, where = target(slug, front)
-    text = _unified(_approved_files(root, repo, where, name), _files(folder),
+    text = _unified(_approved_files(root, repo, where, name),
+                    _files(folder) if files is None else files,
                     "%s:%s/%s" % (repo, where, name))
     return text, hashlib.sha256(text.encode()).hexdigest()
 
@@ -860,10 +989,13 @@ def approve_draft(root, home, slug, name, *, user, diff_sha, fetch=None):
         raise SkillError("draft %s cannot be approved: %s" % (name, "; ".join(found)))
     repo, where = target(slug, front)
     path = ensure_repo(root, repo, user=user)
-    if not state(root, repo)["trusted"]:
+    st = state(root, repo)
+    if not st["trusted"]:
         raise SkillError("repository %s has moved past its last approval; nothing is"
                          " approved until that is resolved" % repo)
-    text, sha = diff_draft(root, home, slug, name)
+    _ready_for_commit(path, repo)
+    files = _files(folder)   # read once: what is compared is what is committed
+    text, sha = diff_draft(root, home, slug, name, files)
     if sha != diff_sha:
         raise SkillError("the draft changed since it was shown; look again")
     if not text:
@@ -883,13 +1015,9 @@ def approve_draft(root, home, slug, name, *, user, diff_sha, fetch=None):
         if ran is None:
             raise SkillError("draft %s has no dry run on this version: allow one, and the"
                              " cousin runs it and records its job" % name)
-    dest = path / where / name
-    if dest.exists():
-        shutil.rmtree(dest)
-    shutil.copytree(folder, dest, symlinks=False)
-    _git(path, "add", "-A", "--", "%s/%s" % (where, name))
-    _git(path, "commit", "-q", "-m", "feat(skills): approve %s/%s" % (where, name))
-    commit = _head(path)
+    what = "%s/%s" % (where, name)
+    commit = _commit(path, "feat(skills): approve %s" % what, what, st["approved"],
+                     _with_modes(folder, files))
     entry = record(root, repo, user=user, action="approve", commit=commit,
                    skill=name, folder=where, diff_sha=sha,
                    trigger="pass" if tested.get("pass") is True else "fail", source=source,
@@ -920,26 +1048,66 @@ def reject_draft(home, name, *, user, reason=""):
     return dest
 
 
-def removal_diff(root, repo, folder, name):
-    """(diff text, sha256) of deleting an approved skill."""
+def difference(root, repo):
+    """What main holds past the repository's last approval (a commit made
+    outside the console): {repo, approved, head, commits, diff,
+    diff_sha256}. The sha covers the head too. Every file is shown as text,
+    whatever a .gitattributes in the repository says of it, so none can
+    hide its change. Against the empty tree when the approved commit is not
+    in the repository."""
+    st = state(root, repo)
+    if not st["exists"] or not st["head"]:
+        raise SkillError("no skills repository %s" % repo)
+    if st["trusted"]:
+        raise SkillError("repository %s is at its last approval: nothing to approve" % repo)
+    path, base = repo_dir(root, repo), st["approved"]
+    known = bool(base) and _git(path, "cat-file", "-t", base, check=False).strip() == "commit"
+    text = _git(path, "diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames",
+                "--text", base if known else EMPTY_TREE, st["head"], text=False)
+    log = _git(path, "log", "--format=%h %an: %s", st["head"], *(["^" + base] if known else []))
+    commits = [line for line in log.split("\n") if line]
+    return {"repo": repo, "approved": base, "head": st["head"], "commits": commits,
+            "diff": text.decode("utf-8", "replace"),
+            "diff_sha256": hashlib.sha256(st["head"].encode() + b"\n" + text).hexdigest()}
+
+
+def approve_difference(root, repo, *, user, diff_sha):
+    """Record main's head as approved, for the difference the console
+    showed: the way back when main moved past its last approval. It commits
+    nothing. The record names the head that was shown, so a commit made
+    meanwhile leaves the repository as it was, unapproved."""
+    seen = difference(root, repo)
+    if seen["diff_sha256"] != diff_sha:
+        raise SkillError("the repository changed since it was shown; look again")
+    return record(root, repo, user=user, action="approve-main", commit=seen["head"],
+                  diff_sha=diff_sha)
+
+
+def removal_diff(root, repo, folder, name=None):
+    """(diff text, sha256) of deleting an approved skill, or a whole folder
+    (what a dismissed cousin left)."""
+    what = "%s:%s" % (repo, folder) + ("/%s" % name if name else "")
     old = _approved_files(root, repo, folder, name)
     if not old:
-        raise SkillError("no approved skill %s:%s/%s" % (repo, folder, name))
-    text = _unified(old, {}, "%s:%s/%s" % (repo, folder, name))
+        raise SkillError("no approved skill %s" % what)
+    text = _unified(old, {}, what)
     return text, hashlib.sha256(text.encode()).hexdigest()
 
 
-def remove_skill(root, repo, folder, name, *, user, diff_sha):
-    """Delete an approved skill on main and record it, for the shown diff."""
-    if not state(root, repo)["trusted"]:
+def remove_skill(root, repo, folder, name=None, *, user, diff_sha):
+    """Delete an approved skill, or a whole folder, on main and record it,
+    for the shown diff."""
+    st = state(root, repo)
+    if not st["trusted"]:
         raise SkillError("repository %s has moved past its last approval" % repo)
     _text, sha = removal_diff(root, repo, folder, name)
     if sha != diff_sha:
         raise SkillError("the skill changed since it was shown; look again")
     path = repo_dir(root, repo)
-    _git(path, "rm", "-r", "-q", "--", "%s/%s" % (folder, name))
-    _git(path, "commit", "-q", "-m", "feat(skills): remove %s/%s" % (folder, name))
-    return record(root, repo, user=user, action="remove", commit=_head(path),
+    _ready_for_commit(path, repo)
+    what = "%s/%s" % (folder, name) if name else folder
+    commit = _commit(path, "feat(skills): remove %s" % what, what, st["approved"])
+    return record(root, repo, user=user, action="remove", commit=commit,
                   skill=name, folder=folder, diff_sha=sha)
 
 
@@ -971,28 +1139,24 @@ def _readonly_tree(path):
 
 def _extract(path, commit, folder, dest):
     """The approved `folder` of a repository into dest/skills/, its prefix
-    dropped; regular files and directories only, a file git keeps
-    executable (100755) staying executable."""
-    data = subprocess.run(["git", "-C", str(path), "archive", "--format=tar", commit,
-                           "%s/" % folder], capture_output=True, timeout=120)
-    if data.returncode != 0:
+    dropped; regular files only, a file git keeps executable (100755)
+    staying executable."""
+    try:
+        files = _tree_files(path, commit, "%s/" % folder)
+    except SkillError:
+        return []
+    if not files:
         return []
     out = dest / "skills"
     out.mkdir(parents=True, exist_ok=True)
-    with tarfile.open(fileobj=io.BytesIO(data.stdout)) as tf:
-        for member in tf.getmembers():
-            rel = Path(member.name)
-            if len(rel.parts) < 2 or rel.parts[0] != folder or ".." in rel.parts \
-                    or rel.is_absolute():
-                continue
-            target_path = out.joinpath(*rel.parts[1:])
-            if member.isdir():
-                target_path.mkdir(parents=True, exist_ok=True)
-            elif member.isfile():
-                target_path.parent.mkdir(parents=True, exist_ok=True)
-                target_path.write_bytes(tf.extractfile(member).read())
-                if member.mode & 0o111:
-                    os.chmod(target_path, 0o755)
+    for rel, (mode, data) in files.items():
+        if mode not in ("100644", "100755") or ".." in Path(rel).parts:
+            continue
+        target_path = out / rel
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path.write_bytes(data)
+        if mode == "100755":
+            os.chmod(target_path, 0o755)
     return sorted(p.name for p in out.iterdir() if p.is_dir())
 
 

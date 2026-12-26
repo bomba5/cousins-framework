@@ -4,6 +4,7 @@ and turns: events, fold, a peer held, interrupt with requeue, the doubled
 idle, auth, a reconnect's gap, stop. Never the opencode binary."""
 import base64
 import http.client
+import itertools
 import json
 import os
 import secrets
@@ -484,8 +485,11 @@ class TestNoAnswer(OpencodeCase):
             ("tool", "bash", {"command": "date"}, "now"), ("text", "after")]]))
         a = r.enqueue(_op("hello"))
         self.assertTrue(_wait(lambda: self.settled(r, a) == "delivered"))
-        self.assertEqual([p["text"] for p in self.payloads(r, "text")], ["before", "after"])
-        self.assertEqual(len(self.payloads(r, "tool")), 1)
+        # up to its result: the rollover a compaction asks for prompts again after it
+        turn = list(itertools.takewhile(lambda e: e["kind"] != "result", r.events()))
+        self.assertEqual([e["payload"]["text"] for e in turn if e["kind"] == "text"],
+                         ["before", "after"])
+        self.assertEqual(sum(e["kind"] == "tool" for e in turn), 1)
 
     def test_a_prompt_that_goes_back_is_in_the_session_once(self):
         r = self.started(self.runner([[("HANG",)], [("text", "two")]]))

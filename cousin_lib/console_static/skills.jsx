@@ -279,6 +279,39 @@ function SkillApproved({ showUrl, removalUrl, removeUrl, stalenessUrl, rebaselin
   </div>;
 }
 
+// Show a diff, then act on exactly that one: `actUrl` takes the sha of
+// what `showUrl` gave. For a repository past its approval and for the
+// folder a dismissed cousin left.
+function SkillDiffAct({ open, showUrl, actUrl, label, confirm, said, onDone }) {
+  const [d, setD] = React.useState(null);
+  const [err, setErr] = React.useState(null);
+  if (!d) return <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+    <button className="btn ghost" style={{ alignSelf: "flex-start" }}
+            onClick={() => apiGet(showUrl).then(x => { setErr(x ? null : "the difference cannot be read"); setD(x || null); })}>{open}</button>
+    {err && <SysNote msg={{ ok: false, text: err }} />}
+  </div>;
+  return <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+    {(d.commits || []).map(c => <span key={c} style={SKILL_MONO}>{c}</span>)}
+    <SkillDiff text={d.diff} />
+    <div>
+      <SysConfirmButton label={label} confirmLabel={confirm} small={false}
+                        onConfirm={async () => {
+                          try {
+                            const res = await skillPost(actUrl, { diff_sha256: d.diff_sha256 });
+                            onDone({ ok: true, text: `${said}: ${res.note}` });
+                          } catch (e) { setErr(String(e.message || e)); setD(null); }
+                        }} />
+    </div>
+  </div>;
+}
+
+function SkillRepoApproval({ repo, showUrl, actUrl, onDone }) {
+  return <SkillDiffAct open={`${repo}: show what changed since the approval...`}
+                       showUrl={showUrl} actUrl={actUrl}
+                       label="approve this difference" confirm="click again: approve main as it is"
+                       said={`${repo} approved`} onDone={onDone} />;
+}
+
 function skillWhen(iso) {
   return iso ? String(iso).replace("T", " ").slice(0, 16) : "never";
 }
@@ -368,11 +401,22 @@ function SkillsSystemView() {
                 sub={!repo.exists ? "no repository yet: the first approval creates it"
                      : repo.trusted ? `approved at ${String(repo.approved).slice(0, 10)}`
                      : "main has moved past its last approval: nothing loads from it"}>
-        {repo.exists && repo.folders.length === 0 && <span className="muted" style={SKILL_MONO}>no skills</span>}
+        {repo.exists && !repo.trusted && (
+          <SkillRepoApproval repo={repo.repo} showUrl={`/api/skills/repos/${skillPath(repo.repo)}/difference`}
+                             actUrl={`/api/skills/repos/${skillPath(repo.repo)}/approve`} onDone={done} />
+        )}
+        {repo.exists && repo.trusted && repo.folders.length === 0 && <span className="muted" style={SKILL_MONO}>no skills</span>}
         {repo.folders.map(f => (
           <div key={f.folder} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-            <SectionLabel style={{ marginTop: 6 }}>{f.folder === "shared" ? "shared (every cousin)" : f.folder}</SectionLabel>
-            {f.skills.map(sk => {
+            <SectionLabel style={{ marginTop: 6 }}>{f.folder === "shared" ? "shared (every cousin)" : f.left ? `${f.folder} (dismissed)` : f.folder}</SectionLabel>
+            {f.left && <>
+              <span className="muted" style={SKILL_MONO}>nobody loads: {f.skills.map(sk => sk.name).join(", ")}</span>
+              <SkillDiffAct open="remove them..." showUrl={`/api/skills/left/${skillPath(repo.repo, f.folder)}/removal`}
+                            actUrl={`/api/skills/left/${skillPath(repo.repo, f.folder)}/remove`}
+                            label="remove them" confirm="click again: commit the removal"
+                            said="removed" onDone={done} />
+            </>}
+            {!f.left && f.skills.map(sk => {
               const key = `${repo.repo}/${f.folder}/${sk.name}`;
               const urls = f.folder === "shared"
                 ? { base: `/api/skills/shared/${skillPath(sk.name)}` }
@@ -490,6 +534,10 @@ function CousinSkillsPanel({ cousin }) {
       <span className="muted" style={SKILL_MONO}>
         repositories: {(data.repos || []).join(", ") || "none"} (cousin settings: skill repos); loads at the next start
       </span>
+      {(data.states || []).filter(st => st.exists && !st.trusted).map(st => (
+        <SkillRepoApproval key={st.repo} repo={st.repo} showUrl={`${base}/repos/${skillPath(st.repo)}/difference`}
+                           actUrl={`${base}/repos/${skillPath(st.repo)}/approve`} onDone={done} />
+      ))}
       {(data.loaded || []).map(sk => {
         const key = `loaded/${sk.plugin}/${sk.name}`;
         const url = `${base}/approved/${skillPath(sk.plugin, sk.name)}`;

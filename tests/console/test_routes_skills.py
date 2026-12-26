@@ -5,6 +5,8 @@ Invented cast only; real git in the temporary root."""
 import json
 import os
 import pathlib
+import shutil
+import subprocess
 import tempfile
 
 from cousin_lib import skills
@@ -134,6 +136,94 @@ class TestApproveAndInspect(SkillsRoutesCase):
         self.assertEqual(self.get("/api/cousins/wren/skills/drafts/Bad_Name")[0], 400)
         self.assertEqual(self.get("/api/cousins/nobody/skills")[0], 404)
         self.assertEqual(self.get("/api/cousins/wren/skills/approved/private/x")[0], 404)
+
+
+class TestAMainPastItsApproval(SkillsRoutesCase):
+    def by_hand(self, repo, rel="notes.md", data="by hand\n"):
+        path = skills.repo_dir(self.root, repo)
+        (path / rel).write_text(data)
+        for args in (["add", "-A"], ["commit", "-qm", "by hand"]):
+            subprocess.run(["git", "-C", str(path), *args], check=True)
+
+    def test_system_shows_the_difference_and_approves_that_one(self):
+        self.draft(self.wren)
+        self.serve()
+        self.assertEqual(self.approve("wren")[0], 200)
+        url = "/api/skills/repos/personal"
+        self.assertEqual(self.get(url + "/difference")[0], 409, "nothing to approve")
+        self.by_hand("personal")
+        repo = self.get("/api/skills")[1]["repos"][0]
+        self.assertEqual((repo["trusted"], repo["folders"]), (False, []))
+        status, seen = self.get(url + "/difference")
+        self.assertEqual(status, 200, seen)
+        self.assertIn("+by hand", seen["diff"])
+        self.by_hand("personal", data="again\n")
+        status, body = self.post(url + "/approve", {"diff_sha256": seen["diff_sha256"]})
+        self.assertEqual(status, 409, body)
+        self.assertEqual(self.post(url + "/approve", {})[0], 409)
+        seen = self.get(url + "/difference")[1]
+        status, body = self.post(url + "/approve", {"diff_sha256": seen["diff_sha256"]})
+        self.assertEqual(status, 200, body)
+        self.assertEqual((body["record"]["action"], body["record"]["user"]),
+                         ("approve-main", "_open"))
+        self.assertEqual([f["folder"] for f in self.get("/api/skills")[1]["repos"][0]["folders"]],
+                         ["wren"])
+
+    def test_the_private_one_only_from_a_cousin_that_loads_it(self):
+        self.draft(self.kit, context="private")
+        self.serve()
+        self.assertEqual(self.approve("kit")[0], 200)
+        self.by_hand("private")
+        for url in ("/api/skills/repos/private", "/api/cousins/wren/skills/repos/private"):
+            self.assertEqual(self.get(url + "/difference")[0], 404, url)
+            self.assertEqual(self.post(url + "/approve", {"diff_sha256": "0" * 64})[0], 404, url)
+        url = "/api/cousins/kit/skills/repos/private"
+        seen = self.get(url + "/difference")[1]
+        status, body = self.post(url + "/approve", {"diff_sha256": seen["diff_sha256"]})
+        self.assertEqual(status, 200, body)
+        self.assertEqual([s["name"] for s in self.get("/api/cousins/kit/skills")[1]["loaded"]],
+                         ["board-check"])
+        records = self.root / "data" / "skills" / "private" / "approvals.jsonl"
+        self.assertIn("approve-main", records.read_text())
+
+
+class TestADismissedCousinsSkills(SkillsRoutesCase):
+    def test_they_are_shown_as_left_and_removed_in_one_go(self):
+        for home in (self.wren, self.cousin("otto", operator="Priya", extra=RUNNER)):
+            self.draft(home)
+        self.draft(self.wren, name="commit-gate", scope="shared")
+        self.serve()
+        for slug, name in (("wren", "board-check"), ("otto", "board-check"),
+                           ("wren", "commit-gate")):
+            self.assertEqual(self.approve(slug, name)[0], 200)
+        url = "/api/skills/left/personal/"
+        for folder in ("wren", "otto", "shared"):
+            self.assertEqual(self.get(url + folder + "/removal")[0], 409, folder)
+            self.assertEqual(self.post(url + folder + "/remove", {"diff_sha256": "0" * 64})[0],
+                             409, folder)
+        shutil.rmtree(self.wren)
+        left = {f["folder"]: f["left"] for f in self.get("/api/skills")[1]["repos"][0]["folders"]}
+        self.assertEqual(left, {"otto": False, "shared": False, "wren": True})
+        status, seen = self.get(url + "wren/removal")
+        self.assertEqual(status, 200, seen)
+        self.assertEqual(self.post(url + "wren/remove", {"diff_sha256": "0" * 64})[0], 409)
+        status, body = self.post(url + "wren/remove", {"diff_sha256": seen["diff_sha256"]})
+        self.assertEqual(status, 200, body)
+        self.assertEqual((body["record"]["action"], body["record"]["folder"]), ("remove", "wren"))
+        self.assertEqual([f["folder"] for f in self.get("/api/skills")[1]["repos"][0]["folders"]],
+                         ["otto", "shared"])
+        self.assertEqual(self.get(url + "nobody/removal")[0], 404, "no skills of that name")
+        self.assertEqual(self.get("/api/skills/left/private/nobody/removal")[0], 404)
+        self.assertEqual(self.get(url + "Bad..Slug/removal")[0], 400)
+
+    def test_a_home_that_does_not_load_is_not_dismissed(self):
+        self.draft(self.wren)
+        self.serve()
+        self.assertEqual(self.approve("wren")[0], 200)
+        (self.wren / "cousin.toml").rename(self.wren / "cousin.toml.bak")
+        folder = self.get("/api/skills")[1]["repos"][0]["folders"][0]
+        self.assertEqual((folder["folder"], folder["left"]), ("wren", False))
+        self.assertEqual(self.get("/api/skills/left/personal/wren/removal")[0], 409)
 
 
 class TestPrivacy(SkillsRoutesCase):

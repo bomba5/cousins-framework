@@ -3,6 +3,33 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.38.0 - 2026-12-25
+
+### Added
+
+- **A skills repository past its approval can be approved in the console.** One commit
+  made outside it stopped every skill in the repository, with no way back but by hand.
+  System > skills and the inspector show the commits and their diff, and approve exactly
+  what was shown.
+- **The skills a dismissed cousin leaves can be removed.** System > skills marks the
+  folder and removes it in one go. Until now they showed there with buttons that failed.
+
+### Fixed
+
+- An approval or a removal in the console commits that skill alone. A file somebody had
+  staged by hand in the repository went into the commit and counted as approved.
+- The console approves and removes nothing while another branch is checked out there: the
+  commit landed on that branch, and the record named main.
+- An approval stores exactly the files the diff showed. One that a `.gitignore` names was
+  left out and then deleted with the draft, and a `.gitattributes` could change one.
+- When git refuses the commit of an approval or a removal, nothing in the repository has
+  changed. The files stayed changed and staged. Both are also refused during a merge.
+- A commit made by hand while an approval runs is no longer approved along with it.
+- An approval no longer overwrites what somebody changed by hand in the skill's folder in
+  the repository. It is refused, as a removal already was.
+- A skill loads exactly as it is stored. A `.gitattributes` in the repository could leave
+  a file out, or fill in text the approval never showed.
+
 ## 4.37.0 - 2026-12-25
 
 ### Added

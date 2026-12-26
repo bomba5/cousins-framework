@@ -17,7 +17,8 @@ A record names the console user who acted.
 Privacy: the System routes (GET /api/skills and /api/skills/shared/...)
 never show a cousin that loads the `private` repository, nor its drafts:
 its folder is its name. Its skills show only on its own routes, which the
-inspector uses."""
+inspector uses. A repository whose main moved past its last approval is
+approved as a whole, for the difference shown, on the same two sides."""
 from __future__ import annotations
 
 import json
@@ -142,6 +143,42 @@ def _rebaseline(req, repo, folder, name):
     return {"ok": True, "record": entry}
 
 
+def _system_repo(repo):
+    """A repository the System routes show: never `private`."""
+    if repo not in ("personal", "work"):
+        raise HttpError(404, "no skills repository %s here" % repo)
+    return repo
+
+
+def _loaded_repo(home, repo):
+    try:
+        if repo in skills.cousin_repos(home):
+            return repo
+    except SkillError as err:
+        raise HttpError(400, str(err))
+    raise HttpError(404, "this cousin loads no %s repository" % repo)
+
+
+def _approve_main(req, repo):
+    entry = _call(skills.approve_difference, req.server.root, repo, user=_who(req),
+                  diff_sha=str(req.body.get("diff_sha256") or ""))
+    return {"ok": True, "record": entry, "note": _restart_note("each cousin that loads it")}
+
+
+def _left(server, folder):
+    """Whether a folder's cousin is gone: a dismiss deletes the home, and
+    the cousin's own routes with it. A home that is there but does not load
+    is not gone."""
+    return folder != skills.SHARED and not (Path(server.root) / "cousins" / folder).exists()
+
+
+def _left_folder(server, repo, folder):
+    check_slug(folder)
+    if not _left(server, folder):
+        raise HttpError(409, "%s is not a dismissed cousin's folder" % folder)
+    return _system_repo(repo), folder
+
+
 def _restart_note(scope_text):
     return "loads at the next start of %s; restart it from the inspector to load it now" % scope_text
 
@@ -177,7 +214,8 @@ def register():
                         homes = skills_check.usage_homes(req.server.root, folder)
                         found = [skills_check.annotate(req.server.root, s, homes=homes)
                                  for s in found]
-                        folders.append({"folder": folder, "skills": found})
+                        folders.append({"folder": folder, "skills": found,
+                                        "left": _left(req.server, folder)})
             repos.append(dict(st, folders=folders))
         drafts = []
         for slug, home, cousin_repos in _cousins(req.server):
@@ -196,6 +234,35 @@ def register():
         """Start a staleness run of every approved skill now (read-only,
         rate-limited); its summary shows in GET /api/skills as check_run."""
         return 202, {"ok": True, "pid": _start_check(req.server.root)}
+
+    @router.route("GET", "/api/skills/repos/{repo}/difference")
+    def repo_difference(req, repo):
+        return 200, _call(skills.difference, req.server.root, _system_repo(repo))
+
+    @router.route("POST", "/api/skills/repos/{repo}/approve")
+    def approve_repo(req, repo):
+        return 200, _approve_main(req, _system_repo(repo))
+
+    @router.route("GET", "/api/skills/left/{repo}/{folder}/removal")
+    def left_removal(req, repo, folder):
+        repo, folder = _left_folder(req.server, repo, folder)
+        text, sha = _call(skills.removal_diff, req.server.root, repo, folder)
+        return 200, {"diff": text, "diff_sha256": sha}
+
+    @router.route("POST", "/api/skills/left/{repo}/{folder}/remove")
+    def remove_left(req, repo, folder):
+        repo, folder = _left_folder(req.server, repo, folder)
+        entry = _call(skills.remove_skill, req.server.root, repo, folder, user=_who(req),
+                      diff_sha=str(req.body.get("diff_sha256") or ""))
+        return 200, {"ok": True, "record": entry, "note": "no cousin loaded them"}
+
+    @router.route("GET", "/api/cousins/{slug}/skills/repos/{repo}/difference")
+    def cousin_repo_difference(req, slug, repo):
+        return 200, _call(skills.difference, req.server.root, _loaded_repo(_cousin(req, slug), repo))
+
+    @router.route("POST", "/api/cousins/{slug}/skills/repos/{repo}/approve")
+    def approve_cousin_repo(req, slug, repo):
+        return 200, _approve_main(req, _loaded_repo(_cousin(req, slug), repo))
 
     @router.route("GET", "/api/skills/shared/{name}")
     def show_shared(req, name):

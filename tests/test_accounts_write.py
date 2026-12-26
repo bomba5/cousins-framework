@@ -53,6 +53,18 @@ class Add(WriteCase):
         self.assertEqual(sorted(accounts.load(self.root)), ["fleet", "keyed", "nightly"])
         self.assertEqual(stat.S_IMODE(self.path.stat().st_mode), 0o640)   # mode kept
 
+    def test_an_endpoint_says_whether_its_model_reads_images(self):
+        entry = {"kind": "opencode", "endpoint": "http://127.0.0.1:11434/v1",
+                 "endpoint_model": "m1"}
+        for value in (True, False):
+            acc = accounts.write_entry(self.root, "x", dict(entry, endpoint_images=value))
+            self.assertIs(acc.endpoint_images, value)
+            self.assertIs(tomllib.loads(self.text())["accounts"]["x"]["endpoint_images"], value)
+        with self.assertRaisesRegex(accounts.AccountsError, "endpoint_images must be true or false"):
+            accounts.write_entry(self.root, "x", dict(entry, endpoint_images="yes"))
+        with self.assertRaisesRegex(accounts.AccountsError, "endpoint_context must be"):
+            accounts.write_entry(self.root, "x", dict(entry, endpoint_context=True))
+
     def test_creates_the_file_when_there_is_none(self):
         accounts.write_entry(self.root, "fleet", {"kind": "claude-login"}, expect="absent")
         self.assertEqual(tomllib.loads(self.text()),

@@ -72,9 +72,9 @@ class Describe(_Case):
         s = d["settings"]
         self.assertEqual(d["lane"], "opencode")
         for key in ("model", "small_model", "shell_env", "opencode_bin",
-                    "opencode_models_fetch", "rollover_at_percent", "reply_gate"):
+                    "opencode_models_fetch", "rollover_at_percent", "reply_gate", "effort"):
             self.assertIn(key, s, key)
-        for key in ("effort", "sessions"):
+        for key in ("thinking_display", "sessions"):
             self.assertNotIn(key, s, key)
         self.assertTrue(s["opencode_bin"]["readonly"])
         self.assertEqual(s["account"]["choices"], ["box", "oc"])
@@ -245,7 +245,7 @@ class Validate(_Case):
         self.assertIn("read-only", self.refused(home, {"runner": "fake"}, "runner"))
         oc = self.cousin('runner = "opencode"\naccount = "oc"\nmodel = "openai/gpt-5"\n',
                          slug="owl")
-        self.assertIn("sdk", self.refused(oc, {"effort": "high"}, "effort"))
+        self.assertIn("sdk", self.refused(oc, {"thinking_display": "omitted"}, "thinking_display"))
         self.assertIn("read-only", self.refused(oc, {"opencode_bin": "/bin/sh"}, "opencode_bin"))
 
     def test_the_opencode_lane_models_and_shell(self):
@@ -388,7 +388,8 @@ class CheckNew(_Case):
 
     def test_lane_keys_follow_the_kinds(self):
         self.assertIn("effort", agent_settings.lane_keys("sdk"))
-        self.assertNotIn("effort", agent_settings.lane_keys("opencode"))
+        self.assertIn("effort", agent_settings.lane_keys("opencode"))
+        self.assertNotIn("effort", agent_settings.lane_keys("fake"))
         self.assertEqual(agent_settings.lane_keys("tmux-legacy"), [])
 
 

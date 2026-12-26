@@ -10,9 +10,11 @@ const ACCOUNT_FIELD_HINTS = {
   endpoint: "a local OpenAI-compatible base URL, e.g. http://127.0.0.1:11434/v1 (no credentials in it)",
   endpoint_model: "the model id the endpoint serves",
   endpoint_context: "the model's context window, in tokens (optional)",
-  endpoint_output: "its output bound, in tokens, below the context (optional)"
+  endpoint_output: "its output bound, in tokens, below the context (optional)",
+  endpoint_images: "the model reads images (off: it gets their names only)"
 };
 const ACCOUNT_INT_FIELDS = ["endpoint_context", "endpoint_output"];
+const ACCOUNT_BOOL_FIELDS = ["endpoint_images"];
 function accountOpKey(name) {
   return ACCOUNT_OP_PREFIX + name;
 }
@@ -254,6 +256,7 @@ function accountEntryFrom(kind, values) {
     if (!text) continue;
     if (key === "providers") entry.providers = text.split(",").map((s) => s.trim()).filter(Boolean);
     else if (ACCOUNT_INT_FIELDS.includes(key)) entry[key] = Number(text);
+    else if (ACCOUNT_BOOL_FIELDS.includes(key)) entry[key] = text === "true";
     else entry[key] = text;
   }
   return entry;
@@ -304,7 +307,14 @@ function AccountForm({ initial, kinds, fields, onClose, onSaved }) {
       onChange: (e) => setName(e.target.value.toLowerCase()),
       placeholder: "fleet"
     }
-  )), /* @__PURE__ */ React.createElement(FormField, { label: "kind", hint: "claude kinds run on sdk and fake, opencode on opencode, openrouter on both (one OpenRouter key)" }, /* @__PURE__ */ React.createElement("select", { className: "sel", value: kind, onChange: (e) => setKind(e.target.value) }, kinds.map((k) => /* @__PURE__ */ React.createElement("option", { key: k, value: k }, k))))), keys.map((k) => /* @__PURE__ */ React.createElement("div", { key: k, style: { marginTop: 12 } }, /* @__PURE__ */ React.createElement(FormField, { label: k, hint: ACCOUNT_FIELD_HINTS[k] || "" }, /* @__PURE__ */ React.createElement(
+  )), /* @__PURE__ */ React.createElement(FormField, { label: "kind", hint: "claude kinds run on sdk and fake, opencode on opencode, openrouter on both (one OpenRouter key)" }, /* @__PURE__ */ React.createElement("select", { className: "sel", value: kind, onChange: (e) => setKind(e.target.value) }, kinds.map((k) => /* @__PURE__ */ React.createElement("option", { key: k, value: k }, k))))), keys.map((k) => /* @__PURE__ */ React.createElement("div", { key: k, style: { marginTop: 12 } }, /* @__PURE__ */ React.createElement(FormField, { label: k, hint: ACCOUNT_FIELD_HINTS[k] || "" }, ACCOUNT_BOOL_FIELDS.includes(k) ? /* @__PURE__ */ React.createElement(
+    "input",
+    {
+      type: "checkbox",
+      checked: String(values[k]) === "true",
+      onChange: (e) => setValues({ ...values, [k]: e.target.checked ? "true" : "" })
+    }
+  ) : /* @__PURE__ */ React.createElement(
     "input",
     {
       className: "txt",

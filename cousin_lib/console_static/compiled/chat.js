@@ -2011,6 +2011,8 @@ const RP_SYSTEM_LINES = {
   drained: (p) => ["rp-dim", "drained · " + (Array.isArray(p.messages) ? p.messages.length : p.messages || 0) + " messages"],
   resync_skipped: (p) => ["rp-dim", "resync skipped" + (p.why ? " · " + p.why : "")],
   opencode_leftover: (p) => ["rp-roll", "leftover opencode killed · " + (p.pids || []).length + " process" + ((p.pids || []).length === 1 ? "" : "es")],
+  pictures_left_out: (p) => ["rp-warn", (p.again === false ? "pictures left out of an earlier message: " : "sending pictures failed, sent again without them: ") + p.error],
+  effort_off: (p) => ["rp-dim", "effort " + p.effort + " not sent: " + p.model + ((p.has || []).length ? " has " + p.has.join(", ") : " has none")],
   pressure_off: (p) => ["rp-dim", "context pressure off" + (p.why ? " · " + rpCut(p.why, 140) : "")],
   event_gap: (p) => ["rp-dim", "event stream gap" + (p.settled ? " · settled" : "")],
   adopt_refused: (p) => ["rp-warn", "pane not adopted" + (p.reason || p.detail || p.why ? " · " + rpCut(p.reason || p.detail || p.why, 140) : "")],
@@ -2474,6 +2476,7 @@ function rpTurnHead(turn) {
   }
   return { head: rpCut(head, 90), title, snippet: rpCut(rest.replace(/\s+/g, " ").trim(), 110), full: src };
 }
+const RP_LIVE_STATES = ["running", "waiting_permission", "rate_limited"];
 function RunnerPaneView({ cousin, onClose, chatUser, chatHidden }) {
   const slug = cousin && cousin.slug;
   const runner = cousin && cousin.runner || {};
@@ -2636,7 +2639,7 @@ function RunnerPaneView({ cousin, onClose, chatUser, chatHidden }) {
       className: "btn rp-interrupt",
       onClick: interrupt,
       title: "interrupt the running turn",
-      disabled: !live.alive || live.state !== "running" && live.state !== "waiting_permission"
+      disabled: !live.alive || !RP_LIVE_STATES.includes(live.state)
     },
     "interrupt"
   ))));

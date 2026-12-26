@@ -484,9 +484,14 @@ class OpencodeClient:
     def create_session(self, title=None):
         return self.request("POST", "/session", {"title": title} if title else {})
 
-    def prompt_async(self, session_id, text, *, system=None, model=None, agent=None):
-        """Queue one text prompt; 204, the turn itself arrives on /event."""
-        body = {"parts": [{"type": "text", "text": text}]}
+    def prompt_async(self, session_id, text, *, system=None, model=None, agent=None,
+                     files=(), variant=None):
+        """Queue one prompt, its text and any `file` parts; 204, the turn
+        itself arrives on /event. `variant` is the model's effort; opencode
+        ignores one the model does not list."""
+        body = {"parts": [{"type": "text", "text": text}, *files]}
+        if variant is not None:
+            body["variant"] = variant
         if system is not None:
             body["system"] = system
         if model is not None:
@@ -505,6 +510,14 @@ class OpencodeClient:
 
     def messages(self, session_id):
         return self.request("GET", "/session/%s/message" % quote(session_id, safe=""))
+
+    def delete_message(self, session_id, message_id):
+        return self.request("DELETE", "/session/%s/message/%s"
+                            % (quote(session_id, safe=""), quote(message_id, safe="")))
+
+    def delete_part(self, session_id, message_id, part_id):
+        return self.request("DELETE", "/session/%s/message/%s/part/%s" % tuple(
+            quote(x, safe="") for x in (session_id, message_id, part_id)))
 
     def reply_permission(self, request_id, reply, message=None):
         body = {"reply": reply}

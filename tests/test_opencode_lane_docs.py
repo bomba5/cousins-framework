@@ -56,7 +56,7 @@ class TestOpencodeLaneDocs(unittest.TestCase):
         self.has('`runner = "opencode"`', sessions, "configuration.md, [agent.sessions]")
         gaps = _section(self.read("docs/reference/runners.md"), "## Known gaps")
         for needle in ("apply_patch", "--check-auth --validate",
-                       "Image attachments", "cousin-spawn --runner opencode"):
+                       "A usage limit is read from the provider", "cousin-spawn --runner opencode"):
             self.has(needle, gaps, "runners.md, Known gaps")
         # usage is recorded on this lane since 2.5.0: no longer a known gap
         self.assertNotIn("usage records", gaps)

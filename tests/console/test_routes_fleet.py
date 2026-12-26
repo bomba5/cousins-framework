@@ -756,7 +756,7 @@ class TestModelAndEffort(ConsoleCase):
         self.assertTrue(body["restart_required"])
         self.assertIn("cousins-refresh", [k for k, _ in seen])
 
-    def test_an_opencode_cousins_model_takes_the_lanes_checks_and_no_effort(self):
+    def test_an_opencode_cousins_model_takes_the_lanes_checks(self):
         (self.root / "config" / "accounts.toml").write_text(
             '[accounts.oc]\nkind = "opencode"\nproviders = ["openai"]\n')
         home = self.cousin("wren", extra='\n[agent]\nrunner = "opencode"\naccount = "oc"\n'
@@ -772,10 +772,9 @@ class TestModelAndEffort(ConsoleCase):
             self.assertEqual(status, 400, (bad, body))
             self.assertIn(needle, body["error"])
         status, body = self.post("/api/cousins/wren/effort", {"effort": "high"})
-        self.assertEqual(status, 400, body)
-        self.assertIn("sdk", body["error"])
-        self.assertEqual(tomllib.loads((home / "cousin.toml").read_text())["agent"]["model"],
-                         "openai/gpt-5")
+        self.assertEqual(status, 200, body)
+        agent = tomllib.loads((home / "cousin.toml").read_text())["agent"]
+        self.assertEqual((agent["model"], agent["effort"]), ("openai/gpt-5", "high"))
 
     def test_spawn_options_without_a_harness_file(self):
         from cousin_lib.config import DEFAULT_MODELS, EFFORT_LEVELS

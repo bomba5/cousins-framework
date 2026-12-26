@@ -32,7 +32,7 @@ idle.
 | `idle` | no turn is running; the next row is claimed at once | `running`, `rate_limited`, `rolling_over`, `errored`, `stopped` |
 | `running` | a turn is running | `idle`, `waiting_permission`, `rate_limited`, `rolling_over`, `errored`, `stopped` |
 | `waiting_permission` | a tool call waits for you (`sdk` kind): a `policy.toml` `ask` [approval](../decisions.md#approvals) is open, or the agent CLI asked for a permission. For an approval the state stays here until the last open one is answered, times out or is cancelled; the turn's idle timeout does not run and chat waits. Otherwise it is `running` again at the CLI's next message | `running`, `idle`, `errored`, `stopped` |
-| `rate_limited` | the account hit its usage limit; the runner claims nothing until the limit's reset time, then goes `idle`. Queued rows wait, none is lost (`sdk` and `tmux`; opencode retries on its own). On `sdk` it says so also when the limit was met between turns, by background work or by a handoff, and an interrupt still stops background work that runs meanwhile. On `sdk` the first cousin the limit stops says so once in its chat with the operator, with the reset time, and the overview names who waits. A limit of a fallback model alone does not hold the [rollover](../glossary.md#rollover) off that model ([ceremony](../ceremony.md#rollover-and-the-daily-flip)) | `running`, `idle`, `errored`, `stopped` |
+| `rate_limited` | the account hit its usage limit; the runner claims nothing until the limit's reset time, then goes `idle`. Queued rows wait, none is lost (`sdk` and `tmux`). On `opencode` the turn stays open: opencode asks the provider again by itself, at the time the state's detail names, and the turn then goes on. On `sdk` it says so also when the limit was met between turns, by background work or by a handoff, and an interrupt still stops background work that runs meanwhile. On `sdk` the first cousin the limit stops says so once in its chat with the operator, with the reset time, and the overview names who waits. A limit of a fallback model alone does not hold the [rollover](../glossary.md#rollover) off that model ([ceremony](../ceremony.md#rollover-and-the-daily-flip)) | `running`, `idle`, `errored`, `stopped` |
 | `rolling_over` | the cousin is handing off to a new session (context pressure, the daily flip or an explicit flip); rows wait for it | `idle`, `errored`, `stopped` |
 | `errored` | a turn or the connection failed. After a turn's failure the runner recovers to `idle` and runs the next row. When the account needs a login it stays `errored` and waits for one (`cousin-chat list` says LOGIN REQUIRED); when it cannot connect, `cousin-runner` exits and the [supervisor](../glossary.md#supervisor) restarts it | `idle`, `stopped` |
 | `stopped` | the runner was stopped; nothing leaves this state, a start is a new runner | none |
@@ -481,8 +481,6 @@ none is a contract item:
   `extract.mine_turn`, the per-turn memory proposal and the review gate's
   per-turn check read or run beside the SDK's session store; opencode keeps
   its transcript in its own database in the account's data dir.
-- **Image attachments are sent as names** (`[image: <name>]` in the text),
-  not as image parts.
 - **`cousin-runner --check-auth --validate` is refused** for an `opencode`
   account (exit 2); `--check-auth` alone reports whether `auth.json` holds
   every provider the account names.
@@ -497,8 +495,12 @@ none is a contract item:
 - **No side sessions** (`[agent.sessions]` with `"own"` is refused).
 - **No background task events:** the `task_*` `system` events and the
   pane's bg tasks list are the SDK lane's; a subagent here is a job.
-- **No `rate_limited` state:** opencode retries a rate-limited provider
-  itself; its retry shows as a `system` event.
+- **A usage limit is read from the provider's words.** opencode passes on the
+  message of a refusal, not its status, so `rate_limited` is a message that
+  names a rate limit, a quota or too many requests. A limit in other words
+  ("Provider returned error") is waited out just the same, in the state
+  `running` and with a `system` event alone. The operator gets no line about
+  either in the chat.
 - **A local endpoint model has no context limit** unless its account sets
   `endpoint_context`: without it opencode's own compaction never happens, and
   the runner's context-pressure [rollover](../glossary.md#rollover) only at
@@ -506,8 +508,7 @@ none is a contract item:
 - **`cousin-spawn --runner opencode` has no default model:** `--model
   <provider>/<model>` is required, and so is an `opencode` account
   (`--account`). Spawn checks both, and the model against the account's
-  providers, before it writes anything, and refuses (exit 2) without them;
-  `--effort` is refused too (this kind reads no effort).
+  providers, before it writes anything, and refuses (exit 2) without them.
 - **Log in while the cousin is stopped.** `cousin-account login --provider`
   writes `auth.json` atomically but takes no lock against a running
   `opencode serve` refreshing an OAuth token in the same file.

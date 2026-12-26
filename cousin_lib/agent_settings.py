@@ -56,7 +56,9 @@ SCHEMA = {
                    "hint": "the supervisor starts this runner with itself"},
     "model": {"type": "model", "lanes": ("sdk", "opencode", "tmux", "embedded"),
               "hint": "sdk, tmux: a model name; opencode: \"<provider>/<model>\""},
-    "effort": {"type": "effort", "lanes": ("sdk", "tmux", "embedded")},
+    "effort": {"type": "effort", "lanes": ("sdk", "opencode", "tmux", "embedded"),
+               "hint": "how much the model thinks; on opencode only a level the model has"
+                       " is sent"},
     "rollover_at_percent": {"type": "percent", "lanes": ("sdk", "opencode", "embedded"),
                             "min": 1, "max": 100,
                             "hint": "context use at which the session rolls over, in"

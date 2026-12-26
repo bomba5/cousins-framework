@@ -255,6 +255,25 @@ class TestPressure(OpencodeCase):
         self.assertEqual(off[0]["model"], "local/m1")
         self.assertEqual(r.inbox.open_rows("flip"), [])
 
+    def test_a_model_list_that_did_not_come_is_not_no_limit(self):
+        """The next turn asks again, and finds the limit."""
+        real, asked = OpencodeRunner._model_info, []
+
+        def info(runner):
+            asked.append(1)
+            return None if len(asked) == 1 else real(runner)
+        with mock.patch.object(OpencodeRunner, "_model_info", info):
+            r = self.started(self.runner(factory=Factory(providers=LIMITED)))
+            g0 = boot.read_generation(r.home)
+            a = r.enqueue(_op("one"))
+            self.assertTrue(_wait(lambda: self.outcome(r, a) == "delivered"))
+            self.assertTrue(_wait(lambda: r.state() == "idle"))
+            self.assertEqual(r.inbox.open_rows("flip"), [])
+            r.enqueue(_op("two"))
+            self.assertTrue(_wait(lambda: boot.read_generation(r.home) == g0 + 1, 10))
+        self.assertEqual([p for p in self.payloads(r, "system")
+                          if p.get("subtype") == "pressure_off"], [])
+
     def test_a_limit_in_tokens_needs_no_context_limit_from_opencode(self):
         """Each answer of the fake holds 14 tokens."""
         r = self.started(self.runner(home=self.home(extra="rollover_at_tokens = 14\n")))

@@ -29,8 +29,10 @@ const ACCOUNT_FIELD_HINTS = {
   endpoint_model: "the model id the endpoint serves",
   endpoint_context: "the model's context window, in tokens (optional)",
   endpoint_output: "its output bound, in tokens, below the context (optional)",
+  endpoint_images: "the model reads images (off: it gets their names only)",
 };
 const ACCOUNT_INT_FIELDS = ["endpoint_context", "endpoint_output"];
+const ACCOUNT_BOOL_FIELDS = ["endpoint_images"];
 
 function accountOpKey(name) { return ACCOUNT_OP_PREFIX + name; }
 
@@ -305,6 +307,7 @@ function accountEntryFrom(kind, values) {
     if (!text) continue;
     if (key === "providers") entry.providers = text.split(",").map(s => s.trim()).filter(Boolean);
     else if (ACCOUNT_INT_FIELDS.includes(key)) entry[key] = Number(text);
+    else if (ACCOUNT_BOOL_FIELDS.includes(key)) entry[key] = text === "true";
     else entry[key] = text;
   }
   return entry;
@@ -365,8 +368,13 @@ function AccountForm({ initial, kinds, fields, onClose, onSaved }) {
           {keys.map(k => (
             <div key={k} style={{ marginTop: 12 }}>
               <FormField label={k} hint={ACCOUNT_FIELD_HINTS[k] || ""}>
-                <input className="txt" value={values[k] || ""} type={ACCOUNT_INT_FIELDS.includes(k) ? "number" : "text"}
-                       onChange={e => setValues({ ...values, [k]: e.target.value })} />
+                {ACCOUNT_BOOL_FIELDS.includes(k) ? (
+                  <input type="checkbox" checked={String(values[k]) === "true"}
+                         onChange={e => setValues({ ...values, [k]: e.target.checked ? "true" : "" })} />
+                ) : (
+                  <input className="txt" value={values[k] || ""} type={ACCOUNT_INT_FIELDS.includes(k) ? "number" : "text"}
+                         onChange={e => setValues({ ...values, [k]: e.target.value })} />
+                )}
               </FormField>
             </div>
           ))}

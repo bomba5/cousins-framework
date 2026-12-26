@@ -2,6 +2,7 @@
 the server's environment (an allowlist), the bridge guard, the MCP check,
 and turns: events, fold, a peer held, interrupt with requeue, the doubled
 idle, auth, a reconnect's gap, stop. Never the opencode binary."""
+import base64
 import http.client
 import json
 import os
@@ -22,7 +23,7 @@ from urllib.parse import urlsplit
 
 from cousin_lib import accounts
 from cousin_lib.delivery import Item
-from cousin_lib.runner import hooks, opencode, opencode_http
+from cousin_lib.runner import envelope, hooks, opencode, opencode_http
 from cousin_lib.runner.base import RunnerError
 from cousin_lib.runner.opencode import OpencodeRunner
 from cousin_lib.runner.opencode_http import OpencodeServer
@@ -245,6 +246,224 @@ class OpencodeCase(HermeticCase):
         self.assertTrue(_wait(lambda: any(e.get("echo_of") == receipt.inbox_id
                                           for e in self.payloads(r, "user"))))
         self.factory.fake.release()
+
+
+class TestPromptParts(OpencodeCase):
+    """What a prompt carries beside its text: the row's images, the effort."""
+    PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 16
+
+    def model(self, **kw):
+        return [{"id": "local", "models": {"m1": kw}}]
+
+    def test_an_image_is_sent_as_a_file_part_beside_its_name(self):
+        r = self.started(self.runner([[("text", "seen")]]))
+        shot, notes = self.root / "shot.png", self.root / "notes.txt"
+        shot.write_bytes(self.PNG)
+        notes.write_text("x")
+        a = r.enqueue(Item("operator:priya", "chat", "look", sender="Priya",
+                           attachments=(str(shot), str(notes), str(self.root / "gone.png"))))
+        self.assertTrue(_wait(lambda: self.settled(r, a) == "delivered"))
+        text, *files = self.prompts()[0]["body"]["parts"]
+        self.assertTrue(text["text"].endswith(
+            "[image: shot.png]\n[attachment: notes.txt]\n[attachment: gone.png]"), text)
+        self.assertEqual([(f["type"], f["mime"], f["filename"]) for f in files],
+                         [("file", "image/png", "shot.png")])
+        self.assertEqual(base64.b64decode(files[0]["url"].split("base64,", 1)[1]), self.PNG)
+
+    def test_an_image_too_large_to_inline_goes_by_its_path_alone(self):
+        r = self.started(self.runner([[("text", "ok")]]))
+        big = self.root / "big.png"
+        big.write_bytes(self.PNG)
+        with mock.patch.object(envelope, "INLINE_IMAGE_MAX_BYTES", 8):
+            a = r.enqueue(Item("operator:priya", "chat", "look", sender="Priya",
+                               attachments=(str(big),)))
+            self.assertTrue(_wait(lambda: self.settled(r, a) == "delivered"))
+        parts = self.prompts()[0]["body"]["parts"]
+        self.assertEqual(len(parts), 1)
+        self.assertIn("Read %s" % big, parts[0]["text"])
+
+    def shot(self, r, text="look"):
+        path = self.root / "shot.png"
+        path.write_bytes(self.PNG)
+        return r.enqueue(Item("operator:priya", "chat", text, sender="Priya",
+                              attachments=(str(path),)))
+
+    def stored(self, r):
+        """Each user message opencode holds: its last line, and whether it has a picture."""
+        return [(m["parts"][0]["text"].rpartition("\n")[2], len(m["parts"]) > 1)
+                for m in self.factory.fake._messages[r.opencode_session]
+                if m["info"]["role"] == "user"]
+
+    NO_IMAGE = "[You do not see the pictures: sending them failed. APIError: this model takes no images]"
+    BROKEN = "[You do not see the pictures: sending them failed." \
+             " UnknownError: ImageDecodeError: Image could not be decoded]"
+
+    def test_a_message_whose_picture_is_refused_goes_again_without_it(self):
+        r = self.started(self.runner([[("NO_IMAGES",)], [("NO_IMAGES",), ("text", "words only")]]))
+        a = self.shot(r)
+        self.assertTrue(_wait(lambda: self.settled(r, a) == "delivered"))
+        first, second = [p["body"]["parts"] for p in self.prompts()]
+        self.assertEqual([p["type"] for p in first], ["text", "file"])
+        self.assertEqual([p["type"] for p in second], ["text"])
+        self.assertTrue(second[0]["text"].endswith("[image: shot.png]\n" + self.NO_IMAGE))
+        self.assertEqual(self.stored(r), [(self.NO_IMAGE, False)])
+        self.assertEqual([(p["requeued"], p["inbox_ids"]) for p in self.payloads(r, "result")],
+                         [([a.inbox_id], []), ([], [a.inbox_id])])
+
+    def test_a_message_that_waited_beside_it_goes_again_too(self):
+        r = self.started(self.runner([[("HOLD",), ("NO_IMAGES",)], [("NO_IMAGES",), ("text", "one")],
+                                      [("NO_IMAGES",), ("text", "two")]]))
+        a = r.enqueue(_op("words"))
+        self.assertTrue(_wait(lambda: self.payloads(r, "user")))
+        b = self.shot(r)
+        self.release_once_queued(r, b)
+        self.assertTrue(_wait(lambda: self.settled(r, a) == self.settled(r, b) == "delivered"))
+        self.assertEqual(sorted(self.stored(r)), sorted([("words", False), (self.NO_IMAGE, False)]))
+
+    def test_what_the_model_already_acted_on_is_not_run_again(self):
+        r = self.started(self.runner([
+            [("tool", "bash", {"command": "date"}, "now"), ("HOLD",), ("NO_IMAGES",)],
+            [("NO_IMAGES",), ("text", "two")]]))
+        a = r.enqueue(_op("run it"))
+        self.assertTrue(_wait(lambda: self.payloads(r, "tool_result")))
+        b = self.shot(r)
+        self.release_once_queued(r, b)
+        self.assertTrue(_wait(lambda: self.settled(r, b) == "delivered"))
+        self.assertEqual(self.outcome(r, a), "failed")
+        self.assertEqual(self.stored(r), [("run it", False), (self.NO_IMAGE, False)])
+
+    def test_a_picture_an_earlier_turn_left_fails_no_later_message(self):
+        """An interrupt before the provider was asked leaves it in the session."""
+        r = self.started(self.runner([[("HANG",)], [("NO_IMAGES",)], [("NO_IMAGES",), ("text", "ok")]]))
+        a = self.shot(r)
+        self.assertTrue(_wait(lambda: self.payloads(r, "user")))
+        r.interrupt()
+        self.assertTrue(_wait(lambda: self.settled(r, a) == "delivered"))
+        self.assertEqual([picture for _, picture in self.stored(r)], [True])
+        b = r.enqueue(_op("hello"))
+        self.assertTrue(_wait(lambda: self.settled(r, b) == "delivered"))
+        # its words stay, and the stream says what went
+        self.assertEqual(self.stored(r), [("[image: shot.png]", False), ("hello", False)])
+        self.assertEqual([(p["again"], p["error"]) for p in self.payloads(r, "system")
+                          if p["subtype"] == "pictures_left_out"],
+                         [(False, "APIError: this model takes no images")])
+
+    def broken(self, r):
+        path = self.root / "broken.png"
+        path.write_bytes(b"not a picture")
+        return r.enqueue(Item("operator:priya", "chat", "see", sender="Priya",
+                              attachments=(str(path),)))
+
+    def test_a_picture_opencode_cannot_decode_costs_nobody_a_turn(self):
+        r = self.started(self.runner([[("HOLD",), ("text", "one")], [("text", "two")],
+                                      [("text", "three")]]))
+        a = r.enqueue(_op("words"))
+        self.assertTrue(_wait(lambda: self.payloads(r, "user")))
+        b = self.broken(r)
+        self.release_once_queued(r, b)
+        self.assertTrue(_wait(lambda: self.settled(r, a) == self.settled(r, b) == "delivered"))
+        c = self.broken(r)                          # and alone in its run
+        self.assertTrue(_wait(lambda: self.settled(r, c) == "delivered"))
+        self.assertEqual(self.stored(r), [("words", False), (self.BROKEN, False), (self.BROKEN, False)])
+
+    def test_two_of_them_close_together_are_both_answered(self):
+        """The first one's error is settled at once: waited for, it would be
+        taken for the second one's, and the second's own be lost."""
+        r = self.started(self.runner([[("text", "one")], [("text", "two")]]))
+        a = self.broken(r)
+        self.assertTrue(_wait(lambda: self.prompts()))
+        b = self.broken(r)
+        self.assertTrue(_wait(lambda: self.settled(r, a) == self.settled(r, b) == "delivered"))
+        self.assertEqual(self.stored(r), [(self.BROKEN, False)] * 2)
+
+    def test_it_goes_again_once(self):
+        r = self.started(self.runner([[("FAIL", "APIError", "down")], [("FAIL", "APIError", "down")]]))
+        a = self.shot(r)
+        self.assertTrue(_wait(lambda: self.settled(r, a) == "failed"))
+        self.assertEqual(len(self.prompts()), 2)
+
+    def test_a_turn_that_did_something_is_not_run_again(self):
+        r = self.started(self.runner([[("tool", "bash", {"command": "date"}, "now"),
+                                       ("FAIL", "APIError", "down")]]))
+        a = self.shot(r)
+        self.assertTrue(_wait(lambda: self.settled(r, a) == "failed"))
+        self.assertEqual(len(self.prompts()), 1)
+
+    def test_the_effort_is_the_prompts_variant(self):
+        r = self.started(self.runner(home=self.home(extra='effort = "high"\n'), factory=Factory(
+            [[("text", "ok")]], providers=self.model(variants={"low": {}, "high": {}}))))
+        a = r.enqueue(_op("think"))
+        self.assertTrue(_wait(lambda: self.settled(r, a) == "delivered"))
+        self.assertEqual(self.prompts()[0]["body"]["variant"], "high")
+
+    def test_an_effort_the_model_has_not_is_said_and_not_sent(self):
+        """opencode drops a variant it does not know without a word."""
+        r = self.started(self.runner(home=self.home(extra='effort = "max"\n'), factory=Factory(
+            [[("text", "ok")]], providers=self.model(variants={"low": {}, "high": {}}))))
+        a = r.enqueue(_op("think"))
+        self.assertTrue(_wait(lambda: self.settled(r, a) == "delivered"))
+        self.assertNotIn("variant", self.prompts()[0]["body"])
+        self.assertEqual([p for p in self.payloads(r, "system") if p["subtype"] == "effort_off"],
+                         [{"subtype": "effort_off", "effort": "max", "model": "local/m1",
+                           "has": ["high", "low"]}])
+
+    def test_a_model_list_that_did_not_come_is_asked_for_again(self):
+        real, asked = OpencodeRunner._model_info, []
+
+        def info(runner):
+            asked.append(1)
+            return None if len(asked) == 1 else real(runner)
+        with mock.patch.object(OpencodeRunner, "_model_info", info):
+            r = self.started(self.runner(home=self.home(extra='effort = "max"\n'), factory=Factory(
+                [[("text", "ok")]], providers=self.model(variants={"high": {}}))))
+            self.assertEqual(r._variant, "max")
+            a = r.enqueue(_op("think"))
+            self.assertTrue(_wait(lambda: self.settled(r, a) == "delivered"))
+        self.assertNotIn("variant", self.prompts()[0]["body"])
+        self.assertEqual([p["has"] for p in self.payloads(r, "system")
+                          if p["subtype"] == "effort_off"], [["high"]])
+
+    def test_an_effort_that_is_none_stops_the_start(self):
+        with self.assertRaisesRegex(RunnerError, "effort must be one of"):
+            self.runner(home=self.home(extra='effort = "ultra"\n'))
+
+
+class TestUsageLimit(OpencodeCase):
+    """opencode waits out a provider's refusal inside the turn."""
+
+    def states(self, r):
+        return [p["to"] for p in self.payloads(r, "state")]
+
+    def test_a_usage_limit_is_rate_limited_until_opencode_asks_again(self):
+        r = self.started(self.runner([[("RETRY", 0.6, "Rate limit reached for m1"),
+                                       ("text", "back")]]))
+        a = r.enqueue(_op("hello"))
+        self.assertTrue(_wait(lambda: r.state() == "rate_limited"))
+        self.assertIsNone(self.outcome(r, a))
+        self.assertTrue(_wait(lambda: self.settled(r, a) == "delivered"))
+        self.assertTrue(_wait(lambda: r.state() == "idle"))
+        self.assertEqual(self.states(r)[-4:], ["running", "rate_limited", "running", "idle"])
+
+    def test_a_fault_of_the_provider_is_not_a_usage_limit(self):
+        r = self.started(self.runner([[("RETRY", 0.2, "Provider is overloaded"), ("text", "back")]]))
+        a = r.enqueue(_op("hello"))
+        self.assertTrue(_wait(lambda: self.settled(r, a) == "delivered"))
+        self.assertNotIn("rate_limited", self.states(r))
+
+    def test_the_wait_is_no_stalled_stream(self):
+        r = self.started(self.runner([[("RETRY", 1.5, "quota exceeded"), ("text", "back")]],
+                                     idle_timeout_s=0.7))
+        a = r.enqueue(_op("hello"))
+        self.assertTrue(_wait(lambda: self.settled(r, a) is not None))
+        self.assertEqual(self.outcome(r, a), "delivered")
+
+    def test_an_interrupt_ends_the_wait(self):
+        r = self.started(self.runner([[("RETRY", 30, "Too Many Requests"), ("text", "never")]]))
+        a = r.enqueue(_op("hello"))
+        self.assertTrue(_wait(lambda: r.state() == "rate_limited"))
+        self.assertTrue(r.interrupt())
+        self.assertTrue(_wait(lambda: self.settled(r, a) == "delivered"))
+        self.assertTrue(_wait(lambda: r.state() == "idle"))
 
 
 class TestConfig(OpencodeCase):

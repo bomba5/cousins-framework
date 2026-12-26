@@ -7,6 +7,7 @@ import unittest
 
 from cousin_lib import accounts
 from cousin_lib.runner.opencode import OpencodeRunner
+from cousin_lib.runner.opencode_sessions import OpencodeSessions
 from tests._hermetic import HermeticCase
 from tests.runner.contract.suite import RunnerContract
 from tests.runner.test_opencode import Factory
@@ -38,8 +39,19 @@ class TestOpencodeRunnerContract(RunnerContract, HermeticCase):
         account = accounts.Account("lab", "opencode", None, None,
                                    data_dir=home.parent.parent / ".secrets" / "accounts"
                                    / "lab.opencode", endpoint=ENDPOINT, endpoint_model="m1")
-        return OpencodeRunner(home, account=account,
-                              server_factory=Factory(_scripts(slow, fail_first)))
+        return self.build(home, account, Factory(_scripts(slow, fail_first)))
+
+    def build(self, home, account, factory):
+        return OpencodeRunner(home, account=account, server_factory=factory)
+
+
+class TestOpencodeSessionsContract(TestOpencodeRunnerContract):
+    """The same, answered by a primary with a person side session (no item
+    uses a person thread, so every one is the primary's)."""
+
+    def build(self, home, account, factory):
+        return OpencodeSessions(home, kinds=("person",), account=account,
+                                factories={"primary": factory, "person": Factory()})
 
 
 if __name__ == "__main__":

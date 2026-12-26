@@ -295,7 +295,7 @@ def runner_for(home, *, kind=None):
     if kind == "fake":
         if side:
             raise RunnerError("[agent.sessions] maps %s to \"own\", but side sessions need"
-                              " runner = \"sdk\"" % ", ".join(side))
+                              " runner = \"sdk\" or \"opencode\"" % ", ".join(side))
         try:
             # the lanes do not mix for the fake either (an opencode account's
             # data dir never reaches another runner); no preflight: it runs no model
@@ -332,7 +332,7 @@ def runner_for(home, *, kind=None):
     if kind == "tmux":
         if side:
             raise RunnerError("[agent.sessions] maps %s to \"own\", but side sessions need"
-                              " runner = \"sdk\"" % ", ".join(side))
+                              " runner = \"sdk\" or \"opencode\"" % ", ".join(side))
         if account.kind in ("claude-token", "anthropic-key", "openrouter"):
             raise RunnerError("the tmux kind runs on a subscription login (host or a"
                               " claude-login account); %s accounts are refused until a"
@@ -350,18 +350,18 @@ def runner_for(home, *, kind=None):
     if kind == "embedded":
         if side:
             raise RunnerError("[agent.sessions] maps %s to \"own\", but side sessions need"
-                              " runner = \"sdk\"" % ", ".join(side))
+                              " runner = \"sdk\" or \"opencode\"" % ", ".join(side))
         # no preflight: the model and its login are the app's
         from cousin_lib.runner.embedded import EmbeddedRunner
         effort_of(agent)
         return EmbeddedRunner(home, policy=policy)
     if kind == "opencode":
-        if side:
-            raise RunnerError("[agent.sessions] maps %s to \"own\", but side sessions need"
-                              " runner = \"sdk\"" % ", ".join(side))
         # the model named, the bridge guard and the models'
         # provider check are the constructor's: each a RunnerError, exit 2
         from cousin_lib.runner.opencode import OpencodeRunner
+        if side:
+            from cousin_lib.runner.opencode_sessions import OpencodeSessions
+            return OpencodeSessions(home, kinds=side, account=account, policy=policy)
         return OpencodeRunner(home, account=account, policy=policy)
 
 
@@ -502,8 +502,14 @@ def _once(runner, stop):
         stalled = getattr(runner, "side_stalled", lambda: False)()
         if state == "errored" or login or stalled:
             errored_since = errored_since or time.monotonic()
-            # a login or a stalled side session drains nothing: the plain budget
-            budget = ERRORED_GIVE_UP_S if (login or stalled) else _errored_budget(runner)
+            # a login or a stalled side session drains nothing: the plain
+            # budget, and for a side that is starting again its start limit
+            if login:
+                budget = ERRORED_GIVE_UP_S
+            elif stalled:
+                budget = ERRORED_GIVE_UP_S + getattr(runner, "side_start_s", lambda: 0.0)()
+            else:
+                budget = _errored_budget(runner)
             if time.monotonic() - errored_since > budget:
                 if login:
                     print("cousin-runner: the account needs a login (see"
@@ -511,7 +517,7 @@ def _once(runner, stop):
                     return 4                     # never 3: a restart cannot log in
                 if stalled:
                     print("cousin-runner: a side session could not start for %.0fs"
-                          % ERRORED_GIVE_UP_S, file=sys.stderr)
+                          % budget, file=sys.stderr)
                     return 3
                 print("cousin-runner: the runner stayed errored for %.0fs"
                       % budget, file=sys.stderr)

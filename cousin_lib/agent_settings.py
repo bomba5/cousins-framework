@@ -73,7 +73,7 @@ SCHEMA = {
     "peer_gate": {"type": "bool", "lanes": ("sdk", "opencode", "embedded"), "default": True,
                   "hint": "a turn on a peer cousin's message that ends without send"
                           " is sent back once to answer or confirm"},
-    "sessions": {"type": "sessions", "lanes": ("sdk",),
+    "sessions": {"type": "sessions", "lanes": ("sdk", "opencode"),
                  "hint": "thread kinds with a side session of their own"},
     "small_model": {"type": "model", "lanes": ("opencode",),
                     "hint": "\"<provider>/<model>\"; the model when unset"},

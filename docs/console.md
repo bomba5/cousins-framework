@@ -340,7 +340,7 @@ drift from what the runner accepts.
   kind), model (free text with suggestions; on `opencode`
   `"<provider>/<model>"` on a provider the account holds, never a Claude
   model), effort, auto start, [rollover](glossary.md#rollover) percentage, side sessions
-  (`[agent.sessions]`, `sdk` only; `operator` and `system` always stay on the
+  (`[agent.sessions]`, `sdk` and `opencode`; `operator` and `system` always stay on the
   primary), the reply and peer gates (`reply_gate`, `peer_gate`, `sdk` and
   `opencode`; see [configuration](configuration.md#agent-runner)), what the
   agent CLI brings into a session (`connectors`, `bundled_skills`,

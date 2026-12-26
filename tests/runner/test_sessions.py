@@ -575,7 +575,7 @@ class TestRunnerFor(HermeticCase):
         home = temp_home(self, runner="fake")
         with open(home / "cousin.toml", "a") as fh:
             fh.write('\n[agent.sessions]\npeer = "own"\n')
-        with self.assertRaisesRegex(RunnerError, 'side sessions need runner = "sdk"'):
+        with self.assertRaisesRegex(RunnerError, 'side sessions need runner = "sdk" or "opencode"'):
             runner_main.runner_for(home)
 
     def test_a_bad_table_is_exit_2_naming_it(self):

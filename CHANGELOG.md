@@ -3,6 +3,14 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.37.0 - 2026-12-25
+
+### Added
+
+- **Side sessions on `opencode`.** `[agent.sessions]` works there as on the `sdk` kind: a
+  peer or a meeting is answered in a session of its own while the primary works. Each one
+  is an `opencode serve` more on the same account, about 500 MB of memory.
+
 ## 4.36.0 - 2026-12-25
 
 ### Added

@@ -50,7 +50,7 @@ from cousin_lib.runner import (approve, auth, config_watch, cost_cap, envelope, 
                                memory_watch, restart_note, rollover, tool_faults, tool_ledger,
                                tools, wake)
 from cousin_lib.runner.base import (FOLDED_KINDS, FOLDED_SOURCE, INTERRUPT, LOOK_WAIT_S, NO_TURN,
-                                    SURFACE_KINDS, Receipt, RunnerError, StoreBusy)
+                                    PRIMARY, SURFACE_KINDS, Receipt, RunnerError, StoreBusy)
 from cousin_lib.runner.inbox import RunnerInbox
 from cousin_lib.runner.policy import Policy
 from cousin_lib.runner.state import StateMachine
@@ -123,9 +123,6 @@ def _session_settings(commit_attribution, extras):
     return json.dumps(settings) if settings else None
 
 
-# The session a runner is (runner/sessions.py): the primary holds
-# the generation; a side session is named by the thread kind it answers.
-PRIMARY = "primary"
 # The home's and the plugins' MCP servers reach the CLI as a file
 # (_mcp_options): the SDK writes `mcp_servers` inline on the CLI's argv,
 # which every local user can read. The CLI merges every --mcp-config it is
@@ -1384,18 +1381,8 @@ class SdkRunner:
         return self.stream.tail(after=after)
 
     def activity(self):
-        """What this session is doing now, for another session's digest:
-        the machine state, the KINDS of the threads its live
-        turn answers (never a key, a sender or a body) and when that turn
-        started (epoch seconds), None when no turn is live."""
-        active, threads, started = self.turn.live()
-        kinds = []
-        for thread in threads if active else ():
-            kind = thread.partition(":")[0]
-            if kind not in kinds:
-                kinds.append(kind)
-        return {"state": self.machine.state, "thread_kinds": kinds,
-                "since": started if active else None}
+        """What this session is doing now, for another session's digest."""
+        return self.turn.activity(self.machine.state)
 
     def _claim(self, limit, *, folding=False):
         """The rows this session may take: its kinds only, and of them only

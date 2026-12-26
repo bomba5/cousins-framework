@@ -75,7 +75,7 @@ from cousin_lib.runner import hooks, opencode_guard, opencode_http, tools, wake
 from cousin_lib.runner import policy as _policy
 from cousin_lib.runner import rollover as _rollover
 from cousin_lib.runner.base import (FOLDED_KINDS, FOLDED_SOURCE, INTERRUPT, LOOK_WAIT_S, NO_TURN,
-                                    SURFACE_KINDS, Receipt, RunnerError, StoreBusy)
+                                    PRIMARY, SURFACE_KINDS, Receipt, RunnerError, StoreBusy)
 from cousin_lib.runner.inbox import RunnerInbox
 from cousin_lib.runner.opencode_http import (EventReader, OpencodeClient, OpencodeError,
                                              OpencodeServer)
@@ -464,7 +464,6 @@ def server_env(account, root, *, home, environ=None, models_fetch=True):
     env.update(accounts.account_env(account, root))
     env["COUSIN_HOME"] = str(home)
     env["FRAMEWORK_ROOT"] = str(root)
-    env[POLICY_ENV] = str(Path(account.data_dir) / POLICY_NAME)      # the plugin's
     if not models_fetch:
         env["OPENCODE_DISABLE_MODELS_FETCH"] = "1"
     return env
@@ -733,7 +732,12 @@ class OpencodeRunner:
     # plugin meets; read at class level by runner/contract_table.py
     UNSUPPORTED = ()           # measured: none (midturn_fold folds)
     PLUGIN_ITEMS = ()          # the plugin pack is the policy veto, not a contract item
+    # What the primary session does and a side session does not
+    # (opencode_sessions.py): the interrupt rows, the review gate's sweep at
+    # start, the lock on the account.
     takes_interrupts = True
+    sweeps_at_start = True
+    holds_account = True
     poll_s = 0.2
     # how long a session.error with no announced prompt waits for one
     # (a prompt opencode never stored has no idle, as with "no providers")
@@ -757,8 +761,14 @@ class OpencodeRunner:
     def __init__(self, home, *, server_factory=None, account=None, model=None, small_model=None,
                  policy=None, registry=None, idle_timeout_s=600.0,
                  health_timeout_s=HEALTH_TIMEOUT_S, handoff_deadline_s=None, environ=None,
-                 recorder=None, recall=None, memory_reviewer=None):
+                 recorder=None, recall=None, memory_reviewer=None,
+                 session=PRIMARY, claim_kinds=None, exclude_kinds=()):
         self.home = Path(os.path.abspath(home))
+        # which rows this session claims, as the SDK lane's: claim_kinds None
+        # is every kind but exclude_kinds
+        self.session = session
+        self.claim_kinds = None if claim_kinds is None else tuple(claim_kinds)
+        self.exclude_kinds = tuple(exclude_kinds)
         from cousin_lib.runner.main import export_environment, root_for
         export_environment(self.home, overwrite=False)
         self.root = root_for(self.home)
@@ -804,7 +814,8 @@ class OpencodeRunner:
         self._render(mcp_url="http://127.0.0.1:0/mcp", mcp_token="-")
         self._check_models()
         self._refuse_foreign_config()
-        self.session_id = "opencode-" + uuid.uuid4().hex[:8]    # the stream's, the claimant
+        self.session_id = "opencode-%s%s" % (               # the stream's, the claimant
+            "" if session == PRIMARY else session + "-", uuid.uuid4().hex[:8])
         self.opencode_session = None                             # the server's session id
         self.stream = EventStream(self.home, self.session_id)
         self._store_busy = StoreBusy(self.stream)
@@ -813,6 +824,9 @@ class OpencodeRunner:
         self.turn = Turn()
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._stopping = threading.Event()   # a stop was asked for: nothing new is claimed
+        self.booted = threading.Event()      # turns may run: the server answered every check
+        self._opened = False                 # it also has its session (Sessions.side_stalled)
         self._thread = None
         self.policy = policy if policy is not None else Policy.load(self.home)
         self.registry = registry
@@ -820,7 +834,7 @@ class OpencodeRunner:
         self.tool_context = tools.ToolContext(home=self.home, slug=slug, name=name,
                                               root=self.root, turn=self.turn,
                                               policy=self.policy, stream=self.stream,
-                                              registry=registry)
+                                              registry=registry, session=session)
         # The rollover: the handoff tool, reached over MCP, hands its
         # summary to the box; pressure is read after every good turn.
         self.handoff_deadline_s = float(handoff_deadline_s or _rollover.HANDOFF_DEADLINE_S)
@@ -874,6 +888,13 @@ class OpencodeRunner:
         self._server_env = None
 
     # -- construction helpers ------------------------------------------------
+    def _file(self, name):
+        """One of this runner's files in the account's data dir; a side
+        session's carries its kind, so each server has its own."""
+        if self.session != PRIMARY:
+            name = name.replace(".", "-%s." % self.session, 1)
+        return Path(self.account.data_dir) / name
+
     def _identity(self):
         from cousin_lib.config import CousinConfig
         try:
@@ -889,6 +910,7 @@ class OpencodeRunner:
                                servers=self._plugin_servers(), **self._skill_set())
         env = server_env(self.account, self.root, home=self.home, environ=self._environ,
                          models_fetch=self.models_fetch)
+        env[POLICY_ENV] = str(self._file(POLICY_NAME))          # the plugin's
         try:
             opencode_guard.refuse_bridge(config, env)
         except opencode_guard.BridgeRefused as err:
@@ -984,13 +1006,20 @@ class OpencodeRunner:
     def start(self):
         if self._thread is not None:
             return
-        self._hold_account()
+        if self.holds_account:
+            self._hold_account()
         self._thread = threading.Thread(target=self._main, name="opencode-runner", daemon=True)
         self._thread.start()
+
+    def begin_stop(self):
+        """A stop was asked for (cousin-runner's signal handler, before
+        stop() runs): nothing new is claimed, neither a turn nor a fold."""
+        self._stopping.set()
 
     def stop(self, *, timeout=30.0):
         if self.machine.state == "stopped":
             return
+        self.begin_stop()
         self.interrupt()
         self._stop.set()
         wake.poke(self.home)
@@ -1038,6 +1067,10 @@ class OpencodeRunner:
     def events(self, after=None):
         return self.stream.tail(after=after)
 
+    def activity(self):
+        """What this session is doing now, for another session's digest."""
+        return self.turn.activity(self.machine.state)
+
     def unsupported(self):
         return list(self.UNSUPPORTED)
 
@@ -1049,6 +1082,11 @@ class OpencodeRunner:
     # -- CLI conveniences, NOT in the Runner protocol ------------------------
     def worker_alive(self):
         return self._thread is not None and self._thread.is_alive()
+
+    @property
+    def start_limit_s(self):
+        """What `--once` grants a side session's start (Sessions.side_start_s)."""
+        return self.health_timeout_s
 
     def login_required(self):
         return self._login_blocked
@@ -1124,7 +1162,7 @@ class OpencodeRunner:
         raise RunnerError("the MCP server could not get a port other than %d" % BRIDGE_PORT)
 
     def _write_config(self, config, name=CONFIG_NAME):
-        path = Path(self.account.data_dir) / name
+        path = self._file(name)
         tmp = path.with_suffix(".tmp")
         fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o600)
         with os.fdopen(fd, "w") as f:
@@ -1136,7 +1174,7 @@ class OpencodeRunner:
     def _write_policy(self):
         """The plugin's policy file for this start, a fresh nonce, and no
         acknowledgement left from an earlier start."""
-        ack = Path(self.account.data_dir) / POLICY_ACK
+        ack = self._file(POLICY_ACK)
         ack.unlink(missing_ok=True)
         self._policy_nonce = uuid.uuid4().hex
         return self._write_config(render_policy(self.policy, nonce=self._policy_nonce, ack=ack,
@@ -1181,7 +1219,7 @@ class OpencodeRunner:
         and an init that throws are all listed, and a call they would have
         denied runs), so only the plugin's own word proves it is in force."""
         entry = plugin_entry(PLUGIN)
-        path = Path(self.account.data_dir) / POLICY_ACK
+        path = self._file(POLICY_ACK)
         deadline = time.monotonic() + self.plugin_timeout_s
         ack = None
         while True:
@@ -1272,6 +1310,7 @@ class OpencodeRunner:
             if not self._stop.is_set():
                 self._fail_start("opencode start: %s: %s" % (type(exc).__name__, exc))
             return False
+        self.booted.set()
         return True
 
     def _forget_server(self):
@@ -1320,14 +1359,20 @@ class OpencodeRunner:
         return False
 
     def _pidfile(self):
-        return Path(self.account.data_dir) / opencode_http.PIDFILE
+        return self._file(opencode_http.PIDFILE)
 
     def _reap_leftover(self):
         """Kill the server an earlier runner on this
         account left behind (it was SIGKILLed before its teardown, or its
         death signal was not delivered), so two servers never share the
-        account's store and session."""
-        pids = opencode_http.reap_leftover(self._pidfile())
+        account's store and session. The primary's start clears the side
+        sessions' too, before any of them starts: one may have been turned
+        off since."""
+        files = [self._pidfile()]
+        if self.session == PRIMARY:
+            files += sorted(self._pidfile().parent.glob(
+                opencode_http.PIDFILE.replace(".", "-*.", 1)))
+        pids = [pid for f in files for pid in opencode_http.reap_leftover(f)]
         if pids:
             self.stream.append("system", {"subtype": "opencode_leftover", "pids": pids,
                                           "detail": "killed what an earlier runner's opencode"
@@ -1383,7 +1428,8 @@ class OpencodeRunner:
 
     # -- the session -----------------------------------------------------------
     def _session_path(self):
-        return self.home / "data" / "runner-session.json"
+        return self.home / "data" / ("runner-session.json" if self.session == PRIMARY
+                                     else "runner-session-%s.json" % self.session)
 
     def _read_session_file(self):
         try:
@@ -1491,8 +1537,9 @@ class OpencodeRunner:
             except Exception as exc:  # noqa: BLE001 - no session, no turn
                 self._fail_start("opencode session: %s: %s" % (type(exc).__name__, exc))
                 return
-            self._gate_hold(sweep=True)
-            with wake.listen(self.home, self._wake_error) as listener:
+            self._opened = True
+            self._gate_hold(sweep=self.sweeps_at_start)
+            with self._doorbell() as listener:
                 while not self._stop.is_set() and self.fatal is None:
                     self._pump()
                     if self._server_gone():
@@ -1501,7 +1548,7 @@ class OpencodeRunner:
                         self._await_login()
                         continue
                     try:
-                        rows = self.inbox.claim(limit=1, claimant=self.session_id)
+                        rows = self._claim(1)
                     except Exception as exc:  # noqa: BLE001 - a store failure is never silence
                         if self._store_busy.failed(exc):
                             time.sleep(1.0)     # another writer holds the store: again
@@ -1528,6 +1575,8 @@ class OpencodeRunner:
                             continue
                         if row is None:
                             continue
+                    if not self._boundary(row):
+                        continue
                     if not self._guard_turn(row):
                         break
                     try:
@@ -1540,6 +1589,34 @@ class OpencodeRunner:
         finally:
             self.inbox.last_try()
             self._teardown()
+
+    def _doorbell(self):
+        """The wake socket (one per home, so the primary's)."""
+        return wake.listen(self.home, self._wake_error)
+
+    def _boundary(self, row):
+        """Before a claimed row's turn. False when the row went back and no
+        turn runs: a side session that starts over does it here."""
+        return True
+
+    def _claim(self, limit, *, folding=False):
+        """The rows this session may take: its kinds only, and of them only
+        what folds into a live turn when `folding`. None once a stop was
+        asked for: a claim the stop raced goes straight back."""
+        if self._stopping.is_set():
+            return []
+        kinds, source = self.claim_kinds, None
+        if folding:
+            kinds = [k for k in FOLDED_KINDS if kinds is None or k in kinds]
+            source = FOLDED_SOURCE
+        rows = self.inbox.claim(limit=limit, claimant=self.session_id, kinds=kinds,
+                                exclude_kinds=self.exclude_kinds, source=source,
+                                wait_s=LOOK_WAIT_S if folding else None)
+        if rows and self._stopping.is_set():
+            for row in rows:
+                self.inbox.requeue(row["id"])
+            return []
+        return rows
 
     def _wake_error(self, message):
         self.stream.append("error", {"error": message})
@@ -2374,6 +2451,10 @@ class OpencodeRunner:
         store = _TurnStore(run.entries)
         self.stream.append("extract", dict(at, written=extract.mine_turn(
             self.home, self.opencode_session, self._turn_seq, store=store)))
+        self._propose(store, bodies, at)
+        self._gate_hold()
+
+    def _propose(self, store, bodies, at):
         try:
             body = extract.propose_turn(self.home, self.opencode_session, store=store,
                                         turn_bodies=bodies)
@@ -2383,7 +2464,6 @@ class OpencodeRunner:
         except Exception as exc:  # noqa: BLE001 - a proposal must never fail a turn
             self.stream.append("propose", dict(at, proposal=None, error="%s: %s" % (
                 type(exc).__name__, exc)))
-        self._gate_hold()
 
     def _gate_hold(self, *, sweep=False):
         """Hold what was written over the batch since the home's cursor and
@@ -2659,8 +2739,7 @@ class OpencodeRunner:
         if self._interrupt_requested or run.over or not run.fold or self._store_busy.pausing():
             return
         try:
-            rows = self.inbox.claim(limit=10, claimant=self.session_id, kinds=FOLDED_KINDS,
-                                    source=FOLDED_SOURCE, wait_s=LOOK_WAIT_S)
+            rows = self._claim(10, folding=True)
         except Exception as exc:  # noqa: BLE001 - only a busy store is waited out
             if self._store_busy.failed(exc):
                 return

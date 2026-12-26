@@ -57,6 +57,19 @@ class Turn:
                     out.append(r["thread_id"])
             return self._active, tuple(out), self._started
 
+    def activity(self, state):
+        """What a session is doing now, for another session's digest: its
+        machine `state`, the KINDS of the threads its live turn answers
+        (never a key, a sender or a body) and when that turn started (epoch
+        seconds), None when no turn is live."""
+        active, threads, started = self.live()
+        kinds = []
+        for thread in threads if active else ():
+            kind = thread.partition(":")[0]
+            if kind not in kinds:
+                kinds.append(kind)
+        return {"state": state, "thread_kinds": kinds, "since": started if active else None}
+
     @property
     def last_threads(self):
         """The threads of the turn that ended last, () once another began

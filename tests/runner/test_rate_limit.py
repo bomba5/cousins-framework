@@ -144,10 +144,8 @@ class TestRateLimited(HermeticCase):
         r.enqueue(Item("operator:priya", "chat", "first", sender="Priya"))
         self.assertTrue(_wait(lambda: r.state() == "rate_limited"))
         rec = r.enqueue(Item("peer:toki", "chat", "second", sender="Toki"))
-        time.sleep(0.5)
-        self.assertEqual(r.inbox.get(rec.inbox_id)["state"], "queued")
-        self.assertEqual(r.state(), "rate_limited")
-        # ...and it is claimed once the window reopens, never before it
+        # claimed once the window reopens, never before it: by the row's own
+        # time, since a slow host can sleep past the window
         until = [e["payload"]["resets_at"] for e in r.events() if e["kind"] == "rate_limit"][0]
         self.assertTrue(_wait(lambda: r.inbox.get(rec.inbox_id)["outcome"] == "delivered", 15))
         self.assertGreaterEqual(r.inbox.get(rec.inbox_id)["claimed_at"], until)

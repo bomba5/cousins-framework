@@ -8,6 +8,7 @@ import pathlib
 import stat
 import subprocess
 import tempfile
+import threading
 from unittest import mock
 
 from cousin_lib import memory, skills
@@ -1406,6 +1407,49 @@ class TestExport(SkillsCase):
         paths2, _ = skills.export_plugins(self.root, self.wren, "wren")
         self.assertEqual([p.name for p in paths2], ["shared", "personal"])
 
+    def test_two_sessions_that_start_at_once_both_get_their_skills(self):
+        for name in ("board-check", "second"):
+            self.draft(self.wren, name=name)
+            self.approve(self.wren, "wren", name)
+        got, together = [], threading.Barrier(2)
+
+        def session():
+            for _ in range(12):
+                together.wait(20)
+                try:
+                    paths, report = skills.export_plugins(self.root, self.wren, "wren")
+                    got.append((report["loaded"], [p.parent for p in paths]))
+                except Exception as err:  # noqa: BLE001 - what the test looks for
+                    got.append(repr(err))
+        threads = [threading.Thread(target=session) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(60)
+        want = (["personal:board-check", "personal:second"], [skills.export_dir(self.wren)])
+        self.assertEqual([g for g in got if g != want], [])
+        self.assertEqual(len(got), 24)
+        self.assertEqual([p.name for p in (self.wren / "run").iterdir()], ["skills"],
+                         "nothing is left beside the export")
+
+    def test_a_link_or_a_file_where_the_export_is_built_is_taken_away_not_followed(self):
+        self.draft(self.wren)
+        self.approve(self.wren, "wren")
+        kept = self.root / "kept"
+        kept.mkdir()
+        (kept / "notes.txt").write_text("mine\n")
+        run = skills.export_dir(self.wren).parent
+        run.mkdir(exist_ok=True)
+        (run / ".skills-new").symlink_to(kept)
+        (run / ".skills-old").write_text("a file\n")
+        (run / "skills").symlink_to(self.root / "nowhere")
+        for _ in range(2):
+            _paths, report = skills.export_plugins(self.root, self.wren, "wren")
+            self.assertEqual(report["loaded"], ["personal:board-check"])
+        self.assertEqual([p.name for p in run.iterdir()], ["skills"])
+        self.assertFalse((run / "skills").is_symlink())
+        self.assertEqual((kept / "notes.txt").read_text(), "mine\n")
+
     def test_a_script_stays_executable_and_read_only_in_the_export(self):
         self.draft(self.wren)
         script = self.wren / "skill-drafts" / "board-check" / "scripts" / "check.sh"
@@ -1461,6 +1505,8 @@ class TestGuard(SkillsCase):
                 ("Write", {"file_path": str(repo / "wren" / "x" / "SKILL.md")}),
                 ("Edit", {"file_path": str(self.wren / "run" / "skills" / "personal" / "a")}),
                 ("Write", {"file_path": "run/skills/shared/skills/a/SKILL.md"}),
+                ("Write", {"file_path": "run/.skills-new/shared/skills/a/SKILL.md"}),
+                ("Bash", {"command": "ln -s /tmp run/.skills-old"}),
                 ("Bash", {"command": "echo hi > %s/wren/x.md" % repo}),
                 ("Bash", {"command": "rm -rf %s/data/skills" % self.root}),
                 ("Bash", {"command": "git -C %s commit -am x" % repo}),

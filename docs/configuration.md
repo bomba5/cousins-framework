@@ -1482,9 +1482,11 @@ turn, and on `session.compacted` the pre-compact checkpoint and a rollover
 at the next turn boundary. opencode sends `session.compacted` once the
 compaction is done, so that checkpoint is taken after it, where the SDK's
 `PreCompact` hook fires before: it records the state the compaction left, not
-the transcript it summarised. A subagent's own tool calls (in its child
-session) are vetoed by the plugin and recorded like the cousin's, with its
-session as `agent_id`; its `reply` must name the thread, as on the SDK lane.
+the transcript it summarised. opencode then goes on under a message it writes
+itself, and what the model does there still counts for the same turn. A
+subagent's own tool calls (in its child session) are vetoed by the plugin and
+recorded like the cousin's, with its session as `agent_id`; its `reply` must
+name the thread, as on the SDK lane.
 
 An operator's or a person's chat message is sent with [recall](memory.md) and
 the [skills hint](reference/skills.md#the-per-turn-hint) in the envelope's

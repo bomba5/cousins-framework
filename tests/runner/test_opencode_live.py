@@ -30,7 +30,7 @@ from unittest import mock
 
 from cousin_lib import memory, review_gate, skills
 from cousin_lib.delivery import Item
-from cousin_lib.runner import auth, hooks
+from cousin_lib.runner import auth, hooks, opencode
 from cousin_lib.runner.main import runner_for
 from cousin_lib.runner.opencode import PLUGIN_DEPENDENCY, OpencodeRunner
 from tests._hermetic import HermeticCase
@@ -97,10 +97,10 @@ class _Recording(queue.Queue):
 
 @unittest.skipUnless(LIVE, "set COUSIN_LIVE_OPENCODE=1 and OPENCODE_BIN=<the pinned opencode>")
 class TestLiveOpencode(HermeticCase):
-    def boot(self, script, *, account="", agent=""):
+    def boot(self, script, *, account="", agent="", prompt_tokens=(11,)):
         tmp = tempfile.TemporaryDirectory(prefix="oc-live-")
         self.addCleanup(tmp.cleanup)
-        self.provider = FakeProvider(script).start()
+        self.provider = FakeProvider(script, prompt_tokens=prompt_tokens).start()
         self.addCleanup(self.provider.close)
         root = Path(tmp.name)
         self.home = root / "cousins" / "wren"
@@ -477,6 +477,23 @@ class TestLiveOpencode(HermeticCase):
         self.assertIn("msg.assistant:error=MessageAbortedError", s[idle:])
         self.assertEqual(len(self.payloads("result")), 1, "the late tail closes nothing")
 
+    def test_a_turn_goes_on_after_a_compaction(self):
+        """opencode compacts by itself once an answer nears the context: the
+        summary is no answer, what follows it is this turn's."""
+        render = opencode.render_config
+
+        def limited(*args, **kw):
+            config = render(*args, **kw)
+            config["provider"]["local"]["models"]["m1"]["limit"] = {"context": 20000, "output": 1000}
+            return config
+        with mock.patch.object(opencode, "render_config", limited), \
+                mock.patch.object(OpencodeRunner, "_pressure", lambda *a: None):
+            r = self.boot([("text", "before"), ("text", "after")], prompt_tokens=(19500, 11))
+            a = r.enqueue(_op("hello"))
+            self.assertEqual(self.done(a), "delivered")
+        self.assertIn("session.compacted", [e.get("type") for e in list(self.raw.raw)])
+        self.assertEqual([p["text"] for p in self.payloads("text")], ["before", "after"])
+
     def test_an_interrupt_at_the_first_prompt_leaves_the_session_working(self):
         r = self.boot([("text", "one"), ("text", "two")])
         a = r.enqueue(_op("first"))
@@ -511,6 +528,9 @@ class TestLiveOpencode(HermeticCase):
         lasts = [c["last_user"] for c in self.provider.chats()]
         self.assertEqual(len(lasts), 2)
         self.assertIn("second, folded", lasts[1])
+        # taken back from the session with the abort, so it is there once
+        self.assertEqual(sum("second, folded" in u for u in self.provider.chats()[1]["users"]), 1)
+        self.assertEqual(self.payloads("error"), [])
 
     def test_an_interrupt_before_the_model_answers_delivers_the_row(self):
         """An abort before opencode began an answer is one idle pair and no

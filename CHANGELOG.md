@@ -3,6 +3,19 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.38.1 - 2026-12-25
+
+### Fixed
+
+- A turn that `opencode` ends without any answer closes `failed` with opencode's error,
+  not `delivered`.
+- When `opencode` compacts a session in the middle of a turn, what the model does after it
+  is recorded, and its replies count for the reply gate. All of it was left out.
+- A message that waited behind an interrupted turn on `opencode` is in the session once
+  when it goes again, not twice.
+- Two sessions of a cousin that start at the same moment both get their skills. They
+  export into the same folder, and one could delete it while the other wrote.
+
 ## 4.38.0 - 2026-12-25
 
 ### Added

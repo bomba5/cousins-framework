@@ -305,10 +305,9 @@ function SkillDiffAct({ open, showUrl, actUrl, label, confirm, said, onDone }) {
   </div>;
 }
 
-function SkillRepoApproval({ repo, base, onDone }) {
-  const url = `${base}/${skillPath(repo)}`;
+function SkillRepoApproval({ repo, showUrl, actUrl, onDone }) {
   return <SkillDiffAct open={`${repo}: show what changed since the approval...`}
-                       showUrl={`${url}/difference`} actUrl={`${url}/approve`}
+                       showUrl={showUrl} actUrl={actUrl}
                        label="approve this difference" confirm="click again: approve main as it is"
                        said={`${repo} approved`} onDone={onDone} />;
 }
@@ -402,7 +401,10 @@ function SkillsSystemView() {
                 sub={!repo.exists ? "no repository yet: the first approval creates it"
                      : repo.trusted ? `approved at ${String(repo.approved).slice(0, 10)}`
                      : "main has moved past its last approval: nothing loads from it"}>
-        {repo.exists && !repo.trusted && <SkillRepoApproval repo={repo.repo} base="/api/skills/repos" onDone={done} />}
+        {repo.exists && !repo.trusted && (
+          <SkillRepoApproval repo={repo.repo} showUrl={`/api/skills/repos/${skillPath(repo.repo)}/difference`}
+                             actUrl={`/api/skills/repos/${skillPath(repo.repo)}/approve`} onDone={done} />
+        )}
         {repo.exists && repo.trusted && repo.folders.length === 0 && <span className="muted" style={SKILL_MONO}>no skills</span>}
         {repo.folders.map(f => (
           <div key={f.folder} style={{ display: "flex", flexDirection: "column", gap: 8 }}>
@@ -533,7 +535,8 @@ function CousinSkillsPanel({ cousin }) {
         repositories: {(data.repos || []).join(", ") || "none"} (cousin settings: skill repos); loads at the next start
       </span>
       {(data.states || []).filter(st => st.exists && !st.trusted).map(st => (
-        <SkillRepoApproval key={st.repo} repo={st.repo} base={`${base}/repos`} onDone={done} />
+        <SkillRepoApproval key={st.repo} repo={st.repo} showUrl={`${base}/repos/${skillPath(st.repo)}/difference`}
+                           actUrl={`${base}/repos/${skillPath(st.repo)}/approve`} onDone={done} />
       ))}
       {(data.loaded || []).map(sk => {
         const key = `loaded/${sk.plugin}/${sk.name}`;

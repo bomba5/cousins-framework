@@ -32,9 +32,9 @@ class SkillsJsx(unittest.TestCase):
         # a refused one is shown afresh: the old difference goes, its button is back
         self.assertIn("setErr(String(e.message || e)); setD(null);", act)
         # in System for personal and work, in the inspector for each the cousin loads
-        self.assertIn('<SkillRepoApproval repo={repo.repo} base="/api/skills/repos"', self.src)
-        self.assertIn("<SkillRepoApproval key={st.repo} repo={st.repo} base={`${base}/repos`}",
-                      self.src)
+        for url in ("/api/skills/repos/${skillPath(repo.repo)}", "${base}/repos/${skillPath(st.repo)}"):
+            self.assertIn("showUrl={`%s/difference`}" % url, self.src)
+            self.assertIn("actUrl={`%s/approve`}" % url, self.src)
         self.assertIn("showUrl={`/api/skills/left/${skillPath(repo.repo, f.folder)}/removal`}",
                       self.src)
 

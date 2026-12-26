@@ -28,7 +28,7 @@ import zlib
 from pathlib import Path
 from unittest import mock
 
-from cousin_lib import skills
+from cousin_lib import memory, review_gate, skills
 from cousin_lib.delivery import Item
 from cousin_lib.runner import auth, hooks
 from cousin_lib.runner.main import runner_for
@@ -311,6 +311,29 @@ class TestLiveOpencode(HermeticCase):
                           if p.get("agent_id")],
                          [("PreToolUse", "Bash"), ("PostToolUse", "Bash"),
                           ("PostToolUseFailure", "mcp__cousin__reply")])
+
+    def test_a_bulk_of_memory_writes_is_reviewed_without_tools(self):
+        r = self.boot([("slow", 3.0, "ok")])
+        a = r.enqueue(_op("write"))
+        self.assertTrue(_wait(lambda: r.state() == "running", 10))
+        for i in range(4):
+            memory.remember(self.home, "ledger fact %d" % i, "The quokka ledger fact %d." % i)
+        with mock.patch.object(review_gate, "parse_verdicts", lambda text, ids: (
+                self.said.append(text) or dict.fromkeys(ids, "keep"))):
+            self.said = []
+            self.assertEqual(self.done(a), "delivered")
+            self.assertTrue(_wait(lambda: self.payloads("review_gate"), 20))
+        [event] = self.payloads("review_gate")
+        self.assertEqual((event["kept"], event["error"]), (4, None))
+        self.assertEqual(len(self.said), 1)
+        self.assertTrue(self.said[0].strip())
+        # opencode was offered nothing to call, and the session is gone
+        asked = [c["body"] for c in self.provider.chats(aux=True)
+                 if "ledger fact 3" in json.dumps(c["body"]["messages"])
+                 and "[operator:" not in json.dumps(c["body"]["messages"])]
+        self.assertEqual([bool(b.get("tools")) for b in asked], [False])
+        self.assertEqual([s["id"] for s in r._client.request("GET", "/session")],
+                         [r.opencode_session])
 
     def test_a_subagent_resumed_after_a_restart_is_still_one(self):
         task = {"description": "look", "prompt": "look", "subagent_type": "general"}

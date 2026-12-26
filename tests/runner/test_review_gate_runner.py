@@ -261,8 +261,9 @@ class TestTheDefaultReviewer(_Base):
         self.assertEqual(str(opts.cwd), str(self.home / "data" / "review-cwd"))
         self.assertIn("ledger fact 3", str(made[1].queries))
         with usage._db(self.home) as conn:
-            sessions = [row[0] for row in conn.execute("SELECT session_id FROM usage")]
-        self.assertIn("review", sessions)
+            clients = dict(conn.execute("SELECT session_id, client_id FROM usage").fetchall())
+        # a client of its own: usage.record counts what a client's total grew by
+        self.assertEqual(clients["review"], "review-gate:review")
 
     def test_a_drop_from_the_default_reviewer_carries_its_reason(self):
         """The reply's new shape: each verdict with a short reason, which

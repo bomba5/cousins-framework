@@ -117,7 +117,7 @@ Extras that can ride on the item:
   on as a file either way.
 - For a chat message, the runner's prompt hook may add an `[fw-recall]`
   line naming memory files that look relevant
-  ([memory](memory.md#proactive-recall-in-chat)), and on the `sdk` kind an
+  ([memory](memory.md#proactive-recall-in-chat)), and on the `sdk` and `opencode` kinds an
   `[fw-skills]` line naming the skills the cousin loads that match it
   ([skills](reference/skills.md#the-per-turn-hint)).
 - A reaction in the console reaches the cousin as a `reaction` item on the

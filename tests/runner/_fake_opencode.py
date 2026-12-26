@@ -20,6 +20,9 @@ measured on the real server (including its queue and abort behaviour):
   GET  /agent                    two agents with the rules that config gives them, in order
   GET  /config/providers         {"providers": <the providers it was given>, "default": {}}
   GET  /mcp                      the MCP status it was given
+  POST /session/{id}/message     one prompt answered at once: `answer(body)`,
+                                 a text (a review's side session)
+  DELETE /session/{id}           true
   GET  /skill                    the SKILL.md files under the config's skills.paths
 
 Each prompt consumes the next script (a list of steps); when the scripts
@@ -139,6 +142,8 @@ _ROUTES = [
     ("GET", re.compile(r"^/agent$"), "agents"),
     ("GET", re.compile(r"^/mcp$"), "mcp"),
     ("GET", re.compile(r"^/skill$"), "skill"),
+    ("POST", re.compile(r"^/session/([^/]+)/message$"), "ask"),
+    ("DELETE", re.compile(r"^/session/([^/]+)$"), "delete"),
 ]
 _CLOSE = object()
 
@@ -218,6 +223,8 @@ class FakeOpencode:
         self.plugin_env, self.plugin_mode = plugin_env, plugin_mode
         self.config = _copy(config if config is not None else {})
         self.mcp = _copy(mcp if mcp is not None else {})
+        self.answer = lambda body: "ok"
+        self.asked, self.deleted = [], []       # [(session id, body)], [session id]
         self.skills = []        # [{name, location}] over what it finds; no location: not taken
         self.providers = _copy(providers if providers is not None else [])
         self.heartbeat = heartbeat
@@ -819,6 +826,16 @@ class FakeOpencode:
     def _route_mcp(self, req, match, body):
         return 200, self.mcp
 
+    def _route_ask(self, req, match, body):
+        self.asked.append((match.group(1), body))
+        return 200, {"info": {"id": self._id("msg"), "role": "assistant", "cost": self.cost,
+                              "tokens": self.tokens or ZERO_TOKENS},
+                     "parts": [{"type": "step-start"}, {"type": "text", "text": self.answer(body)}]}
+
+    def _route_delete(self, req, match, body):
+        self.deleted.append(match.group(1))
+        return 200, True
+
     def _route_skill(self, req, match, body):
         """Every SKILL.md under the config's skills.paths by the name it
         says, opencode's built-in one, then what a test adds (`skills`)."""
@@ -860,8 +877,11 @@ class FakeOpencode:
                 if payload is not None:
                     self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(data)))
-                self.end_headers()
-                self.wfile.write(data)
+                try:
+                    self.end_headers()
+                    self.wfile.write(data)
+                except (BrokenPipeError, ConnectionResetError):
+                    self.close_connection = True    # the client gave up waiting
 
             def _dispatch(self, method):
                 split = urlsplit(self.path)

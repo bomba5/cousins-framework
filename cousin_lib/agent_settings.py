@@ -588,6 +588,29 @@ def check_table(root, agent, home=None):
     return _cross(root, agent, home)
 
 
+def review_model_error(root, data, home=None):
+    """Why `[memory] review_model` of a parsed cousin.toml cannot run on an
+    opencode cousin's account (the runner's own check before a review), or
+    None: also on another kind, and when the account itself is refused,
+    which the [agent] checks say."""
+    agent = data.get("agent") or {}
+    memory = data.get("memory")
+    model = memory.get("review_model") if isinstance(memory, dict) else None
+    if not model or lane_of(agent) != "opencode":
+        return None
+    from cousin_lib.runner.base import RunnerError
+    from cousin_lib.runner.opencode import check_model
+    try:
+        account = accounts.for_lane(_account(root, agent, home), "opencode")
+    except accounts.AccountsError:
+        return None
+    try:
+        check_model(account, model, "review_model", "memory")
+    except RunnerError as err:
+        return str(err)
+    return None
+
+
 def merged(agent, changes):
     """The [agent] table `changes` (validate's output) leave behind."""
     return _merge(agent, changes)

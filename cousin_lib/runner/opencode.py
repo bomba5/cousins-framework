@@ -68,10 +68,10 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from cousin_lib import accounts, boot, recording, session, skills, skills_hint, usage
+from cousin_lib import accounts, boot, recording, review_gate, session, skills, skills_hint, usage
 from cousin_lib.delivery import DELIVERED, FAILED, QUEUED, DeliveryError, Item, parse_thread
-from cousin_lib.runner import auth, checkpoints, cost_cap, envelope, opencode_guard, opencode_http
-from cousin_lib.runner import hooks, tools, wake
+from cousin_lib.runner import auth, checkpoints, cost_cap, envelope, extract
+from cousin_lib.runner import hooks, opencode_guard, opencode_http, tools, wake
 from cousin_lib.runner import policy as _policy
 from cousin_lib.runner import rollover as _rollover
 from cousin_lib.runner.base import (FOLDED_KINDS, FOLDED_SOURCE, INTERRUPT, LOOK_WAIT_S, NO_TURN,
@@ -147,6 +147,7 @@ OPENCODE_OUTPUT_MAX = 32000
 # tool(s)/ (code in the server, which GET /config does not list), so the dir
 # is an allowlist: anything else there refuses the start.
 CONFIG_DIR_OWN = frozenset((".gitignore", "node_modules", "package-lock.json"))
+REVIEW_TIMEOUT_S = 180.0         # one review of held memory entries
 # Recall and the skills hint run side by side before a chat message is sent.
 BESIDE_BUDGET_S = max(hooks.RECALL_BUDGET_S, hooks.HINT_BUDGET_S)
 # A live turn's states: opencode waits out a usage limit inside the turn.
@@ -375,12 +376,12 @@ def opencode_bin(agent, environ=None):
     return str(agent.get("opencode_bin") or environ.get("COUSIN_OPENCODE_BIN") or "opencode")
 
 
-def split_model(model, what="model"):
+def split_model(model, what="model", table="agent"):
     """(provider, model id) of `<provider>/<model>`; RunnerError otherwise."""
     provider, _, name = str(model or "").partition("/")
     if not provider or not name or any(c.isspace() for c in str(model)):
-        raise RunnerError("cousin.toml [agent] %s must be \"<provider>/<model>\", got %r"
-                          % (what, model))
+        raise RunnerError("cousin.toml [%s] %s must be \"<provider>/<model>\", got %r"
+                          % (table, what, model))
     return provider, name
 
 
@@ -469,24 +470,26 @@ def server_env(account, root, *, home, environ=None, models_fetch=True):
     return env
 
 
-def check_model(account, model, what="model"):
+def check_model(account, model, what="model", table="agent"):
     """`model` is one this opencode account can run: not named for Claude,
     "<provider>/<model>", on the account's endpoint or one of
     its providers. RunnerError naming the key. The runner checks both of its
-    models at construction; the console checks a model change."""
+    models at construction and the review's before each review; the console
+    checks a model change."""
+    key = "cousin.toml [%s] %s" % (table, what)
     try:
-        accounts.refuse_claude_name("cousin.toml [agent] %s" % what, model)
+        accounts.refuse_claude_name(key, model)
     except accounts.AccountsError as err:
         raise RunnerError(str(err))
-    provider, _ = split_model(model, what)
+    provider, _ = split_model(model, what, table)
     if account.endpoint and provider != ENDPOINT_PROVIDER:
-        raise RunnerError("cousin.toml [agent] %s %r: account %s is a local endpoint,"
+        raise RunnerError("%s %r: account %s is a local endpoint,"
                           " rendered as provider %r: name \"%s/%s\""
-                          % (what, model, account.name, ENDPOINT_PROVIDER,
+                          % (key, model, account.name, ENDPOINT_PROVIDER,
                              ENDPOINT_PROVIDER, account.endpoint_model))
     if account.providers and provider not in account.providers:
-        raise RunnerError("cousin.toml [agent] %s %r: account %s holds keys for %s only"
-                          % (what, model, account.name, ", ".join(account.providers)))
+        raise RunnerError("%s %r: account %s holds keys for %s only"
+                          % (key, model, account.name, ", ".join(account.providers)))
 
 
 def foreign_config_sources(account, root, home):
@@ -626,6 +629,11 @@ def classify(error):
     return "failed", detail
 
 
+def _entry(role, block):
+    """One transcript entry (_TurnStore)."""
+    return {"type": role, "message": {"role": role, "content": [block]}}
+
+
 def usage_of(messages):
     """usage.record's shape (the SDK's ResultMessage keys) from opencode's
     per-message token counts, summed over `messages`. opencode splits the
@@ -669,6 +677,18 @@ class _Sent:
         self.echoed, self.message_id, self.started, self.closed = False, None, False, False
 
 
+class _TurnStore:
+    """One turn's words and calls in the shape the SDK's session store gives
+    extract.mine_turn and propose_turn: opencode keeps its transcript in a
+    database of its own, and the runner saw all of it go by."""
+
+    def __init__(self, entries):
+        self.entries = entries
+
+    def entries_after(self, _session_id, cursor):
+        return self.entries, cursor + len(self.entries)
+
+
 class _Run:
     """What one runner turn has seen: the prompts it sent, the messages
     that answer them, and how it ended."""
@@ -691,6 +711,7 @@ class _Run:
         self.last_event = time.monotonic()
         self.retry_at = 0.0         # opencode waits until then to ask the provider again
         self.over = False
+        self.entries = []           # the turn as transcript entries (_TurnStore)
         self.results = 0
         self.fold = True            # the handoff turn folds nothing
         self.quiet = False          # nor does it write a result: no inbox row is its
@@ -736,7 +757,7 @@ class OpencodeRunner:
     def __init__(self, home, *, server_factory=None, account=None, model=None, small_model=None,
                  policy=None, registry=None, idle_timeout_s=600.0,
                  health_timeout_s=HEALTH_TIMEOUT_S, handoff_deadline_s=None, environ=None,
-                 recorder=None, recall=None):
+                 recorder=None, recall=None, memory_reviewer=None):
         self.home = Path(os.path.abspath(home))
         from cousin_lib.runner.main import export_environment, root_for
         export_environment(self.home, overwrite=False)
@@ -813,6 +834,10 @@ class OpencodeRunner:
             payload, self.home, self.root, slug=slug))
         self._recall = recall or hooks.default_recall(self.home, self.root)
         self._hinter = skills_hint.Hinter(self.home, self.root)
+        # the review gate: batches held after a turn, reviewed one at a time
+        self.memory_reviewer = memory_reviewer or self._model_review
+        self._reviews = queue.Queue()
+        self._reviewer = None
         self._policy_nonce = None
         self._limit = None            # (model, limit.context or None), read once per start
         self._model_entry = None      # the model as opencode lists it, read once per start
@@ -1466,6 +1491,7 @@ class OpencodeRunner:
             except Exception as exc:  # noqa: BLE001 - no session, no turn
                 self._fail_start("opencode session: %s: %s" % (type(exc).__name__, exc))
                 return
+            self._gate_hold(sweep=True)
             with wake.listen(self.home, self._wake_error) as listener:
                 while not self._stop.is_set() and self.fatal is None:
                     self._pump()
@@ -1938,6 +1964,7 @@ class OpencodeRunner:
             if partial:
                 payload["partial"] = True
             self.stream.append("text", payload)
+            run.entries.append(_entry("assistant", {"type": "text", "text": text}))
             if not run.written_call and written_reply_call(text):
                 run.written_call = True
 
@@ -1965,6 +1992,9 @@ class OpencodeRunner:
                                         "input": state.get("input") or {}, **agent})
             self._record("PreToolUse", part, state)
             if not agent:
+                run.entries.append(_entry("assistant", {
+                    "type": "tool_use", "name": sdk_tool_name(part.get("tool")),
+                    "input": state.get("input") or {}}))
                 self._check_repeat(run, part, state)
         if status == "running" and (key, "result") not in run.emitted:
             run.open_tools[key] = (part, state)
@@ -2108,6 +2138,7 @@ class OpencodeRunner:
             run.pending_error = None        # an error before this was not this prompt's
             if match.row is not None:       # a row's prompt is answered afresh
                 run.replied.prompted(match.row["thread_id"])
+        run.entries.append(_entry("user", {"type": "text", "text": text}))
         self.stream.append("user", {"text": text[:TEXT_CHARS],
                                     "echo_of": match.row["id"] if match and match.row else None})
 
@@ -2326,10 +2357,118 @@ class OpencodeRunner:
             self._unsent(run, first, exc)
             return False
         ok = self._drive(run)
+        bodies = list(self.turn.bodies)
         self._end_turn(run)
+        self._after_turn(run, bodies)
         if ok and not self._interrupt_requested and run.tokens:
             self._pressure(run)
         return ok
+
+    # -- memory after a turn (extract.py, review_gate.py) ---------------------
+    def _after_turn(self, run, bodies):
+        """What the SDK lane does after a turn, in its order: mine the turn
+        into raw memory, ask whether to keep what it concluded, and hold a
+        bulk of new entries for review. The outcomes are the same events
+        (`extract`, `propose`, `review_gate`); none of it fails a turn."""
+        at = {"session_id": self.opencode_session, "turn": self._turn_seq}
+        store = _TurnStore(run.entries)
+        self.stream.append("extract", dict(at, written=extract.mine_turn(
+            self.home, self.opencode_session, self._turn_seq, store=store)))
+        try:
+            body = extract.propose_turn(self.home, self.opencode_session, store=store,
+                                        turn_bodies=bodies)
+            asked = self.enqueue(Item(thread_id="system", source=extract.PROPOSAL_SOURCE, body=body,
+                                      sender="framework")).inbox_id if body else None
+            self.stream.append("propose", dict(at, proposal=asked))
+        except Exception as exc:  # noqa: BLE001 - a proposal must never fail a turn
+            self.stream.append("propose", dict(at, proposal=None, error="%s: %s" % (
+                type(exc).__name__, exc)))
+        self._gate_hold()
+
+    def _gate_hold(self, *, sweep=False):
+        """Hold what was written over the batch since the home's cursor and
+        queue it for the reviewer; at start (`sweep`) also what an earlier
+        run left held. Never raises, never waits for a review."""
+        try:
+            if sweep:
+                review_gate.begin(self.home)
+            held = review_gate.hold_new(self.home)
+            if sweep:
+                held = review_gate.to_offer(self.home)
+        except Exception as exc:  # noqa: BLE001 - the gate must never fail a turn
+            self.stream.append("review_gate", {"turn": self._turn_seq, "held": 0,
+                                               "error": "%s: %s" % (type(exc).__name__, exc)})
+            return
+        n = review_gate.REVIEW_BATCH_MAX        # a review's prompt stays bounded
+        for i in range(0, len(held or ()), n):
+            self._reviews.put(held[i:i + n])
+        if held and self._reviewer is None:
+            self._reviewer = threading.Thread(target=self._review_worker,
+                                              name="opencode-review", daemon=True)
+            self._reviewer.start()
+
+    def _review_worker(self):
+        """One batch at a time, beside the turns: two reviews over the same
+        held set would race. A stop ends it; its entries stay held."""
+        while not self._stop.is_set():
+            try:
+                rows = self._reviews.get(timeout=1.0)
+            except queue.Empty:
+                continue
+            self._review_batch(rows)
+
+    def _review_batch(self, rows):
+        payload = {"turn": self._turn_seq, "held": len(rows), "kept": 0, "dropped": 0,
+                   "pending": len(rows), "error": None}
+        try:
+            review_gate.note_attempt(self.home, rows)
+            done, errors = review_gate.settle(
+                self.home, rows, self.memory_reviewer(rows) or {},
+                by="review-gate:%s" % self.opencode_session,
+                why="the review gate's reviewer", model=True)
+            values = list(done.values())
+            payload.update(kept=values.count("keep"), dropped=values.count("drop"),
+                           pending=len(rows) - len(values))
+            if errors:
+                payload["error"] = "; ".join("%s %s" % kv for kv in errors.items())
+        except Exception as exc:  # noqa: BLE001 - a failed review leaves the entries held
+            payload["error"] = "cancelled" if self._stop.is_set() \
+                else "%s: %s" % (type(exc).__name__, exc)
+        self.stream.append("review_gate", payload)
+
+    def _model_review(self, rows):
+        """The default reviewer: one prompt without tools in a session of its
+        own on this server, deleted after it, on `[memory] review_model` or
+        the cousin's own model. A raise leaves every entry held."""
+        model = review_gate.review_model(self.home) or self.model
+        check_model(self.account, model, "review_model", "memory")
+        client = self._client
+        side = client.create_session("memory review")["id"]
+        try:
+            answer = client.prompt(side, review_gate.review_prompt(rows), model=model,
+                                   timeout=REVIEW_TIMEOUT_S)
+        except OpencodeError as exc:
+            try:
+                client.abort(side)      # a timeout ends our wait, not the model's work
+            except OpencodeError:
+                pass
+            # opencode answers a model it does not know with a bare HTTP 500
+            raise RunnerError("the review on %s got no answer: %s" % (model, exc)) from exc
+        finally:
+            try:
+                client.request("DELETE", "/session/%s" % side)
+            except OpencodeError:
+                pass            # the server is gone, or a leftover session: no harm
+        info = answer.get("info") or {}
+        usage.record(self.home, client_id="review-gate:%s" % side, session_id=side, lane=LANE,
+                     result={"usage": usage_of([info["tokens"]]) if info.get("tokens") else None,
+                             "total_cost_usd": info.get("cost") or 0.0})
+        if info.get("error"):
+            raise RunnerError("the review on %s failed: %s"
+                              % (model, json.dumps(info["error"])[:300]))
+        text = "\n".join(p.get("text") or "" for p in answer.get("parts") or []
+                         if p.get("type") == "text")
+        return review_gate.parse_verdicts(text, [r["id"] for r in rows])
 
     def _unsent(self, run, row, exc):
         """prompt_async refused: a server gone takes the row back (the

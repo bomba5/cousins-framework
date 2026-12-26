@@ -59,8 +59,8 @@ COUSIN_FIELDS = {
     "memory.review_batch": {"type": "count", "default": 3, "restart": False,
                             "hint": "entries past which new memory is held for review"},
     "memory.review_model": {"type": "model", "default": None, "restart": False,
-                            "hint": "the model the review gate asks (sdk lane); unset is the"
-                                    " cousin's own"},
+                            "hint": "the model the review gate asks (sdk and opencode); unset is"
+                                    " the cousin's own"},
     "lifecycle.flip_at": {"type": "flip_at", "default": None, "restart": False,
                           "hint": "\"HH:MM\" daily flip, \"never\", or unset for the install"
                                   " default"},
@@ -209,6 +209,10 @@ def describe_settings(home, root):
             except ValueError as err:
                 errors[name] = str(err)
         fields[name] = row
+    from cousin_lib import agent_settings
+    refused = agent_settings.review_model_error(root, data, home)
+    if refused:         # a name left from another kind or account
+        errors.setdefault("memory.review_model", refused)
     try:
         install_flip = fwconfig.default_flip_at(root)
     except fwconfig.MissingConfigError as err:
@@ -290,6 +294,10 @@ def write_settings(home, root, changes):
                     check_field(name, value, root)
                 except ValueError as err:
                     bad[name] = str(err)
+        if "memory.review_model" in changed:
+            refused = agent_settings.review_model_error(root, parsed, home)
+            if refused:
+                bad.setdefault("memory.review_model", refused)
         agent = parsed.get("agent") or {}
         # [agent] as a whole is checked only when this write touches it: a
         # stale key there (an account since removed) must not block a rename

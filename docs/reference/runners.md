@@ -477,10 +477,11 @@ runs), which the contract does not cover.
 What the opencode lane does not do yet. Each is stated, none is hidden, and
 none is a contract item:
 
-- **No transcript mining, memory proposals or review gate.**
-  `extract.mine_turn`, the per-turn memory proposal and the review gate's
-  per-turn check read or run beside the SDK's session store; opencode keeps
-  its transcript in its own database in the account's data dir.
+- **A turn cut by a crash is not mined.** The runner mines a turn from what it
+  saw of it when it ends; the SDK lane reads its session store and catches up
+  at the next turn.
+- **A rollover's handoff turn is not mined.** The SDK lane reads its session
+  store once more before it starts the new session.
 - **`cousin-runner --check-auth --validate` is refused** for an `opencode`
   account (exit 2); `--check-auth` alone reports whether `auth.json` holds
   every provider the account names.

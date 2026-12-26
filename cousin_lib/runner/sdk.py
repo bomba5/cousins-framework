@@ -3352,7 +3352,7 @@ class SdkRunner:
                     text += [b.text for b in msg.content if isinstance(b, sdk.TextBlock)]
                 elif isinstance(msg, sdk.ResultMessage):
                     await asyncio.to_thread(
-                        usage.record, self.home, client_id="review-gate",
+                        usage.record, self.home, client_id="review-gate:%s" % msg.session_id,
                         session_id=msg.session_id, lane=self._lane,
                         result={"usage": msg.usage, "total_cost_usd": msg.total_cost_usd,
                                 "session_id": msg.session_id})

@@ -3,6 +3,20 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.36.0 - 2026-12-25
+
+### Added
+
+- **Memory after a turn on `opencode`, as on the `sdk` kind.** What a turn concluded is
+  mined, the cousin is asked whether to keep it, and a bulk of new entries is held until
+  a second model has reviewed it. `[memory] review_model` is a `<provider>/<model>` there,
+  and the console refuses one the cousin's account cannot run.
+
+### Fixed
+
+- The cost of a memory review on the `sdk` kind counts in full. Each one after the first
+  counted only what it cost more than the one before.
+
 ## 4.35.0 - 2026-12-25
 
 ### Added

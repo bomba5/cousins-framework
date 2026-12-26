@@ -487,6 +487,12 @@ class OpencodeClient:
     def create_session(self, title=None):
         return self.request("POST", "/session", {"title": title} if title else {})
 
+    def prompt(self, session_id, text, *, model, timeout):
+        """One prompt that is offered no tool, and its answer ({info, parts})."""
+        return self.request("POST", "/session/%s/message" % quote(session_id, safe=""), {
+            "parts": [{"type": "text", "text": text}], "tools": {"*": False},
+            "model": _model(model)}, timeout=timeout) or {}
+
     def prompt_async(self, session_id, text, *, system=None, model=None, agent=None,
                      files=(), variant=None):
         """Queue one prompt, its text and any `file` parts; 204, the turn

@@ -487,9 +487,9 @@ The framework has one written rubric for what a memory may say. Its exact
 text is in `cousin_lib/memory_rubric.py`, and every prompt in which the
 framework asks a model to write, judge or hand off memory carries it:
 
-- the review gate's reviewer ([below](#the-review-gate-on-the-sdk-lane)),
+- the review gate's reviewer ([below](#the-review-gate-after-a-turn)),
 - a [dreaming](#dreaming) pass,
-- a [memory proposal](#memory-proposals-on-the-sdk-lane),
+- a [memory proposal](#memory-proposals-after-a-turn),
 - the handoff request at a [rollover](glossary.md#rollover), on every
   runner kind.
 
@@ -543,12 +543,12 @@ console has the same list at `GET /api/memory/{slug}/tensions`.
 
 When more than `[memory] review_batch` new entries on authored topics
 (default 3) have been written since the review gate last looked, the gate
-holds all of them. On the `sdk` runner kind it looks after every [turn](glossary.md#turn) (the other kinds do not run it); the
+holds all of them. On the `sdk` and `opencode` runner kinds it looks after every [turn](glossary.md#turn) (the other kinds do not run it); the
 count is per cousin, so entries from a turn that crashed or ended in an
 error are caught at the next look. A held entry stays in raw and search
 still finds it, but it stays out of the distilled views and out of the
 recent memory a new session starts with, until it is kept or dropped. On
-the `sdk` kind a second model reviews the batch in the background after
+those kinds a second model reviews the batch in the background after
 the turn. Anything it does not settle, or everything if the review fails,
 waits for you:
 
@@ -1139,9 +1139,9 @@ cannot read exits 2 the same way as `--apply`, without comparing
 anything. Neither replay counts as a recall, so neither changes the
 ranking it measures.
 
-### Memory proposals on the SDK lane
+### Memory proposals after a turn
 
-After a turn in which the cousin reached a decision (a sentence the
+On the `sdk` and `opencode` kinds: after a turn in which the cousin reached a decision (a sentence the
 transcript miner keeps that does not hedge and also says "decided", "agreed", "from now
 on", "the fix is" and the like) and recorded nothing with the memory
 tool, the runner queues one question: those sentences, whether any
@@ -1155,16 +1155,17 @@ never falls back to silence: it surfaces as the `propose` event's own
 `error`, the same event a normal turn's proposal (or its absence) uses,
 and the turn still delivers.
 
-### The review gate on the SDK lane
+### The review gate after a turn
 
-After every turn, whether it ended in an answer or an error, and once
+On the `sdk` and `opencode` kinds: after every turn, whether it ended in an answer or an error, and once
 when it starts, the runner asks the review gate what was written on
 authored topics since it last looked (`cousin_lib/review_gate.py`). Over
 `[memory] review_batch`, the entries are held and a second model reviews
 them in the background, at most 20 entries per call: each call has no
 tools and keeps no session, and runs on
 the cousin's own account, on `[memory] review_model` or else the
-cousin's own model (`SdkRunner._model_review`). The reviewer reads
+cousin's own model (`_model_review` of each runner; on `opencode` a session of
+its own that is deleted afterwards, and a model written `<provider>/<model>`). The reviewer reads
 each entry's line with its truth level and its cite, never the
 conversation, and judges it by the [rubric](#what-gets-saved). It drops an
 entry for rule 1, 2 or 3 only when the line itself shows the break. When
@@ -1181,7 +1182,7 @@ when the runner stopped first). The reviewing model may keep an entry recorded a
 operator level but never drop one: a drop cannot be undone, so that
 drop is yours, and the entry stays held until you give it. Anything the review did not settle stays
 held for `cousin-memory review`; a later start of the runner offers it to
-the reviewer once more. On the `tmux`, `opencode` and `embedded` kinds nothing
+the reviewer once more. On the `tmux` and `embedded` kinds nothing
 runs the gate after a turn.
 
 ### Proactive recall in chat

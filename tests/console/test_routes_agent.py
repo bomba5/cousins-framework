@@ -293,6 +293,32 @@ class CousinSettings(AgentCase):
         self.assertIn("not a setting", body["errors"]["chat.port"])
         self.assertEqual((home / "cousin.toml").read_bytes(), before)
 
+    def test_an_opencode_review_model_is_one_its_account_can_run(self):
+        home = self.cousin("wren", extra='\n[agent]\nrunner = "opencode"\naccount = "oc"\n'
+                                         'model = "openai/gpt-4o"\n')
+        self.serve()
+        before = (home / "cousin.toml").read_bytes()
+        for bad in ("haiku", "gpt-4o", "other/m9", "openai/claude-x"):
+            status, body = self.post("/api/cousins/wren/settings",
+                                     {"changes": {"memory.review_model": bad}})
+            self.assertEqual(status, 400, (bad, body))
+            self.assertIn("[memory] review_model", body["errors"]["memory.review_model"])
+        self.assertEqual((home / "cousin.toml").read_bytes(), before)
+        status, body = self.post("/api/cousins/wren/settings",
+                                 {"changes": {"memory.review_model": "openai/gpt-5-mini"}})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["settings"]["errors"], {})
+
+    def test_a_review_model_left_from_another_kind_is_said_and_blocks_nothing(self):
+        self.cousin("wren", extra='\n[agent]\nrunner = "opencode"\naccount = "oc"\n'
+                                  'model = "openai/gpt-4o"\n\n[memory]\nreview_model = "haiku"\n')
+        self.serve()
+        errors = self.get("/api/cousins/wren/settings")[1]["errors"]
+        self.assertIn("<provider>/<model>", errors["memory.review_model"])
+        status, body = self.post("/api/cousins/wren/settings",
+                                 {"changes": {"cousin.name": "Wrenna"}})
+        self.assertEqual(status, 200, body)
+
     def test_commit_attribution_on_a_runner_cousin(self):
         home = self.cousin("wren", extra='\n[agent]\nrunner = "sdk"\n')
         self.serve()

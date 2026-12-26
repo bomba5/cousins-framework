@@ -196,7 +196,7 @@ and the generation still ends.
 ## Recall
 
 **Costs.** No model turn. Before an operator's or a person's chat message
-reaches the `sdk` kind, the runner searches the cousin's memory and adds one
+reaches the `sdk` or `opencode` kind, the runner searches the cousin's memory and adds one
 `[fw-recall]` line naming up to three matching memory files
 (`cousin_lib/runner/hooks.py`, `cousin_lib/memory_search.py`). It waits at most
 4 seconds (`RECALL_BUDGET_S`) and goes on without recall past that. With an
@@ -233,7 +233,7 @@ embedding service, and the `tmux` kind get no line
 
 ## Memory proposals
 
-**Costs.** One model turn each, on the `sdk` kind. After a turn whose text
+**Costs.** One model turn each, on the `sdk` and `opencode` kinds. After a turn whose text
 states a conclusion with a decision word in it ("decided", "the rule is",
 "root cause" and a few more) and that saved no memory itself, the runner
 queues a short message naming up to three such sentences and asking the
@@ -250,13 +250,13 @@ mined `episode:` line, not as a memory it chose to keep.
 
 ## The review gate
 
-**Costs.** On the `sdk` kind, when a cousin writes more than `review_batch`
+**Costs.** On the `sdk` and `opencode` kinds, when a cousin writes more than `review_batch`
 memories on its own topics since the gate last looked, the new entries are
 held, and a separate model call reviews them in the background: up to 20
 entries per call, each shown in at most 600 characters, with no tools, a
 180-second timeout and up to two tries per entry (`cousin_lib/review_gate.py`,
-`cousin_lib/runner/sdk.py`). It never holds up the cousin's next turn. Its
-usage is recorded as `review-gate`.
+`_model_review` of each runner). It never holds up the cousin's next turn. Its
+usage is recorded as `review-gate:<session>`, the review's own session.
 
 **Without it.** A burst of memory writes enters the [distilled](glossary.md#distilled) views and the
 next digest unreviewed.
@@ -268,7 +268,7 @@ own).
 
 ## Mining and distilling
 
-**Costs.** No model turns. After every turn the `sdk` and `tmux` runners pick
+**Costs.** No model turns. After every turn the `sdk`, `tmux` and `opencode` runners pick
 sentences out of the turn by keyword and write them to raw memory, at most 24
 per rolling 24 hours (`WINDOW_CAP` in `cousin_lib/runner/extract.py`).
 Building a digest first regenerates `memory/distilled/` from raw memory (six

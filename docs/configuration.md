@@ -1333,10 +1333,10 @@ values are `"primary"` or `"own"`. `operator` and `system` cannot be `"own"`:
 the generation's work arrives on operator threads, and the system thread
 carries the rollover, the state digest and the memory proposals. An unknown
 kind, another value, or either of those two as `"own"` is a configuration
-error: `cousin-runner` exits 2 naming it. Only `runner = "sdk"` has side
-sessions; `runner = "fake"` or `runner = "opencode"` with a kind mapped to
-`"own"` is refused the same way (exit 2, `side sessions need runner =
-"sdk"`), before the runner or its server starts.
+error: `cousin-runner` exits 2 naming it. `runner = "sdk"` and
+`runner = "opencode"` have side sessions; any other kind with a thread kind
+mapped to `"own"` is refused the same way (exit 2, `side sessions need runner =
+"sdk" or "opencode"`), before the runner starts.
 
 A kind mapped to `"own"` gets one side session for all its threads, in the
 same `cousin-runner` process: the same system prompt, tools and working
@@ -1354,7 +1354,7 @@ session's `activity` note is written as `[<kind> session] ...`. It starts
 over, with a fresh digest, at the context pressure `rollover_at_percent` or
 `rollover_at_tokens` sets and whenever the primary moves to a new generation. Its session id is
 kept in `data/runner-session-<kind>.json` and its event stream in
-`data/stream/sdk-<kind>-<id>.jsonl`, headed by a `side_session` event, never
+`data/stream/sdk-<kind>-<id>.jsonl` (`opencode-<kind>-<id>.jsonl`), headed by a `side_session` event, never
 by the `runner` event that heads the primary's stream. A side session that
 fails (its CLI does not start, a reconnect fails) is restarted inside the
 same `cousin-runner` after a backoff; the primary and its running turn are
@@ -1362,6 +1362,13 @@ never stopped for it. A side session is not interruptible from the console:
 an interrupt reaches the primary's live turn only. Each side
 session is one more agent CLI process: measured at 300 to 480 MB of
 resident memory per interactive CLI on the reference host.
+
+On `opencode` each side session is one more `opencode serve`, measured at
+about 500 MB resident. It runs on the cousin's one account: the same
+`auth.json`, session store and shell home, with files of its own beside the
+primary's (`opencode-<kind>.runner.json`, `cousin-policy-<kind>.json`,
+`opencode-<kind>.pid`). It starts after the primary's server and loads the
+skills that one exported, so a changed set comes with the runner's next start.
 
 ### [agent] on the opencode lane
 

@@ -27,10 +27,10 @@ from pathlib import Path
 from cousin_lib import boot
 from cousin_lib.delivery import THREAD_KINDS, DeliveryError, thread_id
 from cousin_lib.runner import wake
-from cousin_lib.runner.base import RunnerError
+from cousin_lib.runner.base import PRIMARY, RunnerError
 from cousin_lib.runner.sdk import SdkRunner
 
-PRIMARY, OWN = "primary", "own"
+OWN = "own"
 ALWAYS_PRIMARY = ("operator", "system")
 ACTIVITY_CHARS = 300
 
@@ -163,21 +163,23 @@ def side_streams(home):
             out.setdefault(kind, []).append((mtime, path))
     return {kind: [p for _, p in sorted(rows, reverse=True)] for kind, rows in out.items()}
 
-class SideSession(SdkRunner):
-    """One thread kind's session of its own. An SdkRunner that claims only
-    its kind; polls the inbox instead of binding the home's wake socket
-    (the primary holds it, and the loop claims every `poll_s` anyway);
-    carries the side digest as its first turn's context instead of a row
-    of its own (a `system` row would be the primary's to claim); never
-    proposes (proposals ride the system thread); and never rolls over: at
-    context pressure, or when the primary's generation moves, it RESETS
-    (a final mine, a new session, the side digest again), with no handoff,
-    no [session] hooks and no generation of its own."""
+
+class Side:
+    """What makes a runner a side session, on either lane: one thread
+    kind's session of its own. It claims only its kind; polls the inbox
+    instead of binding the home's wake socket (the primary holds it, and
+    the loop claims every `poll_s` anyway); carries the side digest as its
+    first turn's context instead of a row of its own (a `system` row would
+    be the primary's to claim); never proposes (proposals ride the system
+    thread); and never rolls over: at context pressure, or when the
+    primary's generation moves, it RESETS (a new session, the side digest
+    again), with no handoff, no [session] hooks and no generation of its
+    own."""
 
     # An interrupt row rides the `system` thread, the primary's: a side
     # session that took it would interrupt its own turn and close the row
     # delivered while the primary's task runs on.
-    # SdkRunner._take_interrupts reads this flag.
+    # Each runner's _take_interrupts reads this flag.
     takes_interrupts = False
 
     # The review gate's start-up sweep offers every held entry; only the
@@ -206,18 +208,6 @@ class SideSession(SdkRunner):
     def _doorbell(self):
         return wake.Poller()
 
-    async def _start_fresh(self, *, with_digest):
-        # due first: a new session's first turn carries the side digest,
-        # even when the generation read below fails for a moment
-        self._digest_due = True
-        self._generation = await asyncio.to_thread(boot.read_generation, self.home)
-        self.stream.append("system", {"subtype": "fresh", "digest": "side",
-                                      "session": self.kind})
-
-    async def _propose(self, sid):
-        return None
-
-
     def _request_rollover(self, why):
         """Pressure or PreCompact: a reset at the next boundary, never a
         `flip` row (that is the primary's generation)."""
@@ -242,15 +232,38 @@ class SideSession(SdkRunner):
             return self._generation
         return boot.read_generation(self.home)
 
-    async def _reset_reason(self):
-        now_gen = await asyncio.to_thread(boot.read_generation, self.home)
+    def _why_reset(self):
+        """Why the next boundary starts this session over, or None."""
+        now_gen = boot.read_generation(self.home)
         if self._generation is None:     # a resumed session: its file says which
-            saved = (await asyncio.to_thread(self._read_session_file)).get("generation")
+            saved = self._read_session_file().get("generation")
             self._generation = saved if isinstance(saved, int) else now_gen
         if self._reset_due is not None:
             return self._reset_due
         if now_gen != self._generation:
             return "the primary session moved to generation %d" % now_gen
+        return None
+
+    def _not_run(self, row, exc):
+        """A claimed row whose turn did not start is never stranded."""
+        self.inbox.requeue(row["id"])
+        self.stream.append("error", {"error": "side session %s, before its turn: %s: %s"
+                                     % (self.kind, type(exc).__name__, exc),
+                                     "session": self.kind, "requeued": [row["id"]]})
+
+
+class SideSession(Side, SdkRunner):
+    """A side session on the Agent SDK: a CLI of its own."""
+
+    async def _start_fresh(self, *, with_digest):
+        # due first: a new session's first turn carries the side digest,
+        # even when the generation read below fails for a moment
+        self._digest_due = True
+        self._generation = await asyncio.to_thread(boot.read_generation, self.home)
+        self.stream.append("system", {"subtype": "fresh", "digest": "side",
+                                      "session": self.kind})
+
+    async def _propose(self, sid):
         return None
 
     async def _boundary(self, row):
@@ -259,7 +272,7 @@ class SideSession(SdkRunner):
         generation file, a reset that raised, no session afterwards), it
         goes back to the queue and the loop runs no turn."""
         try:
-            why = await self._reset_reason()
+            why = await asyncio.to_thread(self._why_reset)
             if why is None:
                 return True
             if self._stop.is_set() or not await self._reset(why) or self._client is None:
@@ -267,10 +280,7 @@ class SideSession(SdkRunner):
                 return False
             return True
         except Exception as exc:  # noqa: BLE001 - a claimed row is never stranded
-            self.inbox.requeue(row["id"])
-            self.stream.append("error", {"error": "side session %s, before its turn: %s: %s"
-                                         % (self.kind, type(exc).__name__, exc),
-                                         "session": self.kind, "requeued": [row["id"]]})
+            self._not_run(row, exc)
             return False
 
     async def _reset(self, why):
@@ -354,12 +364,13 @@ RESTART_RESET_S = 300.0
 
 class Sessions:
     """What cousin-runner serves when [agent.sessions] maps a kind to "own":
-    the primary SdkRunner (every kind but the side ones) and one
-    SideSession per side kind, in one process, over one inbox, under one
+    the primary runner (every kind but the side ones) and one
+    side session per side kind, in one process, over one inbox, under one
     runner lock. The Runner protocol answers for the primary (state,
     interrupt, rollover, events: the cousin's generation); `sessions()`
     names every session, for the views. `factories` maps a session name
     to its client factory (tests); `client_factory` is the default.
+    opencode_sessions.py has the set of the opencode lane.
 
     A side session that gives up never ends the process: a
     watcher thread records it on the primary's stream, puts the rows it had
@@ -367,6 +378,8 @@ class Sessions:
     running turn are never touched by a side session's failure."""
 
     kind = "sdk"          # what the `runner` head event reports
+    PRIMARY_RUNNER, SIDE_RUNNER = SdkRunner, SideSession
+    FACTORY = "client_factory"      # the runners' argument for what they talk to
     watch_s = 0.2
 
     def __init__(self, home, *, kinds, client_factory=None, factories=None, **kw):
@@ -378,8 +391,8 @@ class Sessions:
         self.kinds = tuple(kinds)
         if not self.kinds:
             raise SessionsError("Sessions needs at least one side kind")
-        self.primary = SdkRunner(home, client_factory=self._factories.get(PRIMARY, client_factory),
-                                 exclude_kinds=self.kinds, **kw)
+        self.primary = self.PRIMARY_RUNNER(home, exclude_kinds=self.kinds,
+                                           **self._factory(PRIMARY), **kw)
         self.sides = {kind: self._build_side(kind) for kind in self.kinds}
         # main.py's conveniences read these off the runner it serves
         self.root = self.primary.root
@@ -392,10 +405,12 @@ class Sessions:
         self._started_at = {}
         self._restart_at = {}
 
+    def _factory(self, name):
+        return {self.FACTORY: self._factories.get(name, self._client_factory)}
+
     def _build_side(self, kind):
-        return SideSession(self.home, kind=kind, primary_activity=self.primary.activity,
-                           client_factory=self._factories.get(kind, self._client_factory),
-                           **self._kw)
+        return self.SIDE_RUNNER(self.home, kind=kind, primary_activity=self.primary.activity,
+                                **self._factory(kind), **self._kw)
 
     def sessions(self):
         """{name: runner}: "primary" first, then each side kind."""
@@ -437,7 +452,7 @@ class Sessions:
                                                       "attempt": self._attempts[kind]})
             return
         if side.worker_alive():
-            if now - self._started_at.get(kind, now) >= RESTART_RESET_S:
+            if side._opened and now - self._started_at.get(kind, now) >= RESTART_RESET_S:
                 self._attempts[kind] = 0          # it stayed up: a recovery
             return
         why = side.fatal or "its worker ended"
@@ -539,12 +554,26 @@ class Sessions:
     def side_stalled(self):
         """True from a side session's give-up until a rebuild of it has
         CONNECTED once: while it waits for its rebuild, and while the
-        rebuilt side has not opened a client (`_opened`, which a failed
-        connect never sets). `--once` exits 3 on it after its give-up clock.
-        The clock runs on across failed rebuilds (were each rebuild to
-        restart it, exit 3 would come after about 26 s under the real
-        backoff, not 10), and a rebuild that connects clears it at once (a
-        healthy side serving a slow row must not make `--once` exit 3). The
-        long-running mode keeps rebuilding it."""
+        rebuilt side has not opened a client (`_opened`, which every runner
+        class sets and a failed connect never does). `--once` exits 3 on it
+        after its give-up clock. The clock runs on across failed rebuilds
+        (were each rebuild to restart it, exit 3 would come after about 26 s
+        under the real backoff, not 10), and a rebuild that connects clears
+        it at once (a healthy side serving a slow row must not make `--once`
+        exit 3). The long-running mode keeps rebuilding it."""
         return bool(self._restart_at) or any(
             self._attempts[kind] and not self.sides[kind]._opened for kind in self.kinds)
+
+    def side_start_s(self):
+        """What `--once` adds to its give-up clock while a rebuild's start is
+        under way: that runner's own `start_limit_s`; 0 when none is under
+        way or the runner names no limit. An opencode server can take longer to
+        come up than the plain clock (9.6 to 15.7 s measured on a quiet
+        host, 22.7 s on a busy one). It bounds the wait, not the start: one
+        that is slower still and healthy ends `--once` with 3. A start that
+        fails puts the side back to waiting, where the plain clock counts
+        again."""
+        return max((float(getattr(side, "start_limit_s", 0.0))
+                    for kind, side in list(self.sides.items())
+                    if self._attempts[kind] and kind not in self._restart_at
+                    and not side._opened and side.worker_alive()), default=0.0)

@@ -232,7 +232,7 @@ and `opencode` kinds do not write it. The System page's tool faults tab reads it
 
 | kind | agent loop | account kinds | what it is for |
 |---|---|---|---|
-| `sdk` | the Claude Agent SDK (its bundled Claude Code CLI), in-process tools and hooks | `claude-login` (and `host`), `claude-token`, `anthropic-key`, `openrouter` | the default lane: Claude models, on a login or an API key (an `openrouter` key goes through OpenRouter's Anthropic-compatible endpoint). Side sessions (`[agent.sessions]`) are this kind only |
+| `sdk` | the Claude Agent SDK (its bundled Claude Code CLI), in-process tools and hooks | `claude-login` (and `host`), `claude-token`, `anthropic-key`, `openrouter` | the default lane: Claude models, on a login or an API key (an `openrouter` key goes through OpenRouter's Anthropic-compatible endpoint). |
 | `fake` | none: a scripted turn that answers at once | none needed | tests, demos and the Docker exit checks: the whole lane (inbox, stream, [supervisor](../glossary.md#supervisor)) with no model |
 | `opencode` | `opencode serve`, driven over HTTP and its event stream (`OpencodeRunner`) | `opencode`, `openrouter` (as the one provider `openrouter`) | another provider's models on its own API key, or a local OpenAI-compatible model. Never a Claude subscription |
 | `tmux` | the host's interactive Claude Code CLI in a tmux pane on the framework's own socket (`run/tmux.sock`), driven by `TmuxRunner`; the CLI's transcript is the source of truth, its hooks only wake the runner | `claude-login` (and `host`) only | the fallback if Agent SDK usage moves off subscription limits. It cannot fold a message into a running turn (`midturn_fold`) |
@@ -321,8 +321,8 @@ the CLI's own MCP status names the tools only).
 
 The lanes do not mix: an `opencode` cousin on a Claude account, or an `sdk`,
 `fake` or `embedded` cousin on an `opencode` account, is refused at start (exit 2), and
-so is an `opencode`, `fake`, `tmux` or `embedded` cousin with `[agent.sessions]` mapping a
-kind to `"own"` (side sessions are the `sdk` kind's).
+so is a `fake`, `tmux` or `embedded` cousin with `[agent.sessions]` mapping a
+kind to `"own"` (side sessions are for the `sdk` and `opencode` kinds).
 
 **The opencode lane never carries Claude subscription traffic.** No
 `claude-login` or `claude-token` account runs on it, an Anthropic OAuth login
@@ -494,7 +494,6 @@ none is a contract item:
   its session (`agent_id`), and its tokens and cost count for the turn that
   started it. Its text and thinking stay in its own session; the parent gets
   its last answer as the `task` call's result.
-- **No side sessions** (`[agent.sessions]` with `"own"` is refused).
 - **No background task events:** the `task_*` `system` events and the
   pane's bg tasks list are the SDK lane's; a subagent here is a job.
 - **A usage limit is read from the provider's words.** opencode passes on the

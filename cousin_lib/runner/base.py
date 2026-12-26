@@ -132,6 +132,9 @@ FOLDED_SOURCE = "chat"
 # a turn boundary with no live turn running, it is closed `failed` with
 # NO_TURN and never runs as a turn.
 INTERRUPT = "interrupt"
+# The session a runner is (runner/sessions.py): the primary holds the
+# generation; a side session is named by the thread kind it answers.
+PRIMARY = "primary"
 NO_TURN = "no turn was running"
 
 

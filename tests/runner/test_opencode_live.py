@@ -117,11 +117,14 @@ class TestLiveOpencode(HermeticCase):
         return self.up()
 
     def up(self):
-        r = runner_for(self.home)
+        self.whole = runner_for(self.home)      # the primary, or the set around it
+        r = getattr(self.whole, "primary", self.whole)
         self.assertIsInstance(r, OpencodeRunner)
         self.raw = r._events = _Recording()
+        for each in getattr(self.whole, "sides", {}).values():
+            self.addCleanup(self._kill, each)
         self.addCleanup(self._kill, r)
-        r.start()
+        self.whole.start()
         self.assertTrue(_wait(lambda: r.opencode_session is not None or r.fatal, BOOT_S),
                         "no session within %ss" % BOOT_S)
         self.assertIsNone(r.fatal)
@@ -250,6 +253,24 @@ class TestLiveOpencode(HermeticCase):
         self.assertEqual(self.done(c), "delivered")
         self.assertIn("sending them failed. UnknownError: ImageDecodeError: Image could not be"
                       " decoded]", self.content()[-1])
+
+    def test_a_side_session_answers_a_peer_while_the_primary_works(self):
+        r = self.boot([("slow", 25, "the long task"), ("text", "hi Testa")],
+                      agent='\n[agent.sessions]\npeer = "own"\n')
+        side = self.whole.sides["peer"]
+        self.assertTrue(_wait(lambda: side.opencode_session or side.fatal, BOOT_S))
+        self.assertIsNone(side.fatal)
+        a = r.enqueue(_op("a long task"))
+        self.provider.wait(lambda reqs: any(q.get("chat") and not q.get("aux") for q in reqs),
+                           TURN_S)
+        b = r.enqueue(Item("peer:testa", "chat", "quick question", sender="Testa"))
+        self.assertTrue(_wait(lambda: self.outcome(b) == "delivered", TURN_S))
+        self.assertEqual((r.state(), self.outcome(a)), ("running", None))
+        self.assertIn("SIDE SESSION: peer threads of wren", self.provider.chats()[1]["last_user"])
+        self.assertEqual(self.done(a), "delivered")
+        self.assertEqual([p["text"] for p in self.payloads("text")], ["the long task"])
+        self.assertEqual([e["payload"]["text"] for e in side.events() if e["kind"] == "text"],
+                         ["hi Testa"])
 
     def test_a_usage_limit_is_waited_out_inside_the_turn(self):
         r = self.boot([("status", 429, "Rate limit reached for m1"), ("text", "back")])

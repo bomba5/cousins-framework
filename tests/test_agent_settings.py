@@ -72,10 +72,10 @@ class Describe(_Case):
         s = d["settings"]
         self.assertEqual(d["lane"], "opencode")
         for key in ("model", "small_model", "shell_env", "opencode_bin",
-                    "opencode_models_fetch", "rollover_at_percent", "reply_gate", "effort"):
+                    "opencode_models_fetch", "rollover_at_percent", "reply_gate", "effort",
+                    "sessions"):
             self.assertIn(key, s, key)
-        for key in ("thinking_display", "sessions"):
-            self.assertNotIn(key, s, key)
+        self.assertNotIn("thinking_display", s)
         self.assertTrue(s["opencode_bin"]["readonly"])
         self.assertEqual(s["account"]["choices"], ["box", "oc"])
         self.assertEqual(s["shell_env"]["value"], ["LANG"])

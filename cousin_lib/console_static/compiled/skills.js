@@ -300,14 +300,13 @@ function SkillDiffAct({ open, showUrl, actUrl, label, confirm, said, onDone }) {
     }
   )));
 }
-function SkillRepoApproval({ repo, base, onDone }) {
-  const url = `${base}/${skillPath(repo)}`;
+function SkillRepoApproval({ repo, showUrl, actUrl, onDone }) {
   return /* @__PURE__ */ React.createElement(
     SkillDiffAct,
     {
       open: `${repo}: show what changed since the approval...`,
-      showUrl: `${url}/difference`,
-      actUrl: `${url}/approve`,
+      showUrl,
+      actUrl,
       label: "approve this difference",
       confirm: "click again: approve main as it is",
       said: `${repo} approved`,
@@ -386,7 +385,15 @@ function SkillsSystemView() {
       title: repo.repo,
       sub: !repo.exists ? "no repository yet: the first approval creates it" : repo.trusted ? `approved at ${String(repo.approved).slice(0, 10)}` : "main has moved past its last approval: nothing loads from it"
     },
-    repo.exists && !repo.trusted && /* @__PURE__ */ React.createElement(SkillRepoApproval, { repo: repo.repo, base: "/api/skills/repos", onDone: done }),
+    repo.exists && !repo.trusted && /* @__PURE__ */ React.createElement(
+      SkillRepoApproval,
+      {
+        repo: repo.repo,
+        showUrl: `/api/skills/repos/${skillPath(repo.repo)}/difference`,
+        actUrl: `/api/skills/repos/${skillPath(repo.repo)}/approve`,
+        onDone: done
+      }
+    ),
     repo.exists && repo.trusted && repo.folders.length === 0 && /* @__PURE__ */ React.createElement("span", { className: "muted", style: SKILL_MONO }, "no skills"),
     repo.folders.map((f) => /* @__PURE__ */ React.createElement("div", { key: f.folder, style: { display: "flex", flexDirection: "column", gap: 8 } }, /* @__PURE__ */ React.createElement(SectionLabel, { style: { marginTop: 6 } }, f.folder === "shared" ? "shared (every cousin)" : f.left ? `${f.folder} (dismissed)` : f.folder), f.left && /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement("span", { className: "muted", style: SKILL_MONO }, "nobody loads: ", f.skills.map((sk) => sk.name).join(", ")), /* @__PURE__ */ React.createElement(
       SkillDiffAct,
@@ -505,7 +512,16 @@ function CousinSkillsPanel({ cousin }) {
     load();
   };
   const toggle = (key) => setOpen((o) => o === key ? null : key);
-  return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(SectionLabel, { style: { marginTop: 20 } }, "skills"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, note && /* @__PURE__ */ React.createElement(SysNote, { msg: note }), data.error && /* @__PURE__ */ React.createElement(SysNote, { msg: { ok: false, text: data.error } }), /* @__PURE__ */ React.createElement("span", { className: "muted", style: SKILL_MONO }, "repositories: ", (data.repos || []).join(", ") || "none", " (cousin settings: skill repos); loads at the next start"), (data.states || []).filter((st) => st.exists && !st.trusted).map((st) => /* @__PURE__ */ React.createElement(SkillRepoApproval, { key: st.repo, repo: st.repo, base: `${base}/repos`, onDone: done })), (data.loaded || []).map((sk) => {
+  return /* @__PURE__ */ React.createElement(React.Fragment, null, /* @__PURE__ */ React.createElement(SectionLabel, { style: { marginTop: 20 } }, "skills"), /* @__PURE__ */ React.createElement("div", { style: { display: "flex", flexDirection: "column", gap: 8 } }, note && /* @__PURE__ */ React.createElement(SysNote, { msg: note }), data.error && /* @__PURE__ */ React.createElement(SysNote, { msg: { ok: false, text: data.error } }), /* @__PURE__ */ React.createElement("span", { className: "muted", style: SKILL_MONO }, "repositories: ", (data.repos || []).join(", ") || "none", " (cousin settings: skill repos); loads at the next start"), (data.states || []).filter((st) => st.exists && !st.trusted).map((st) => /* @__PURE__ */ React.createElement(
+    SkillRepoApproval,
+    {
+      key: st.repo,
+      repo: st.repo,
+      showUrl: `${base}/repos/${skillPath(st.repo)}/difference`,
+      actUrl: `${base}/repos/${skillPath(st.repo)}/approve`,
+      onDone: done
+    }
+  )), (data.loaded || []).map((sk) => {
     const key = `loaded/${sk.plugin}/${sk.name}`;
     const url = `${base}/approved/${skillPath(sk.plugin, sk.name)}`;
     return /* @__PURE__ */ React.createElement(

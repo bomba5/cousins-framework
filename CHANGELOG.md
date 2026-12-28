@@ -3,6 +3,13 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.39.1 - 2026-12-28
+
+### Changed
+
+- The sidebar shows no grades. A grade's sign stays beside the name in the chat's header
+  and on the Staff page.
+
 ## 4.39.0 - 2026-12-28
 
 ### Added

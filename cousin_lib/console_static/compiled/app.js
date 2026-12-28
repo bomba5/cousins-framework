@@ -201,7 +201,6 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
       },
       /* @__PURE__ */ React.createElement(CousinLed, { c }),
       /* @__PURE__ */ React.createElement("span", { style: { fontWeight: n ? 600 : 400 } }, (c.name || c.slug).toLowerCase()),
-      /* @__PURE__ */ React.createElement(GradeSign, { grade: staffEntry(staff, "grades", staffPerson(staff, c.slug).grade), size: 11 }),
       n > 0 && /* @__PURE__ */ React.createElement("span", { className: "unread-count", title: `${n} unread repl${n === 1 ? "y" : "ies"}` }, n > 9 ? "9+" : n),
       asks > 0 && /* @__PURE__ */ React.createElement("span", { className: "asks-count", title: `${asks} open decision${asks === 1 ? "" : "s"}: answer in the chat` }, "? ", asks),
       c.hidden && /* @__PURE__ */ React.createElement("span", { className: "badge", title: "hidden (revealed by Settings: show hidden)", style: { background: "oklch(from var(--fg-3) l c h / 0.25)" } }, "hidden")

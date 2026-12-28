@@ -333,6 +333,15 @@ function useNarrowerThan(px) {
   }, []);
   return [ref, narrow];
 }
+function useLiveBack() {
+  const [n, setN] = React.useState(0);
+  React.useEffect(() => {
+    const on = () => setN((x) => x + 1);
+    window.addEventListener("fw-live-back", on);
+    return () => window.removeEventListener("fw-live-back", on);
+  }, []);
+  return n;
+}
 function useLongOp(slug) {
   const [op, setOp] = React.useState(null);
   const load = React.useCallback(async () => {
@@ -377,6 +386,7 @@ Object.assign(window, {
   SlotEntry,
   SecretField,
   secretStateText,
+  useLiveBack,
   useLongOp,
   LongOpStatus,
   useMobileLayout,

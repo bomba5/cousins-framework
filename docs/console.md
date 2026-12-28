@@ -215,6 +215,8 @@ warnings, then the running ones, then the stopped ones. The columns:
   pulses), amber idle (rate limited or starting too), red errored or
   waiting on you, gray stopped. A [turn](glossary.md#turn) the CLI starts on its own, when a
   background task finishes, counts as working.
+  The dot follows within about two seconds. A page that heard nothing for 40
+  seconds connects again by itself, and one you come back to does so at once.
 - **cousin**: name, slug and role.
 - **runner**: the [lane](glossary.md#lane), read from the row: the runner's own kind (`sdk`,
   `opencode`, ...), `tmux`, `worker` or `remote`.

@@ -360,6 +360,20 @@ function useNarrowerThan(px) {
   return [ref, narrow];
 }
 
+// ---- the live stream ----
+// Counts the times the page's live stream came back from silence (data.jsx
+// liveEvents). A view with a stream of its own names it in the effect that
+// opens that stream: both were on the network that went away.
+function useLiveBack() {
+  const [n, setN] = React.useState(0);
+  React.useEffect(() => {
+    const on = () => setN(x => x + 1);
+    window.addEventListener("fw-live-back", on);
+    return () => window.removeEventListener("fw-live-back", on);
+  }, []);
+  return n;
+}
+
 // ---- long operations --------------------------------------------------------
 // A cousin's long operation (console/longop.py): [op, reload] from GET
 // /api/cousins/<slug>/op, reloaded on each `cousin-op` event for the slug
@@ -409,6 +423,6 @@ function LongOpStatus({ slug, kind }) {
 Object.assign(window, {
   Led, Pill, StatePill, Bar, Spark, HeartbeatGraph, I,
   registerSlot, slotEntries, Slot, registerView, registeredViews, registeredView, RESERVED_VIEW_IDS,
-  SlotBoundary, SlotEntry, SecretField, secretStateText, useLongOp, LongOpStatus,
+  SlotBoundary, SlotEntry, SecretField, secretStateText, useLiveBack, useLongOp, LongOpStatus,
   useMobileLayout, useNarrowerThan,
 });

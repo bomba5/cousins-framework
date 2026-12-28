@@ -97,6 +97,77 @@ function fmtTokens(n) {
 function fmtPct(n) {
   return (isFinite(n) ? n : 0).toFixed(1) + "%";
 }
+const LIVE_QUIET_MS = 4e4;
+const LIVE_RETURN_MS = 2e4;
+function liveEvents(onEvent) {
+  let es = null, retry = null, closed = false, backoffMs = 1e3, heardAt = 0, wasSilent = false;
+  const drop = () => {
+    const old = es;
+    es = null;
+    try {
+      if (old) old.close();
+    } catch (_) {
+    }
+  };
+  const open = () => {
+    retry = null;
+    if (closed) return;
+    heardAt = Date.now();
+    let mine;
+    try {
+      mine = es = new EventSource("/api/events");
+    } catch (e) {
+      console.error("EventSource failed, no live updates:", e);
+      return;
+    }
+    mine.onmessage = (ev) => {
+      if (mine !== es) return;
+      heardAt = Date.now();
+      if (wasSilent) {
+        wasSilent = false;
+        window.dispatchEvent(new CustomEvent("fw-live-back"));
+      }
+      try {
+        onEvent(JSON.parse(ev.data));
+        backoffMs = 1e3;
+      } catch (_) {
+      }
+    };
+    mine.onerror = () => {
+      if (mine !== es) return;
+      drop();
+      retry = setTimeout(open, Math.min(backoffMs, 15e3));
+      backoffMs = Math.min(backoffMs * 2, 15e3);
+    };
+  };
+  const check = (limit) => {
+    if (closed || retry !== null || Date.now() - heardAt < limit) return;
+    wasSilent = true;
+    drop();
+    open();
+  };
+  const back = () => {
+    if (closed || document.visibilityState !== "visible") return;
+    if (retry !== null) {
+      clearTimeout(retry);
+      open();
+    } else check(LIVE_RETURN_MS);
+  };
+  const watch = setInterval(() => check(LIVE_QUIET_MS), 5e3);
+  document.addEventListener("visibilitychange", back);
+  window.addEventListener("pageshow", back);
+  window.addEventListener("online", back);
+  open();
+  return () => {
+    closed = true;
+    clearInterval(watch);
+    if (retry !== null) clearTimeout(retry);
+    document.removeEventListener("visibilitychange", back);
+    window.removeEventListener("pageshow", back);
+    window.removeEventListener("online", back);
+    drop();
+  };
+}
 function chatSeenKey(slug, user) {
   return `console_chat_seen_${slug}_${user || "-"}`;
 }
@@ -111,6 +182,7 @@ Object.assign(window, {
   fmtPct,
   NOW,
   chatSeenKey,
+  liveEvents,
   apiGet,
   apiSend,
   fetchCousins,

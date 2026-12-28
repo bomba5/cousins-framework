@@ -3,6 +3,21 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.40.0 - 2026-12-28
+
+### Added
+
+- **A cousin's dot follows within about two seconds.** The console sent the states with
+  the fleet, every 15 seconds, so a short turn could start and end unseen. A new
+  `cousin-state` event on `GET /api/events` carries each change by itself.
+
+### Fixed
+
+- **A page no longer keeps old states when its live updates go silent.** A phone that
+  slept or changed network could show every cousin as idle until the page was loaded
+  again: its stream was open, without data and without an error. The page now connects
+  again after 40 seconds of silence, and at once when you come back to it.
+
 ## 4.39.1 - 2026-12-28
 
 ### Changed

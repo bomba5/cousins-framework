@@ -302,6 +302,64 @@ def account_limits(server):
         return {}
 
 
+def live_fields(home):
+    """What a runner cousin's row says about right now: `runner` (its
+    status), `status` and `active`. The row and the `cousin-state` event
+    both read it here, so they cannot disagree."""
+    from cousin_lib.runner import status as runner_status
+    runner = runner_status.status(home)
+    alive = bool(runner["alive"])
+    return {"runner": runner, "status": "running" if alive else "stopped",
+            "active": alive and runner["state"] in ("running", "waiting_permission")}
+
+
+class LiveStates:
+    """The `states` source of the events poller: {slug: live_fields} of the
+    local runner cousins. It is asked every 2 s, so a cousin is read again
+    only when its stream directory, its stream's size or its runner's lock
+    changed, and the fleet's list only every `LIST_S`."""
+
+    LIST_S = 15.0
+
+    def __init__(self, server, *, clock=time.monotonic):
+        self.server, self.clock = server, clock
+        self._homes, self._listed = [], None
+        self._seen = {}         # slug -> (what it was read at, its fields)
+
+    def _mark(self, home, session):
+        from cousin_lib.runner.main import is_running
+        streams = Path(home) / "data" / "stream"
+        def stat(path, field):
+            try:
+                return getattr(path.stat(), field)
+            except OSError:
+                return None
+        return (is_running(home), stat(streams, "st_mtime_ns"),
+                stat(streams / (session + ".jsonl"), "st_size") if session else None)
+
+    def __call__(self):
+        now = self.clock()
+        if self._listed is None or now - self._listed >= self.LIST_S:
+            self._listed = now
+            self._homes = [(c.slug, c.home)
+                           for c in FrameworkConfig(self.server.root).list_cousins()
+                           if _is_runner(c)]
+        out = {}
+        for slug, home in self._homes:
+            mark, fields = self._seen.get(slug, (None, None))
+            session = fields["runner"]["session"] if fields else None
+            # marked before it is read: what lands in between is read next time
+            fresh = self._mark(home, session)
+            if fields is None or fresh != mark:
+                fields = live_fields(home)
+                if fields["runner"]["session"] != session:
+                    fresh = None                    # another stream: mark it next time
+            self._seen[slug] = (fresh, fields)
+            out[slug] = fields
+        self._seen = {slug: self._seen[slug] for slug in out}
+        return out
+
+
 def fleet_row(server, config, defaults=None, snap=_UNREAD, plugins=None, decisions=None,
               limits=None):
     raw = read_toml(config.home)
@@ -317,12 +375,9 @@ def fleet_row(server, config, defaults=None, snap=_UNREAD, plugins=None, decisio
     runner = None
     if _is_runner(config):
         # the runner's lock and stream, never the chat port or tmux
-        from cousin_lib.runner import status as runner_status
-        runner = runner_status.status(config.home)
+        live = live_fields(config.home)
         chat = "console"
-        status = "running" if runner["alive"] else "stopped"
-        active = bool(runner["alive"]) and runner["state"] in ("running",
-                                                                "waiting_permission")
+        runner, status, active = live["runner"], live["status"], live["active"]
     elif config.type == "worker":
         status = "stopped" if supervisor.is_held(config.home) else "running"
         active = False

@@ -1687,6 +1687,7 @@ function PaneView({ cousin, onClose, serial }) {
   // console restart, a backgrounded tab and transient network blips heal
   // without user action. The contract allows any mix of `pane` and `delta`
   // frames; both are handled.
+  const liveBack = useLiveBack();
   React.useEffect(() => {
     if (!slug || !xtermReady) return;
     let es;
@@ -1773,7 +1774,7 @@ function PaneView({ cousin, onClose, serial }) {
       if (reconnectTimer) clearTimeout(reconnectTimer);
       try { if (es) es.close(); } catch (_e) {}
     };
-  }, [slug, xtermReady]);
+  }, [slug, xtermReady, liveBack]);
 
   // Tick for 'X s ago' labels
   const [, setNow] = React.useState(Date.now());
@@ -2694,9 +2695,7 @@ function RunnerPaneView({ cousin, onClose, chatUser, chatHidden }) {
   const [status, setStatus] = React.useState("connecting");
   // Liveness/state follow the stream (paneLiveness), with the fleet row as
   // the fallback before any stream evidence and the tiebreaker whenever it
-  // refreshes after the last stream evidence (the fleet row's
-  // own 15s poll otherwise left the header and the interrupt button lagging
-  // a runner restart or stop by up to 15s).
+  // refreshes after the last stream evidence.
   const [live, setLive] = React.useState(() => paneLiveness(null, { kind: "fleet" }, runner));
   const [said, setSaid] = React.useState("");
   const [note, setNote] = React.useState(null);
@@ -2713,14 +2712,15 @@ function RunnerPaneView({ cousin, onClose, chatUser, chatHidden }) {
   // override a live stream event with the same old bug, just shorter.
   const runnerKey = runnerFleetKey(runner);
 
-  // The fleet row's own data only actually changes when the cousins-refresh
-  // poll lands (or the initial snapshot), not on every render and not on an
+  // The fleet row's own data only actually changes when a cousins-refresh or
+  // a cousin-state lands (or the initial snapshot), not on every render and not on an
   // unrelated cousin-status patch, so this fires once per real refresh: a
   // fresh, authoritative snapshot that outranks stale stream state.
   React.useEffect(() => {
     setLive(prev => paneLiveness(prev, { kind: "fleet" }, runnerRef.current));
   }, [runnerKey]);
 
+  const liveBack = useLiveBack();
   React.useEffect(() => {
     if (!slug) return undefined;
     setEvents([]);
@@ -2755,7 +2755,7 @@ function RunnerPaneView({ cousin, onClose, chatUser, chatHidden }) {
       push({ kind: "session", payload });
     });
     return () => { es.close(); if (frame !== null) window.cancelAnimationFrame(frame); };
-  }, [slug]);
+  }, [slug, liveBack]);
 
   // Follow the stream only while the reader is at the bottom: scrolled up,
   // a new event leaves the view where it is and offers a jump back.

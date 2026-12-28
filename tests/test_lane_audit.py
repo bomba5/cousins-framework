@@ -42,6 +42,7 @@ SITES = (
     ('cousin_lib/console/routes_fleet.py', 'def _is_runner(config):', 'transport'),
     ('cousin_lib/console/routes_fleet.py', 'return isinstance(delivery.backend_for(config.home), delivery.InboxBackend)', 'transport'),
     ('cousin_lib/console/routes_fleet.py', 'if spawn.runner_lane(config.home):', 'transport'),
+    ('cousin_lib/console/routes_fleet.py', 'if _is_runner(c)]', 'transport'),
     ('cousin_lib/console/routes_fleet.py', 'chat = None if _is_runner(config) else chat_health(config)', 'transport'),
     ('cousin_lib/console/routes_fleet.py', 'if _is_runner(config):', 'transport'),
     ('cousin_lib/console/routes_fleet.py', 'from delivery.RUNNER_KINDS), `default_runner` (COUSIN_DEFAULT_RUNNER,', 'kinds'),

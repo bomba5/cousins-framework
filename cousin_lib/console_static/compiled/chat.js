@@ -1553,6 +1553,7 @@ function PaneView({ cousin, onClose, serial }) {
       lastTextRef.current = "";
     };
   }, [slug, xtermReady]);
+  const liveBack = useLiveBack();
   React.useEffect(() => {
     if (!slug || !xtermReady) return;
     let es;
@@ -1640,7 +1641,7 @@ function PaneView({ cousin, onClose, serial }) {
       } catch (_e) {
       }
     };
-  }, [slug, xtermReady]);
+  }, [slug, xtermReady, liveBack]);
   const [, setNow] = React.useState(Date.now());
   React.useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1e3);
@@ -2492,6 +2493,7 @@ function RunnerPaneView({ cousin, onClose, chatUser, chatHidden }) {
   React.useEffect(() => {
     setLive((prev) => paneLiveness(prev, { kind: "fleet" }, runnerRef.current));
   }, [runnerKey]);
+  const liveBack = useLiveBack();
   React.useEffect(() => {
     if (!slug) return void 0;
     setEvents([]);
@@ -2532,7 +2534,7 @@ function RunnerPaneView({ cousin, onClose, chatUser, chatHidden }) {
       es.close();
       if (frame !== null) window.cancelAnimationFrame(frame);
     };
-  }, [slug]);
+  }, [slug, liveBack]);
   const atBottomRef = React.useRef(true);
   const [behind, setBehind] = React.useState(false);
   const onListScroll = () => {

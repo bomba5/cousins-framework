@@ -1447,12 +1447,13 @@ Any of `default_model` (one word, as the agent command renders it), `default_eff
 
 The live stream every open tab holds. Server-sent events, each frame a `data:` line with `{"kind": "...", "data": ...}`. The first frame is always a `snapshot`. A `: ping` comment goes out after 25 s of silence.
 
-The events come from two places: route handlers announce what they just did, and a poller inside the console re-reads the stores and sends the differences (jobs, timed flip requests, the tracker and meetings every 2 s; the fleet, the loops and the fire times every 15 s). If a tab falls behind by 200 frames it's dropped; it reconnects and gets a fresh snapshot, so nothing is lost.
+The events come from two places: route handlers announce what they just did, and a poller inside the console re-reads the stores and sends the differences (jobs, the runner cousins' states, timed flip requests, the tracker and meetings every 2 s; the fleet, the loops and the fire times every 15 s). If a tab falls behind by 200 frames it's dropped; it reconnects and gets a fresh snapshot, so nothing is lost. A page that has heard nothing for 40 s opens the stream again (20 s when you come back to it): a phone that slept or changed network can leave it open and silent, without an error.
 
 | kind | data | sent when |
 |---|---|---|
 | `snapshot` | `{"cousins", "loops", "jobs", "daemon"}` | on connect; the same rows the GET routes return |
 | `cousins-refresh` | `[row]` | every fleet poll, and after spawn, identity edits and hive changes |
+| `cousin-state` | `{"slug", "runner", "status", "active"}` | a runner cousin's turn started or ended, or its runner came or went (the poller, every 2 s); the three fields are the row's own |
 | `loops-refresh` | `[row]` | every loops poll, and after a loops save |
 | `cousin-status` | `{"slug", "status", "error"?}` | `starting` when a start or restart begins, then `start failed` (with `error`) when the start is refused, or `started` when a restart's background start succeeds; `stopping` when a stop, restart or dismiss begins, then `stop failed` when the stop is refused |
 | `job-add`, `job-update` | job row | a job appeared or changed |

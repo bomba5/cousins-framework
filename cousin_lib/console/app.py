@@ -326,6 +326,7 @@ class ConsoleServer:
         from cousin_lib.console import routes_fleet, routes_loops, sse
         sse.configure(
             cousins=lambda: routes_fleet.fleet_rows(self),
+            states=routes_fleet.LiveStates(self),
             loops=lambda: routes_loops.loops_rows(self)["loops"])
         sse.stop_poller()
         sse.start_poller(root=self.root)

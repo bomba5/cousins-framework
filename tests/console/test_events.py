@@ -97,6 +97,22 @@ class TestPoller(EventsCase):
         events = p.poll(now=6.0)
         self.assertIn(("job-delete", {"id": jid}), events)
 
+    def test_a_changed_state_is_a_cousin_state_on_the_fast_pass(self):
+        idle = {"runner": {"state": "idle"}, "status": "running", "active": False}
+        busy = {"runner": {"state": "running"}, "status": "running", "active": True}
+        now = {"wren": idle, "sam": idle}
+        p = self._poller(sources={"states": lambda: now})
+        def states(at):
+            return [d for k, d in p.poll(now=at) if k == "cousin-state"]
+        self.assertEqual(states(0.0), [])                       # the baseline
+        now = {"wren": busy, "sam": idle}
+        self.assertEqual(states(2.0), [{"slug": "wren", **busy}])
+        self.assertEqual(states(4.0), [])
+        now = None                                              # a failed read says nothing
+        self.assertEqual(states(6.0), [])
+        now = {"wren": idle, "sam": idle}
+        self.assertEqual(states(8.0), [{"slug": "wren", **idle}])
+
     def test_jobs_poll_every_two_seconds_fleet_every_fifteen(self):
         calls = {"jobs": 0, "cousins": 0, "loops": 0}
 

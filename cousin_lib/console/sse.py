@@ -7,8 +7,9 @@ Three parts, none of them a store:
   stops a cousin, runs a flip or mutates the tracker calls `emit` at the
   moment it acts, and every open stream receives the frame;
 - the poller: one thread that re-reads the stores other components own
-  (`jobs.db` and the request store every 2 s, the fleet, the loops rows,
-  the fire state and the tracker every 15 s or 2 s as the contract says)
+  (`jobs.db`, the request store and the cousins' states every 2 s, the
+  fleet, the loops rows, the fire state and the tracker every 15 s or 2 s
+  as the contract says)
   and emits only the differences; a dropped frame costs a reconnect and
   a fresh snapshot, never data;
 - the stream: a generator the server iterates, snapshot first, then
@@ -34,7 +35,7 @@ from cousin_lib.config import FrameworkConfig
 from cousin_lib.console import router
 
 PING = b": ping\n\n"
-_FAST = 2.0    # jobs, requests, tracker
+_FAST = 2.0    # jobs, requests, tracker, the cousins' states
 _SLOW = 15.0   # fleet, loops rows, fire state
 
 
@@ -141,6 +142,7 @@ def _registry_rows(root):
 def _default_sources(root):
     return {
         "cousins": lambda: _registry_rows(root),
+        "states": lambda: {},
         "loops": lambda: [],
         "daemon": loops.daemon_status,
         "jobs": lambda: (jobs.reap_lost_quietly(), jobs.list_jobs(limit=200))[1],
@@ -216,6 +218,7 @@ class Poller:
         self.clock, self.emit = clock, emit
         self._next_fast = self._next_slow = None
         self._jobs = None
+        self._states = None
         self._tracker = None
         self._meetings = None
         self._decisions = _UNPOLLED
@@ -231,6 +234,7 @@ class Poller:
         events = []
         if self._next_fast is None or now >= self._next_fast:
             self._next_fast = now + self.fast
+            self._diff_states(events)
             self._diff_jobs(events)
             self._diff_flips(events)
             self._diff_tracker(events)
@@ -244,6 +248,18 @@ class Poller:
         for kind, data in events:
             self.emit(kind, data)
         return events
+
+    def _diff_states(self, events):
+        """A cousin that starts or ends a turn says so within one fast
+        pass; the fleet's whole rows follow on the slow one."""
+        rows = _call(self.sources, "states", None)
+        if rows is None:
+            return                      # not read: what was known stands
+        if self._states is not None:
+            for slug, row in rows.items():
+                if row != self._states.get(slug):
+                    events.append(("cousin-state", {"slug": slug, **row}))
+        self._states = rows
 
     def _diff_jobs(self, events):
         rows = {r["id"]: r for r in _call(self.sources, "jobs", [])}

@@ -107,6 +107,84 @@ function fmtTokens(n) {
 }
 function fmtPct(n) { return (isFinite(n) ? n : 0).toFixed(1) + "%"; }
 
+// ============ The live stream ============
+// A phone that slept or changed network can leave the stream open and
+// silent: no error, no data, and the page shows old states until it is
+// loaded again. The server sends the fleet every 15 s, so silence is the sign.
+const LIVE_QUIET_MS = 40000;    // two fleet rounds missed, and some slack
+const LIVE_RETURN_MS = 20000;   // back on the page: one missed is enough
+
+// Holds GET /api/events open and hands each {kind, data} to onEvent, until
+// the function it returns is called. An error waits 1 s to 15 s before the
+// next try; a silent stream is replaced at once. When a replacement speaks,
+// `fw-live-back` tells the page's other streams (ui.jsx useLiveBack): they
+// went silent with it.
+function liveEvents(onEvent) {
+  let es = null, retry = null, closed = false, backoffMs = 1000, heardAt = 0, wasSilent = false;
+  const drop = () => {
+    const old = es;
+    es = null;
+    try { if (old) old.close(); } catch (_) { /* already gone */ }
+  };
+  const open = () => {
+    retry = null;
+    if (closed) return;
+    heardAt = Date.now();
+    let mine;
+    try {
+      mine = es = new EventSource("/api/events");
+    } catch (e) {
+      console.error("EventSource failed, no live updates:", e);
+      return;
+    }
+    mine.onmessage = (ev) => {
+      if (mine !== es) return;
+      heardAt = Date.now();
+      if (wasSilent) {
+        wasSilent = false;
+        window.dispatchEvent(new CustomEvent("fw-live-back"));
+      }
+      try {
+        onEvent(JSON.parse(ev.data));
+        backoffMs = 1000;
+      } catch (_) { /* ignore parse errors */ }
+    };
+    mine.onerror = () => {
+      if (mine !== es) return;
+      drop();
+      retry = setTimeout(open, Math.min(backoffMs, 15000));
+      backoffMs = Math.min(backoffMs * 2, 15000);
+    };
+  };
+  const check = (limit) => {
+    if (closed || retry !== null || Date.now() - heardAt < limit) return;
+    wasSilent = true;
+    drop();
+    open();
+  };
+  const back = () => {
+    if (closed || document.visibilityState !== "visible") return;
+    if (retry !== null) {
+      clearTimeout(retry);
+      open();
+    } else check(LIVE_RETURN_MS);
+  };
+  const watch = setInterval(() => check(LIVE_QUIET_MS), 5000);
+  document.addEventListener("visibilitychange", back);
+  window.addEventListener("pageshow", back);
+  window.addEventListener("online", back);
+  open();
+  return () => {
+    closed = true;
+    clearInterval(watch);
+    if (retry !== null) clearTimeout(retry);
+    document.removeEventListener("visibilitychange", back);
+    window.removeEventListener("pageshow", back);
+    window.removeEventListener("online", back);
+    drop();
+  };
+}
+
 // The browser-side "seen" time an older console kept for the unread dot,
 // keyed on the cousin and the chat user. The read mark lives on the
 // server now (#380); the shell reads these once to move them there.
@@ -117,7 +195,7 @@ function chatSeenKey(slug, user) {
 Object.assign(window, {
   COUSINS_SEED, LOOPS_SEED, MEMORY_SEED, HOST_SEED,
   fmtDuration, fmtAgo, fmtTokens, fmtPct, NOW,
-  chatSeenKey,
+  chatSeenKey, liveEvents,
   apiGet, apiSend, fetchCousins, fetchLoops, fetchLoopsFull, fetchTokens, fetchHost,
   fetchMemory, fetchAuthMe,
 });

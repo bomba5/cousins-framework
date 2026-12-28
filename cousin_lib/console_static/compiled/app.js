@@ -541,9 +541,7 @@ function App() {
   }, [unread, cousins]);
   useEffectApp(() => {
     if (needLogin) return;
-    let es = null;
     let cancelled = false;
-    let backoffMs = 1e3;
     function applyEvent(payload) {
       if (!payload || cancelled) return;
       const { kind, data } = payload;
@@ -560,6 +558,8 @@ function App() {
         if (Array.isArray(data)) setLoops(data);
       } else if (kind === "cousin-status") {
         setCousins((cs) => cs.map((c) => c.slug === data.slug ? { ...c, status: data.status } : c));
+      } else if (kind === "cousin-state") {
+        setCousins((cs) => cs.map((c) => c.slug === data.slug ? { ...c, ...data } : c));
       } else if (kind === "job-add" || kind === "job-update" || kind === "job-delete") {
       } else if (kind === "cousin-flip") {
         window.dispatchEvent(new CustomEvent("fw-cousin-flip", { detail: data }));
@@ -576,38 +576,10 @@ function App() {
       } else if (kind === "tracker-change" || kind === "loop-fire") {
       }
     }
-    function open() {
-      if (cancelled) return;
-      try {
-        es = new EventSource("/api/events");
-        es.onmessage = (ev) => {
-          try {
-            applyEvent(JSON.parse(ev.data));
-            backoffMs = 1e3;
-          } catch (_) {
-          }
-        };
-        es.onerror = () => {
-          try {
-            es.close();
-          } catch (_) {
-          }
-          if (!cancelled) {
-            setTimeout(open, Math.min(backoffMs, 15e3));
-            backoffMs = Math.min(backoffMs * 2, 15e3);
-          }
-        };
-      } catch (e) {
-        console.error("EventSource failed, no live updates:", e);
-      }
-    }
-    open();
+    const close = liveEvents(applyEvent);
     return () => {
       cancelled = true;
-      try {
-        if (es) es.close();
-      } catch (_) {
-      }
+      close();
     };
   }, [needLogin]);
   useEffectApp(() => {

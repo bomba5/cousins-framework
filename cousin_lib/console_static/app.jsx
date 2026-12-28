@@ -598,13 +598,12 @@ function App() {
   }, [unread, cousins]);
 
   // SSE event stream: the server sends a full snapshot on connect, then
-  // deltas (docs/reference/console-api.md, "/api/events"). Reconnect backs off from
-  // 1 s to 15 s; a reconnect costs a fresh snapshot, never data.
+  // deltas (docs/reference/console-api.md, "/api/events"). data.jsx liveEvents
+  // reconnects, also when the stream goes silent; a reconnect costs a fresh
+  // snapshot, never data.
   useEffectApp(() => {
     if (needLogin) return;
-    let es = null;
     let cancelled = false;
-    let backoffMs = 1000;
     function applyEvent(payload) {
       if (!payload || cancelled) return;
       const { kind, data } = payload;
@@ -626,6 +625,9 @@ function App() {
       } else if (kind === "cousin-status") {
         // Optimistic patch; the next refresh confirms.
         setCousins(cs => cs.map(c => c.slug === data.slug ? { ...c, status: data.status } : c));
+      } else if (kind === "cousin-state") {
+        // A cousin started or ended a turn, or its runner came or went.
+        setCousins(cs => cs.map(c => c.slug === data.slug ? { ...c, ...data } : c));
       } else if (kind === "job-add" || kind === "job-update" || kind === "job-delete") {
         // The jobs view polls its own route; nothing to do at the top level.
       } else if (kind === "cousin-flip") {
@@ -655,32 +657,8 @@ function App() {
         // Views that care poll their own routes.
       }
     }
-    function open() {
-      if (cancelled) return;
-      try {
-        es = new EventSource("/api/events");
-        es.onmessage = (ev) => {
-          try {
-            applyEvent(JSON.parse(ev.data));
-            backoffMs = 1000;
-          } catch (_) { /* ignore parse errors */ }
-        };
-        es.onerror = () => {
-          try { es.close(); } catch (_) {}
-          if (!cancelled) {
-            setTimeout(open, Math.min(backoffMs, 15000));
-            backoffMs = Math.min(backoffMs * 2, 15000);
-          }
-        };
-      } catch (e) {
-        console.error("EventSource failed, no live updates:", e);
-      }
-    }
-    open();
-    return () => {
-      cancelled = true;
-      try { if (es) es.close(); } catch (_) {}
-    };
+    const close = liveEvents(applyEvent);
+    return () => { cancelled = true; close(); };
   }, [needLogin]);
 
   // Keyboard nav: Ctrl/Cmd + the digit on each NAV entry, and 5 and 0 for

@@ -72,6 +72,9 @@ class TestStaffRoutes(ConsoleCase):
         self.assertEqual(self.post(path, want)[0], 400)                 # no motivation
         self.assertEqual(self.post(path, dict(want, motivation="x", nomination="1"))[0], 400)
         self.assertEqual(self.post(path, dict(want, motivation="x", cousin="nobody"))[0], 404)
+        for bad in ({"cousin": ["wren"]}, {"medal": {}}, {"cousin": None}, {"nomination": 2 ** 64}):
+            self.assertEqual(self.post(path, dict(want, motivation="x", **bad))[0], 400, bad)
+        self.assertEqual(self.post("/api/staff/people/wren", {"team": ["ape"]})[0], 400)
         row = self.ok("POST", "/awards", dict(want, motivation="kept it alive"))["award"]
         self.assertEqual(row["awarded_by"], "ana")
         self.assertEqual([a["motivation"] for a in self.people()["wren"]["medals"]], ["kept it alive"])

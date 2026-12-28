@@ -20,8 +20,8 @@ The version lives in `pyproject.toml`. `cousin-version` prints it and
   same.
 - **The sidebar's groups are the teams, one list for the whole install.** They were kept
   per console user. The first user to open the console after the upgrade brings theirs
-  over, once; another user's old groups are not read any more. What is folded stays per
-  user.
+  over, once, if there is no team yet; another user's old groups are not read any more.
+  What is folded stays per user.
 
 ## 4.38.1 - 2026-12-25
 

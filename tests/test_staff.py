@@ -7,6 +7,7 @@ import os
 import pathlib
 import sqlite3
 import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -89,6 +90,29 @@ class TestTeamsAndGrades(StaffCase):
         staff.set_person("wren", {"team": None}, self.root)
         self.assertFalse(self.person("wren")["lead"])
 
+    def test_a_lead_who_moves_does_not_take_over_the_other_team(self):
+        ape, owl = (staff.save_entry("team", {"name": n}, root=self.root) for n in ("ape", "owl"))
+        staff.set_person("wren", {"team": ape, "lead": True}, self.root)
+        staff.set_person("sam", {"team": owl, "lead": True}, self.root)
+        staff.set_person("wren", {"team": ape}, self.root)          # not a move
+        self.assertTrue(self.person("wren")["lead"])
+        staff.set_person("wren", {"team": owl}, self.root)          # what a drag in the sidebar sends
+        self.assertEqual([(self.person(s)["team"], self.person(s)["lead"]) for s in ("wren", "sam")],
+                         [(owl, False), (owl, True)])
+        staff.set_person("sam", {"team": ape, "lead": True}, self.root)     # asked for, so it leads
+        self.assertTrue(self.person("sam")["lead"])
+
+    def test_no_team_gets_the_id_of_the_cousins_with_none(self):
+        self.assertEqual(staff.save_entry("team", {"name": "Sessions"}, root=self.root), "sessions-2")
+        self.assertEqual(staff.save_entry("grade", {"name": "Sessions"}, root=self.root), "sessions")
+
+    def test_an_id_that_is_not_text_is_refused(self):
+        medal = self.medal()
+        for changes in ({"team": ["ape"]}, {"grade": 7}):
+            self.refused("must be text", staff.set_person, "wren", changes)
+        self.refused("must be text", staff.award, ["wren"], medal, "why", "ana")
+        self.refused("must be text", staff.award, "wren", [medal], "why", "ana")
+
     def test_a_grade_somebody_has_stays(self):
         general = staff.save_entry("grade", {"name": "General", "sign": "star"}, root=self.root)
         staff.set_person("wren", {"grade": general}, self.root)
@@ -120,6 +144,14 @@ class TestTeamsAndGrades(StaffCase):
         for team in ("ape-team", "empty"):
             staff.delete_entry("team", team, self.root)
         self.assertFalse(staff.adopt_groups(groups, put, self.root))    # not a second time
+
+    def test_old_groups_that_share_a_name_can_still_be_changed(self):
+        staff.adopt_groups([{"id": "one", "name": "Dev"}, {"id": "two", "name": "dev"}], {}, self.root)
+        staff.save_entry("team", {"department": "Tools"}, "two", root=self.root)
+        staff.save_entry("team", {"name": "dev", "department": "Build"}, "two", root=self.root)
+        self.assertEqual([t["department"] for t in staff.catalog(self.root)["teams"]], ["", "Build"])
+        staff.save_entry("team", {"name": "ops"}, "two", root=self.root)
+        self.refused("already a team called", staff.save_entry, "team", {"name": "DEV"}, "two")
 
     def test_since_when_comes_from_the_oldest_memory(self):
         raw = self.root / "cousins" / "wren" / "memory" / "raw"
@@ -196,6 +228,8 @@ class TestMedals(StaffCase):
         self.assertEqual(staff.catalog(self.root)["medals"][0]["picture"], name)
         staff.set_picture("medal", medal, None, self.root)
         self.assertIsNone(staff.catalog(self.root)["medals"][0]["picture"])
+        self.refused("no medal 'gold'", staff.set_picture, "medal", "gold", PNG + b"y")
+        self.assertEqual([p.name for p in staff.pictures_dir(self.root).iterdir()], [name])
 
 
 class TestWhatACousinSees(StaffCase):
@@ -235,6 +269,30 @@ class TestWhatACousinSees(StaffCase):
             data = json.loads(self.run_cli("list", "--json", home=slug)[1])
             self.assertEqual([p["slug"] for p in data["people"]], [slug])
 
+    def test_a_broken_file_of_theirs_gives_nothing_away(self):
+        path = self.root / "cousins" / "quiet" / "cousin.toml"
+        for broken in ('[cousin]\nhidden = true\n', '[cousin]\nslug = "quiet"\nhidden = true\nx = = 1\n',
+                       '[cousin]\nslug = "quiet"\nhidden = true\n[runtime]\neffort = "silly"\n',
+                       'cousin = "quiet"\n', "\udcff"):
+            path.write_bytes(broken.encode("utf-8", "surrogateescape"))
+            with self.subTest(broken):
+                code, out, err = self.run_cli("list", home="sam")
+                self.assertEqual((code, err), (0, ""))
+                self.assertIn("3 cousins", out)
+                self.assertNotIn("quiet", out)
+                code, _, err = self.run_cli("nominate", "quiet", self.medal_id, "--reason", "x", home="sam")
+                self.assertEqual((code, err), (1, "cousin-staff: no cousin 'quiet'\n"))
+                code, _, err = self.run_cli("list")          # the operator hears which file it is
+                self.assertEqual(code, 2)
+                self.assertIn("quiet", err)
+
+    def test_the_medals_carry_no_running_number(self):
+        # it counts every medal, so a gap would tell of one that is not shown
+        data = json.loads(self.run_cli("list", "--json", home="wren")[1])
+        [medal] = [a for p in data["people"] for a in p["medals"]]
+        self.assertEqual(sorted(medal), ["awarded_at", "awarded_by", "cousin", "medal", "motivation"])
+        self.assertIn("id", self.person("wren")["medals"][0])       # the operator takes one back by it
+
     def test_a_cousin_nominates_and_only_a_cousin(self):
         code, out, _ = self.run_cli("nominate", "testa", self.medal_id, "--reason", "all night",
                                     "--proof", "job 7", home="sam")
@@ -248,6 +306,39 @@ class TestWhatACousinSees(StaffCase):
 
 
 class TestConcurrentWrites(StaffCase):
+    def at_once(self, fn, count=6):
+        """fn(0) to fn(count - 1), started together; what each returned or raised."""
+        gate, got = threading.Barrier(count), []
+
+        def go(n):
+            gate.wait()
+            try:
+                got.append(fn(n))
+            except Exception as err:
+                got.append(err)
+        threads = [threading.Thread(target=go, args=(n,)) for n in range(count)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(60)
+        return got
+
+    def test_two_users_open_the_console_together(self):
+        got = self.at_once(lambda n: staff.adopt_groups([{"id": "t%d" % n, "name": "mine"}],
+                                                        {"wren": "t%d" % n}, self.root))
+        self.assertEqual(sorted(got), [False] * 5 + [True])
+        [team] = staff.catalog(self.root)["teams"]
+        self.assertEqual(self.person("wren")["team"], team["id"])
+
+    def test_one_picture_uploaded_twice_together(self):
+        medal, data = self.medal(), PNG + b"z" * 1000000
+        for _ in range(5):
+            got = self.at_once(lambda n: staff.set_picture("medal", medal, data, self.root))
+            self.assertEqual(len(set(map(str, got))), 1, got)
+            [path] = staff.pictures_dir(self.root).iterdir()
+            self.assertEqual((path.name, path.read_bytes() == data), (got[0], True))
+            path.unlink()
+
     def test_a_refused_write_leaves_nothing_behind(self):
         medal = self.medal()
         with self.assertRaises(sqlite3.ProgrammingError):

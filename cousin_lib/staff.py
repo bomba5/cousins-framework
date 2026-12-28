@@ -21,7 +21,9 @@ Three rules hold here, not in a page:
   always carries the operator's motivation.
 - What a cousin reads leaves out every cousin with `peer_visible = false`
   or `hidden = true`, and does not count it: a refusal about one reads
-  the same as one about a cousin that does not exist.
+  the same as one about a cousin that does not exist. A cousin whose
+  cousin.toml cannot be read is left out as well: the error names it,
+  and nobody can tell whether it is hidden.
 """
 import argparse
 import hashlib
@@ -33,11 +35,13 @@ import sys
 import tomllib
 from datetime import date, datetime, timezone
 
-from cousin_lib.config import FrameworkConfig, MissingConfigError
+from cousin_lib.config import CousinConfig, FrameworkConfig, MissingConfigError
 from cousin_lib.sqlite_util import wal
 from cousin_lib.trace import traced_cli
 
 KINDS = ("grade", "team", "medal")
+# The sidebar's own group, the cousins with no team: never a team's id.
+NO_TEAM = "sessions"
 # The drawn signs a grade can wear (console_static/staff.jsx draws them).
 SIGNS = ("star", "stars-2", "eagle", "leaf", "bars-2", "bar",
          "stripes-3", "stripes-2", "stripe", "dot")
@@ -151,6 +155,13 @@ def _text(value, what, most, *, required=False):
     return value
 
 
+def _ident(value, what):
+    """The id of `what` in a call: text, nothing SQLite would choke on."""
+    if not isinstance(value, str):
+        raise StaffError("the id of a %s must be text" % what)
+    return value
+
+
 def _kind(kind):
     if kind not in KINDS:
         raise NotFound("no %r list: one of %s" % (kind, ", ".join(KINDS)))
@@ -159,15 +170,20 @@ def _kind(kind):
 
 # -- who there is -----------------------------------------------------------
 
-def _homes(root):
-    """{slug: (home, the [cousin] table)} for every cousin of this install."""
+def _homes(root, viewer=None):
+    """{slug: (home, the [cousin] table)} for every cousin of this install.
+    A home that cannot be read is an error for the operator, and is left
+    out for a `viewer` (the module docstring says why)."""
     out = {}
-    for config in FrameworkConfig.resolve(root).list_cousins():
+    for path in sorted((FrameworkConfig.resolve(root).root / "cousins").glob("*/cousin.toml")):
         try:
-            table = tomllib.loads((config.home / "cousin.toml").read_text()).get("cousin")
-        except (OSError, tomllib.TOMLDecodeError):
-            table = None
-        out[config.slug] = (config.home, table if isinstance(table, dict) else {})
+            slug = CousinConfig.load(path.parent).slug
+            table = tomllib.loads(path.read_text())["cousin"]
+        except Exception as err:  # whatever is wrong with the file, a viewer must not hear it
+            if viewer is None:
+                raise MissingConfigError("%s cannot be used: %s" % (path, err)) from err
+            continue
+        out[slug] = (path.parent, table)
     return out
 
 
@@ -189,7 +205,7 @@ def _remote(root):
 
 
 def _known(root, slug):
-    if slug not in _homes(root) and slug not in _remote(root):
+    if _ident(slug, "cousin") not in _homes(root) and slug not in _remote(root):
         raise NotFound("no cousin %r" % (slug,))
     return slug
 
@@ -252,10 +268,12 @@ def register(root=None, viewer=None):
     """The whole register. `viewer` is the slug of the cousin that reads
     it: it gets itself and the cousins it may know of, nothing about the
     rest, no nominations and nobody who left. None is the operator."""
-    homes = _homes(root)
+    homes = _homes(root, viewer)
     rows = {r["slug"]: r for r in _rows(root, "SELECT * FROM people")}
     given = {}
     for award in awards(root):
+        if viewer is not None:
+            del award["id"]     # it counts every medal: a gap tells of one that is not shown
         given.setdefault(award["cousin"], []).append(award)
 
     def person(slug, home=None):
@@ -291,7 +309,8 @@ def register(root=None, viewer=None):
 
 def set_person(slug, changes, root=None):
     """Write `changes` (team, grade, lead, joined; None clears) for one
-    cousin. A team has one lead: a new one takes over from the old."""
+    cousin. A team has one lead: a new one takes over from the old. Who
+    changes team leads the new one only when the call says so."""
     _known(root, slug)
     unknown = set(changes) - {"team", "grade", "lead", "joined"}
     if unknown:
@@ -307,13 +326,14 @@ def set_person(slug, changes, root=None):
         for kind in ("team", "grade"):
             if changes.get(kind) is not None and not conn.execute(
                     "SELECT 1 FROM catalog WHERE kind = ? AND id = ?",
-                    (kind, changes[kind])).fetchone():
+                    (kind, _ident(changes[kind], kind))).fetchone():
                 raise NotFound("no %s %r" % (kind, changes[kind]))
         row = conn.execute("SELECT * FROM people WHERE slug = ?", (slug,)).fetchone()
         new = dict(row) if row else {"slug": slug, "team": None, "grade": None, "lead": 0,
                                      "joined": None}
+        was = new["team"]
         new.update(changes, updated_at=_now())
-        if not new["team"]:
+        if not new["team"] or (new["team"] != was and "lead" not in changes):
             new["lead"] = False
         if new["lead"]:
             conn.execute("UPDATE people SET lead = 0 WHERE team = ? AND slug != ?",
@@ -339,7 +359,7 @@ def save_entry(kind, entry, ident=None, root=None):
             name = _text(entry.get("name"), "a name", NAME_MAX, required=True)
             base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or kind
             ident, n = base, 1
-            while ident in taken:
+            while ident in taken or (kind == "team" and ident == NO_TEAM):
                 n += 1
                 ident = "%s-%d" % (base, n)
             row = {"meaning": "", "department": "", "sign": None, "picture": None,
@@ -348,6 +368,7 @@ def save_entry(kind, entry, ident=None, root=None):
             row = taken[ident]
         else:
             raise NotFound("no %s %r" % (kind, ident))
+        was = row.get("name", "")
         if "name" in entry:
             row["name"] = _text(entry["name"], "a name", NAME_MAX, required=True)
         if "meaning" in entry:
@@ -356,7 +377,9 @@ def save_entry(kind, entry, ident=None, root=None):
             row["department"] = _text(entry["department"], "the department", NAME_MAX * 2)
         if "sign" in entry:
             row["sign"] = entry["sign"]
-        if any(r["name"].lower() == row["name"].lower() for i, r in taken.items() if i != ident):
+        # Only a new name is checked: groups that were taken over may share one.
+        if row["name"].lower() != was.lower() and any(
+                r["name"].lower() == row["name"].lower() for r in taken.values() if r is not row):
             raise StaffError("there is already a %s called %s" % (kind, row["name"]))
         conn.execute("INSERT OR REPLACE INTO catalog (kind, id, name, meaning, department, sign,"
                      " picture, position) VALUES (:kind, :id, :name, :meaning, :department,"
@@ -379,14 +402,14 @@ def reorder(kind, idents, root=None):
 def adopt_groups(groups, assignments, root=None):
     """Make a console user's old sidebar groups the teams, once: only while
     there is no team and it was never done before. `groups` is in the
-    sidebar's own shape; the "sessions" group is the cousins with no team.
+    sidebar's own shape; the NO_TEAM group is the cousins with no team.
     Returns whether it did."""
     present = set(_homes(root)) | _remote(root)
     with _Write(root) as conn:
         if conn.execute("SELECT 1 FROM done WHERE what = 'groups'").fetchone() \
                 or conn.execute("SELECT 1 FROM catalog WHERE kind = 'team'").fetchone():
             return False
-        teams = [g for g in groups if g["id"] != "sessions"]
+        teams = [g for g in groups if g["id"] != NO_TEAM]
         for position, group in enumerate(teams, 1):
             conn.execute("INSERT INTO catalog (kind, id, name, position) VALUES ('team', ?, ?, ?)",
                          (group["id"], group["name"].strip()[:NAME_MAX] or group["id"], position))
@@ -449,17 +472,18 @@ def set_picture(kind, ident, data, root=None):
         if len(data) > PICTURE_MAX_BYTES:
             raise StaffError("a picture is at most %d MB" % (PICTURE_MAX_BYTES // 1024 ** 2))
         name = "%s.%s" % (hashlib.sha256(data).hexdigest()[:16], _extension(data))
-        folder = pictures_dir(root)
-        folder.mkdir(parents=True, exist_ok=True)
-        path = folder / name
-        if not path.is_file():
-            tmp = path.with_name("%s.%d.tmp" % (name, os.getpid()))
-            tmp.write_bytes(data)
-            os.replace(tmp, path)
     with _Write(root) as conn:
         if not conn.execute("UPDATE catalog SET picture = ? WHERE kind = ? AND id = ?",
                             (name, kind, ident)).rowcount:
             raise NotFound("no %s %r" % (kind, ident))
+        path = pictures_dir(root) / (name or "")
+        if name and not path.is_file():
+            # inside the transaction: one writer at a time, and no file for
+            # an entry that is not there
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_name(name + ".tmp")
+            tmp.write_bytes(data)
+            os.replace(tmp, path)
     return name
 
 
@@ -482,8 +506,8 @@ def award(cousin, medal, motivation, by, nomination=None, root=None):
     by = _text(by, "who gives it", NAME_MAX * 2, required=True)
     with _Write(root) as conn:
         if not conn.execute("SELECT 1 FROM catalog WHERE kind = 'medal' AND id = ?",
-                            (medal,)).fetchone():
-            raise NotFound("no medal %r" % (medal,))
+                            (_ident(medal, "medal"),)).fetchone():
+            raise NotFound("no medal %r" % medal)
         now = _now()
         if nomination is not None and not conn.execute(
                 "UPDATE nominations SET status = 'awarded', closed_at = ?, closed_by = ?"
@@ -548,8 +572,10 @@ def _viewer():
     home = os.environ.get("COUSIN_HOME")
     if not home:
         return None
-    from cousin_lib.config import CousinConfig
-    return CousinConfig.load(home).slug
+    try:
+        return CousinConfig.load(home).slug
+    except ValueError as err:       # its own file, so it may hear what is wrong
+        raise MissingConfigError("%s/cousin.toml cannot be used: %s" % (home, err)) from err
 
 
 def _print_list(data):

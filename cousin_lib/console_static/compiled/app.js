@@ -213,7 +213,7 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
     return /* @__PURE__ */ React.createElement(React.Fragment, { key: g.id }, /* @__PURE__ */ React.createElement(
       "div",
       {
-        draggable: true,
+        draggable: g.id !== NO_TEAM,
         onDragStart: (e) => {
           setDraggingGroup(g.id);
           e.dataTransfer.effectAllowed = "move";
@@ -235,7 +235,7 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
           display: "flex",
           alignItems: "center",
           gap: 6,
-          cursor: "grab",
+          cursor: g.id === NO_TEAM ? "pointer" : "grab",
           userSelect: "none",
           opacity: draggingGroup === g.id ? 0.4 : 1
         },
@@ -245,7 +245,7 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
           if (g.id === "sessions") return;
           setGroupMenu({ gid: g.id, x: e.clientX, y: e.clientY });
         },
-        title: g.id === "sessions" ? "click to collapse, drag to reorder" : "click to collapse, drag to reorder, right-click for rename/delete, drop a cousin to move them here"
+        title: g.id === NO_TEAM ? "click to collapse, drop a cousin to take them off their team" : "click to collapse, drag to reorder, right-click for rename/delete, drop a cousin to move them here"
       },
       /* @__PURE__ */ React.createElement("span", { style: { fontFamily: "var(--mono)", fontSize: 9 } }, g.collapsed ? "▸" : "▾"),
       /* @__PURE__ */ React.createElement("span", null, g.name.toLowerCase()),

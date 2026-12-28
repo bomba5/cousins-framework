@@ -122,8 +122,8 @@ def register():
     def award(req):
         user, body = _person(req), req.body
         nomination = body.get("nomination")
-        if nomination is not None and (isinstance(nomination, bool)
-                                       or not isinstance(nomination, int)):
+        if nomination is not None and (isinstance(nomination, bool) or not isinstance(nomination, int)
+                                       or not 0 < nomination < 2 ** 63):
             raise HttpError(400, "nomination must be its number")
         row = _call(req, staff.award, body.get("cousin"), body.get("medal"),
                     body.get("motivation"), user, nomination)

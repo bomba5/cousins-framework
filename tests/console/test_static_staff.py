@@ -81,6 +81,7 @@ class Helpers(unittest.TestCase):
         self.assertEqual(got, [["sessions", False], ["ape", True], ["owl", False], ["fox", False]])
         self.assertEqual(self.run_js("staffAssignments(S).b"), "ape")
         self.assertEqual(self.run_js("staffGroups(null).length"), 1)
+        self.assertEqual(self.run_js("NO_TEAM"), staff.NO_TEAM)     # the id the store keeps free
 
     def test_served_for(self):
         got = self.run_js("['2026-12-10','2026-11-28','2026-11-29','2025-10-01','2024-12-28','',null]"

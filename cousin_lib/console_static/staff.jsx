@@ -238,7 +238,7 @@ function AwardModal({ staff, cousin, nomination, onClose, sessionUser }) {
             <StaffPicture entry={m} kind="medal" size={72} /><span>{m.name}</span>
           </button>
         ))}
-        {!staff.catalog.medals.length && <span className="muted">There are no medals yet: add one under "edit lists".</span>}
+        {!staff.catalog.medals.length && <span className="muted">There are no medals yet: add one on the Staff page, under "teams, grades, medals".</span>}
       </div>
       {picked && picked.meaning && <div className="muted" style={{ marginTop: 8 }}>{picked.meaning}</div>}
       <label className="staff-label">motivation

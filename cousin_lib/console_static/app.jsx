@@ -246,7 +246,7 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
         return (
           <React.Fragment key={g.id}>
             <div
-              draggable
+              draggable={g.id !== NO_TEAM}
               onDragStart={(e) => { setDraggingGroup(g.id); e.dataTransfer.effectAllowed = "move"; }}
               onDragEnd={() => setDraggingGroup(null)}
               onDragOver={(e) => { if (draggingSlug || (draggingGroup && draggingGroup !== g.id)) e.preventDefault(); }}
@@ -260,7 +260,7 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
               className="section-label"
               style={{
                 marginTop: 16, display: "flex", alignItems: "center", gap: 6,
-                cursor: "grab", userSelect: "none",
+                cursor: g.id === NO_TEAM ? "pointer" : "grab", userSelect: "none",
                 opacity: draggingGroup === g.id ? 0.4 : 1,
               }}
               onClick={() => setCollapsed(g.id, !g.collapsed)}
@@ -269,7 +269,7 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
                 if (g.id === "sessions") return;
                 setGroupMenu({ gid: g.id, x: e.clientX, y: e.clientY });
               }}
-              title={g.id === "sessions" ? "click to collapse, drag to reorder" : "click to collapse, drag to reorder, right-click for rename/delete, drop a cousin to move them here"}>
+              title={g.id === NO_TEAM ? "click to collapse, drop a cousin to take them off their team" : "click to collapse, drag to reorder, right-click for rename/delete, drop a cousin to move them here"}>
               <span style={{ fontFamily: "var(--mono)", fontSize: 9 }}>{g.collapsed ? "▸" : "▾"}</span>
               <span>{g.name.toLowerCase()}</span>
               {asks > 0 && <span className="asks-count" title={`${asks} open decision${asks === 1 ? "" : "s"} in this team`}>? {asks}</span>}

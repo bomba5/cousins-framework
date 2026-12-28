@@ -20,14 +20,16 @@ cousin on no team is in `Sessions` in the sidebar and under "no team" on the
 page.
 
 One member can lead the team. It comes first, the others follow by grade and
-then by name.
+then by name. A lead you move to another team does not lead that one until you
+say so.
 
 Removing a team leaves its cousins on no team. What you folded in the sidebar
 is your own: another console user keeps their own view.
 
 Until 4.39.0 every console user had groups of their own. The first user who
-opens the console after the upgrade brings theirs over as the teams, once.
-Another user's old groups stay in their preferences file and are not read.
+opens the console after the upgrade brings theirs over as the teams, once, and
+only while there is no team yet. Another user's old groups are not read any
+more, and are gone when that user next collapses a team.
 
 ## Grades
 
@@ -74,6 +76,10 @@ show a team that only such cousins are on. Nominating one is refused in the
 same words as nominating a cousin that does not exist. A cousin that is itself
 one of them sees only itself. In your own terminal the command shows
 everybody.
+
+A cousin whose `cousin.toml` cannot be read is left out in the same way: the
+error would name it, and nobody can tell whether it is hidden. In your own
+terminal the command stops and says which file it is.
 
 This hides them from the command, not from a cousin that reads the files on
 the disk: every cousin runs as the same system user.

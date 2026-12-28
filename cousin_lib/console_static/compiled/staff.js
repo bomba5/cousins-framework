@@ -205,7 +205,7 @@ function AwardModal({ staff, cousin, nomination, onClose, sessionUser }) {
     },
     /* @__PURE__ */ React.createElement(StaffPicture, { entry: m, kind: "medal", size: 72 }),
     /* @__PURE__ */ React.createElement("span", null, m.name)
-  )), !staff.catalog.medals.length && /* @__PURE__ */ React.createElement("span", { className: "muted" }, 'There are no medals yet: add one under "edit lists".')), picked && picked.meaning && /* @__PURE__ */ React.createElement("div", { className: "muted", style: { marginTop: 8 } }, picked.meaning), /* @__PURE__ */ React.createElement("label", { className: "staff-label" }, "motivation", /* @__PURE__ */ React.createElement(
+  )), !staff.catalog.medals.length && /* @__PURE__ */ React.createElement("span", { className: "muted" }, 'There are no medals yet: add one on the Staff page, under "teams, grades, medals".')), picked && picked.meaning && /* @__PURE__ */ React.createElement("div", { className: "muted", style: { marginTop: 8 } }, picked.meaning), /* @__PURE__ */ React.createElement("label", { className: "staff-label" }, "motivation", /* @__PURE__ */ React.createElement(
     "textarea",
     {
       className: "txt",

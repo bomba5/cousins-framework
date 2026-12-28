@@ -1037,7 +1037,7 @@ The [staff register](../staff.md) from `data/staff.db`: teams, grades and medals
 
 ### `POST /api/staff/people/<slug>`
 
-Any of `{"team", "lead", "grade", "joined"}`; null clears one. A new lead takes over from the old one, and leaving the team ends it. `grade` and `joined` (`YYYY-MM-DD`) want a logged-in user.
+Any of `{"team", "lead", "grade", "joined"}`; null clears one. A new lead takes over from the old one. Leaving the team ends it, and so does a move to another team unless the same call sets `lead`. `grade` and `joined` (`YYYY-MM-DD`) want a logged-in user.
 
 ### `POST /api/staff/catalog/<kind>`
 

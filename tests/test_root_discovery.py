@@ -292,6 +292,7 @@ COMMANDS = {
     "cousin-skill": (["list"], _HOME),
     "cousin-job": (["list"], SHARED_MESSAGE),
     "cousin-tracker": (["list"], SHARED_MESSAGE),
+    "cousin-staff": (["list"], SHARED_MESSAGE),
     "cousin-lint": ([], None),                       # stdin, defaults without a root
     "cousin-glossary": (["terms", "{tmp}", "--top", "3"], None),
     "cousin-decision": (["list"], SHARED_MESSAGE),

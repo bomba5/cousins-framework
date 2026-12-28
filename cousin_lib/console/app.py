@@ -74,6 +74,7 @@ ROUTE_MODULES = [
     "cousin_lib.console.routes_shared",
     "cousin_lib.console.routes_admin",
     "cousin_lib.console.routes_tracker",
+    "cousin_lib.console.routes_staff",
     "cousin_lib.console.routes_prefs",
     "cousin_lib.console.routes_unread",
     "cousin_lib.console.routes_meetings",

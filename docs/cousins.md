@@ -465,7 +465,7 @@ needs a person asks for one instead of inventing it:
 ## Hidden cousins
 
 `hidden = true` under `[cousin]` in `cousin.toml` (or hide/unhide in the
-inspector) takes a cousin out of the console's sidebar, Cousins page, meeting pool
+inspector) takes a cousin out of the console's sidebar, Staff page, meeting pool
 and Jobs view (its jobs and artifacts) until someone turns on "show
 hidden". That's all it does: a hidden cousin still
 runs, fires its loops and can be messaged by any cousin that knows its slug.

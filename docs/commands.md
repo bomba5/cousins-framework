@@ -82,6 +82,7 @@ Each command has one class, so you know which ones to learn first:
 | `cousin-skill` | cousin | its skills: list, show, draft, diff; the operator approves in the console |
 | `cousin-self-portrait` | cousin | draft the cousin's self-portrait; a person commits it |
 | `cousin-tracker` | cousin | the install's list of work in flight; the console's Tracker page shows it |
+| `cousin-staff` | cousin | the teams, grades and medals, and nominating another cousin for a medal; the console's Staff page shows them |
 | `cousin-decision` | cousin | ask the operator a question that is theirs to answer; they answer in the console, in the cousin's chat |
 | `cousin-cycle` | internal | per-cousin session counters the boot packet reads |
 | `cousin-runner` | internal | drives one cousin; the supervisor starts one per cousin |
@@ -735,6 +736,17 @@ so a replaced text can be read back. See
 cousin-tracker add "move the photo archive" --domain infra --tag q4
 cousin-tracker update 1 --add-note "half copied, rest tonight"
 cousin-tracker show 1 --history
+```
+
+`cousin-staff` reads the [staff register](staff.md): `list` (who is on which
+team, with grade and medals) and `medals` (what there is, and what each is
+for). `nominate COUSIN MEDAL --reason TEXT [--proof TEXT]` puts another cousin
+forward; the operator gives the medal, in the console. It runs only inside a
+cousin (`COUSIN_HOME` set). Inside a cousin `list` leaves out hidden cousins.
+
+```
+cousin-staff list
+cousin-staff nominate wren night-watch --reason "kept the backup alive" --proof "job 412"
 ```
 
 `cousin-decision` is the terminal twin of a cousin's `decision` tool

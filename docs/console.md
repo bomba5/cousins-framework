@@ -169,10 +169,11 @@ where the message box was. An amber `? 2` counts the
 above nine). What you have read is kept on the server per console user, so
 reading a chat on one device clears its number on every other device logged
 in as you, the phone included. A cousin on another machine shows none. You
-can group cousins: right-click one to move it to a group or make a new group, drag
-cousins between groups, drag groups to reorder, right-click a group to rename
-or delete it. Groups are saved on the server per console user, so every
-browser you log in from, the phone included, shows the same groups.
+can group cousins into [teams](staff.md#teams): right-click one to move it to a team or make a new one, drag
+cousins between teams, drag teams to reorder, right-click a team to rename
+or delete it. The teams are the install's, the same on the Staff page and for
+every console user; which of them are folded is saved per user. A sign beside a
+name is the cousin's [grade](staff.md#grades).
 
 The page stays live over one server-sent-events stream: a snapshot on
 connect, then updates. If the connection drops it reconnects with backoff
@@ -233,9 +234,15 @@ how long the console has been up) and an activity rail: jobs from the last
 24 hours, loop and heartbeat fires, and any flip the console saw while the
 page was open, newest first.
 
-## Cousins
+## Staff
 
-One card per cousin. A card shows the name and slug, its state in words, the
+The cousins by [team](staff.md), one card each; until 4.39.0 this page was called
+Cousins, and its address is still `?view=cousins`. A team's heading shows its
+picture, name, department and how many are on it. "teams, grades, medals" opens
+the lists: create, rename, reorder and remove them, and set their pictures.
+Nominations for a medal wait on top of the page, and who left is at the bottom.
+
+A card shows the name and slug, the grade and medals, its state in words, the
 same reading as the overview's (`working` if the pane changed in the last
 minute or the runner is mid-turn, `idle`, `needs you`, `enrolled` for a
 worker, or `stopped`), the role, and
@@ -259,6 +266,9 @@ the "spawn cousin" button.
 
 Click a card to open the inspector drawer. From top to bottom:
 
+- **Staff.** The team, whether it leads it, the grade, since when it is here (the
+  day of its oldest memory until you set one) and its [medals](staff.md#medals), with
+  "give a medal". It stands under the role.
 - **Role.** The one-line role, with an edit button. It rewrites `[cousin]
   role` in `cousin.toml`.
 - **Identity.** Slug, type, home, operator, scope, tmux session, chat
@@ -320,7 +330,7 @@ Click a card to open the inspector drawer. From top to bottom:
   timed flip with a cancel button.
 - **Buttons.** start / stop, kill (does the same as stop), flip and restart
   (only while running), and hide / unhide. A hidden cousin drops out of the
-  sidebar, the Cousins page, the meeting pool and the Jobs view (its jobs
+  sidebar, the Staff page, the meeting pool and the Jobs view (its jobs
   and its artifacts) until you turn on "show hidden" (the eye in the top
   bar, or Settings). Hiding changes nothing else.
 
@@ -991,7 +1001,7 @@ newest audit lines across the install. See
 ## Meetings
 
 A chat shared by you and several running cousins, in rounds. "New meeting"
-takes a topic and participants (a sidebar group, all running cousins, or one
+takes a topic and participants (a team, all running cousins, or one
 by one), an optional facilitator and a timeout; the meeting view shows the
 transcript, whose turn it is, and lets you post, skip the speaker or close.
 See [meetings](meetings.md).

@@ -371,20 +371,14 @@ function NewMeetingModal({ cousins, onClose, onCreated }) {
   const [error, setError] = React.useState(null);
   const [busy, setBusy] = React.useState(false);
 
-  // The user's sidebar groups (teams), from the same preference the
-  // sidebar reads. A cousin with no assignment sits in "sessions".
-  const [sidebar, setSidebar] = React.useState(null);
-  React.useEffect(() => {
-    let alive = true;
-    apiGet("/api/prefs/sidebar").then(d => { if (alive && d) setSidebar(d.sidebar || null); });
-    return () => { alive = false; };
-  }, []);
+  // The teams the sidebar shows (staff.jsx). A cousin on no team sits in
+  // "sessions".
+  const staff = useStaff();
 
   const pool = (cousins || []).filter(c => c.type !== "worker" && (showHidden || !c.hidden));
   const eligible = pool.filter(meetingEligible);
-  const groups = (sidebar && Array.isArray(sidebar.groups) && sidebar.groups.length)
-    ? sidebar.groups : [{ id: "sessions", name: "Sessions" }];
-  const assignments = (sidebar && sidebar.assignments) || {};
+  const groups = staffGroups(staff);
+  const assignments = staffAssignments(staff);
   const groupIds = new Set(groups.map(g => g.id));
   const groupOf = (slug) => {
     const gid = assignments[slug] || "sessions";

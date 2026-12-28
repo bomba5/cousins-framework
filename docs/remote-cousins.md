@@ -98,7 +98,7 @@ console.
 
 This is how I do it.
 
-1. In Cousins, open **spawn cousin** and pick **Remote (another
+1. In Staff, open **spawn cousin** and pick **Remote (another
    machine)**. The option only appears when the hive is on.
 2. Fill in:
    - **name** and **slug**. The slug is what the queen knows the node as
@@ -241,7 +241,7 @@ curl http://127.0.0.1:8210/health
 
 ## The remote card
 
-Every node the queen knows is a card in Cousins, marked `remote`, with
+Every node the queen knows is a card in Staff, marked `remote`, with
 one of four states:
 
 - **built, not checked in**: a token exists, the node hasn't called yet.

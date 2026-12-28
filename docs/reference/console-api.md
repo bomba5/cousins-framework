@@ -396,7 +396,7 @@ Per-user console settings kept on the server, so every browser and the phone's h
 
 ### `GET /api/prefs/sidebar`
 
-`{"sidebar": {"groups": [{"id", "name", "collapsed"}], "assignments": {"<slug>": "<group id>"}}}`, or `{"sidebar": null}` when this user never saved one. The page keeps a copy in local storage for the first paint only, and uploads a layout made before the server kept it the first time it finds no server copy.
+Since 4.39.0 the page takes the groups and who is in them from the [staff register](#staff), and reads only `collapsed` here. `{"sidebar": {"groups": [{"id", "name", "collapsed"}], "assignments": {"<slug>": "<group id>"}}}`, or `{"sidebar": null}` when this user never saved one. The page keeps a copy in local storage for the first paint only, and uploads a layout made before the server kept it the first time it finds no server copy.
 
 ### `POST /api/prefs/sidebar`
 
@@ -1021,6 +1021,64 @@ Any subset of the fields, plus `add_note` (a string appended to the notes as a d
 
 `{"ok": true, "deleted": id}` or `404`.
 
+## Staff
+
+The [staff register](../staff.md) from `data/staff.db`: teams, grades and medals. `<kind>` is `team`, `grade` or `medal`. Teams, their order and who is on one are open like every other route. The rest wants a logged-in user, also on a console with no users configured: `403` without. `400` says why a change was refused, `404` names what is not there. Every change answers `{"ok": true}` with what is named below, and emits `staff-change`.
+
+### `GET /api/staff`
+
+`{"catalog", "people", "former", "nominations", "adopted", "signs", "writable"}`. A read creates no store.
+
+- `catalog`: `{"teams": [{"id", "name", "department", "picture"}], "grades": [{"id", "name", "sign", "meaning"}], "medals": [{"id", "name", "meaning", "picture"}]}`, each in its order.
+- `people`: one row per cousin, remote ones too: `{"slug", "team", "grade", "lead", "joined", "medals"}`. `joined` is the day that was set, else the day of the oldest memory, or null. A medal is `{"id", "cousin", "medal", "motivation", "awarded_by", "awarded_at"}`.
+- `former`: the same rows for who left, with `left`, the day of the newest archive in `data/dismissed/`, or null.
+- `nominations`: the open ones: `{"id", "cousin", "medal", "nominated_by", "reason", "proof", "nominated_at", "status", "closed_at", "closed_by"}`.
+- `adopted`: whether a user's old sidebar groups became the teams. `signs`: what a grade's `sign` can be. `writable`: whether a user is logged in.
+
+### `POST /api/staff/people/<slug>`
+
+Any of `{"team", "lead", "grade", "joined"}`; null clears one. A new lead takes over from the old one. Leaving the team ends it, and so does a move to another team unless the same call sets `lead`. `grade` and `joined` (`YYYY-MM-DD`) want a logged-in user.
+
+### `POST /api/staff/catalog/<kind>`
+
+Adds an entry: `{"name"}` and, by kind, `department` (team), `sign` and `meaning` (grade), `meaning` (medal). Answers with its `id`.
+
+### `POST /api/staff/catalog/<kind>/<id>`
+
+Changes the fields given.
+
+### `DELETE /api/staff/catalog/<kind>/<id>`
+
+A team's members are on no team then. `400` for a grade somebody has, and for a medal that was ever given.
+
+### `POST /api/staff/catalog/<kind>/<id>/picture`
+
+`{"data": "<base64>"}`, a PNG, JPEG or WebP of at most 2 MB (`413` over it), or null to remove it. For a team or a medal. Answers with `picture`, the file's name.
+
+### `GET /api/staff/pictures/<name>`
+
+The picture itself. It is named after its content, so it is cached for good.
+
+### `POST /api/staff/order/<kind>`
+
+`{"ids": [...]}`: every id of the list, once each.
+
+### `POST /api/staff/adopt-groups`
+
+`{"sidebar": {...}}` in the shape of `GET /api/prefs/sidebar`: makes these groups the teams, once per install and only while there is no team. Answers with `adopted`.
+
+### `POST /api/staff/awards`
+
+`{"cousin", "medal", "motivation", "nomination"?}`. `400` without a motivation. With `nomination`, that one is closed. Answers with `award`.
+
+### `DELETE /api/staff/awards/<id>`
+
+Takes the medal back; the row stays in the store.
+
+### `POST /api/staff/nominations/<id>/decline`
+
+Closes the nomination without a medal.
+
 ## Decisions
 
 The decision register ([decisions](../decisions.md)). Withdrawing is the asking cousin's act and has no route.
@@ -1402,6 +1460,7 @@ The events come from two places: route handlers announce what they just did, and
 | `cousin-flip` | `{"slug", "phase", ...}` | see below |
 | `cousin-op` | `{"slug", "id", "kind", "phase": "started" \| "stage" \| "done" \| "failed", "stage"?, "error"?}` | a long operation started, reported a stage, or finished (`GET /api/cousins/<slug>/op`) |
 | `loop-fire` | `{"cousin", "loop", "ts"}` | a loop's last fire time moved forward |
+| `staff-change` | `{"op"}` | the [staff register](#staff) changed through the console |
 | `tracker-change` | `{"id", "op": "add" \| "update" \| "delete"}` | a tracker item changed, through the console or anything else |
 | `decisions-refresh` | `{"id", "op": "answer"}` from the answer route, `{"op": "redeliver"}` from the retry route, `{"op": "revoke", "standing"}` from the revoke route; `{"open"}` from the poller (which also closes an approval more than two minutes past its deadline) | a decision was answered through the console, or the poller (every 2 s) saw the register change, as when a cousin asks or withdraws |
 | `memory-change` | `{"slug", "action", ...}` | a memory change through the console: `trash` (a delete) and `restore` (with `id`), `obsolete`, `remember` and `decide` (with `topic`), `review` (verdicts settled), a maintain action by its name (`distill`, `compact-raw`, `compact-index`, `reindex`), `portrait-synthesize` and `portrait-edit`, and `portrait-commit` (with `by`) |

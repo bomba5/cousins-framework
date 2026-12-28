@@ -3,7 +3,7 @@ const { useState: useStateApp, useEffect: useEffectApp } = React;
 
 const NAV = [
   { id: "overview", label: "Overview", icon: I.host,    kbd: "1" },
-  { id: "cousins",  label: "Cousins",  icon: I.cousins, kbd: "2" },
+  { id: "cousins",  label: "Staff",    icon: I.cousins, kbd: "2" },
   { id: "jobs",     label: "Jobs",     icon: I.list,    kbd: "3" },
   { id: "memory",   label: "Memory",   icon: I.memory,  kbd: "4" },
   { id: "tokens",   label: "Tokens",   icon: I.tokens,  kbd: "6" },
@@ -50,12 +50,12 @@ function navEntries() {
   return NAV.concat(extra);
 }
 
-// Sidebar groups ({groups, assignments}) are a per-user preference kept on
-// the server (/api/prefs/sidebar), so every browser and the phone's
-// home-screen app show the same layout. Local storage under this key is
-// only a cache for the first paint and the one-time migration of a layout
-// made before the server kept it (docs/reference/console-api.md,
-// "Preferences").
+// The sidebar's groups are the teams of the staff register (staff.jsx,
+// docs/staff.md): a change here shows on the Staff page and the other way
+// round. Which of them are folded is this user's own preference
+// (/api/prefs/sidebar), the same in every browser. Local storage under
+// this key is a cache for the first paint, and holds what a browser had
+// before the server kept it.
 const SIDEBAR_KEY = "console_sidebar_v1";
 // Set once this browser's old read marks went to the server (#380).
 const READ_MOVED_KEY = "console_chat_read_moved";
@@ -82,16 +82,12 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
   const save = (value) => apiSend("POST", "/api/prefs/sidebar", { sidebar: value })
     .catch(e => console.error("sidebar save failed:", e));
 
-  const persist = (next) => {
-    const merged = { groups: next.groups || config.groups, assignments: next.assignments || config.assignments };
-    setConfig(merged);
-    cache(merged);
-    save(merged);
-  };
-
-  // The server copy wins; refetched when the page comes back to the
-  // foreground, so a change made on another device shows up. With no
-  // server copy yet, a layout this browser already had is uploaded once.
+  // This user's own copy from the server; refetched when the page comes
+  // back to the foreground, so a change made on another device shows up.
+  // With none there yet, what this browser had is uploaded once. `pulled`
+  // says it answered: the groups an older console kept are in it.
+  const staff = useStaff();
+  const [pulled, setPulled] = React.useState(false);
   React.useEffect(() => {
     let alive = true;
     const pull = async () => {
@@ -107,6 +103,7 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
           || local.groups[0].name !== DEFAULT_GROUPS[0].name;
         if (custom) save(local);
       }
+      setPulled(true);
     };
     pull();
     const onVisible = () => { if (document.visibilityState === "visible") pull(); };
@@ -114,8 +111,25 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
     return () => { alive = false; document.removeEventListener("visibilitychange", onVisible); };
   }, []);
 
-  const groups = config.groups.length ? config.groups : DEFAULT_GROUPS;
-  const assignments = config.assignments || {};
+  // Once per install: the groups this user made before the teams were
+  // shared become the teams (the server refuses a second time).
+  const adoptable = pulled && staff && !staff.adopted && !staff.catalog.teams.length
+    && config.groups.some(g => g.id !== NO_TEAM);
+  React.useEffect(() => {
+    if (adoptable) staffWrite("POST", "adopt-groups", { sidebar: config })
+      .then(refused => { if (refused) console.error("the groups were not taken over:", refused); });
+  }, [adoptable]);
+
+  // The teams once the register answered; until then what was last shown.
+  const folded = Object.fromEntries((config.groups || []).map(g => [g.id, g.collapsed]));
+  const groups = staff && !adoptable ? staffGroups(staff, folded) : (config.groups.length ? config.groups : DEFAULT_GROUPS);
+  const assignments = staff && !adoptable ? staffAssignments(staff) : (config.assignments || {});
+  React.useEffect(() => { if (staff && pulled && !adoptable) cache({ groups, assignments }); }, [staff, pulled, adoptable]);
+  const change = async (method, path, body) => {
+    const refused = await staffWrite(method, path, body);
+    if (refused) window.alert("not changed: " + refused);
+    return !refused;
+  };
 
   // Workers (type=worker) have no chat server, so they get no row in the chat
   // sidebar. They are still listed in the Cousins view with a worker badge.
@@ -127,55 +141,52 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
     const gid = cousinsByGroup[groupOf(c.slug)] !== undefined ? groupOf(c.slug) : groups[0].id;
     cousinsByGroup[gid].push(c);
   }
+  if (staff) for (const g of groups) cousinsByGroup[g.id] = byRank(staff, cousinsByGroup[g.id]);
 
   const setCollapsed = (gid, collapsed) => {
-    persist({ ...config, groups: groups.map(g => g.id === gid ? { ...g, collapsed } : g) });
+    const next = { groups: groups.map(g => ({ id: g.id, name: g.name, collapsed: g.id === gid ? collapsed : !!g.collapsed })), assignments };
+    setConfig(next);
+    cache(next);
+    save(next);
   };
 
   const moveTo = (slug, gid) => {
-    persist({ ...config, assignments: { ...assignments, [slug]: gid } });
     setContextMenu(null);
+    return change("POST", `people/${slug}`, { team: gid === NO_TEAM ? null : gid });
   };
 
-  const newGroupAndMove = (slug) => {
-    const name = window.prompt("new group name:");
-    if (!name || !name.trim()) return;
-    const id = name.trim().toLowerCase().replace(/\s+/g, "-").replace(/[^a-z0-9-]/g, "").slice(0, 32) || `g${Date.now()}`;
-    if (groups.some(g => g.id === id)) { moveTo(slug, id); return; }
-    persist({
-      groups: [...groups, { id, name: name.trim(), collapsed: false }],
-      assignments: { ...assignments, [slug]: id },
-    });
+  const newGroupAndMove = async (slug) => {
+    const name = (window.prompt("new team name:") || "").trim();
     setContextMenu(null);
+    if (!name) return;
+    const same = groups.find(g => g.name.toLowerCase() === name.toLowerCase());
+    if (same) { moveTo(slug, same.id); return; }
+    const { r, d } = await apiSend("POST", "/api/staff/catalog/team", { name });
+    if (!r.ok || !d.ok) { window.alert("not made: " + (d.error || `HTTP ${r.status}`)); return; }
+    moveTo(slug, d.id);
   };
 
   const deleteGroup = (gid) => {
-    if (gid === "sessions") return;
-    if (!window.confirm("delete group? cousins move to Sessions.")) return;
-    const newAssignments = { ...assignments };
-    for (const slug of Object.keys(newAssignments)) {
-      if (newAssignments[slug] === gid) newAssignments[slug] = "sessions";
-    }
-    persist({ groups: groups.filter(g => g.id !== gid), assignments: newAssignments });
+    if (gid === NO_TEAM) return;
+    if (!window.confirm("delete this team? its cousins move to Sessions.")) return;
+    change("DELETE", `catalog/team/${encodeURIComponent(gid)}`);
   };
 
+  // Sessions stays first: it is nobody's team, only the rest.
   const reorderGroup = (fromId, toId) => {
-    if (fromId === toId) return;
-    const fromIdx = groups.findIndex(g => g.id === fromId);
-    const toIdx = groups.findIndex(g => g.id === toId);
-    if (fromIdx < 0 || toIdx < 0) return;
-    const next = groups.slice();
-    const [moved] = next.splice(fromIdx, 1);
-    next.splice(toIdx, 0, moved);
-    persist({ ...config, groups: next });
+    const ids = groups.map(g => g.id).filter(id => id !== NO_TEAM);
+    if (fromId === toId || !ids.includes(fromId)) return;
+    const at = Math.max(0, ids.indexOf(toId));
+    ids.splice(ids.indexOf(fromId), 1);
+    ids.splice(at, 0, fromId);
+    change("POST", "order/team", { ids });
   };
 
   const renameGroup = (gid) => {
     const cur = groups.find(g => g.id === gid);
     if (!cur) return;
-    const name = window.prompt("rename group:", cur.name);
-    if (!name || !name.trim() || name === cur.name) return;
-    persist({ ...config, groups: groups.map(g => g.id === gid ? { ...g, name: name.trim() } : g) });
+    const name = (window.prompt("rename team:", cur.name) || "").trim();
+    if (name && name !== cur.name) change("POST", `catalog/team/${encodeURIComponent(gid)}`, { name });
   };
 
   React.useEffect(() => {
@@ -212,6 +223,7 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
       >
         <CousinLed c={c} />
         <span style={{ fontWeight: n ? 600 : 400 }}>{(c.name || c.slug).toLowerCase()}</span>
+        <GradeSign grade={staffEntry(staff, "grades", staffPerson(staff, c.slug).grade)} size={11} />
         {n > 0 && (
           <span className="unread-count" title={`${n} unread repl${n === 1 ? "y" : "ies"}`}>
             {n > 9 ? "9+" : n}
@@ -234,7 +246,7 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
         return (
           <React.Fragment key={g.id}>
             <div
-              draggable
+              draggable={g.id !== NO_TEAM}
               onDragStart={(e) => { setDraggingGroup(g.id); e.dataTransfer.effectAllowed = "move"; }}
               onDragEnd={() => setDraggingGroup(null)}
               onDragOver={(e) => { if (draggingSlug || (draggingGroup && draggingGroup !== g.id)) e.preventDefault(); }}
@@ -248,7 +260,7 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
               className="section-label"
               style={{
                 marginTop: 16, display: "flex", alignItems: "center", gap: 6,
-                cursor: "grab", userSelect: "none",
+                cursor: g.id === NO_TEAM ? "pointer" : "grab", userSelect: "none",
                 opacity: draggingGroup === g.id ? 0.4 : 1,
               }}
               onClick={() => setCollapsed(g.id, !g.collapsed)}
@@ -257,10 +269,10 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
                 if (g.id === "sessions") return;
                 setGroupMenu({ gid: g.id, x: e.clientX, y: e.clientY });
               }}
-              title={g.id === "sessions" ? "click to collapse, drag to reorder" : "click to collapse, drag to reorder, right-click for rename/delete, drop a cousin to move them here"}>
+              title={g.id === NO_TEAM ? "click to collapse, drop a cousin to take them off their team" : "click to collapse, drag to reorder, right-click for rename/delete, drop a cousin to move them here"}>
               <span style={{ fontFamily: "var(--mono)", fontSize: 9 }}>{g.collapsed ? "▸" : "▾"}</span>
               <span>{g.name.toLowerCase()}</span>
-              {asks > 0 && <span className="asks-count" title={`${asks} open decision${asks === 1 ? "" : "s"} in this group`}>? {asks}</span>}
+              {asks > 0 && <span className="asks-count" title={`${asks} open decision${asks === 1 ? "" : "s"} in this team`}>? {asks}</span>}
               {list.length > 0 && <span style={{ marginLeft: "auto", color: "var(--fg-3)", fontFamily: "var(--mono)", fontSize: 10 }}>{list.length}</span>}
             </div>
             {!g.collapsed && list.map(renderCousin)}
@@ -278,7 +290,7 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
             display: "flex", flexDirection: "column", gap: 2, minWidth: 160,
           }}>
           <div style={{ fontSize: 10, color: "var(--fg-3)", padding: "2px 8px", fontFamily: "var(--mono)" }}>
-            group: {(groups.find(g => g.id === groupMenu.gid) || {}).name}
+            team: {(groups.find(g => g.id === groupMenu.gid) || {}).name}
           </div>
           <button className="btn ghost"
                   onClick={() => { renameGroup(groupMenu.gid); setGroupMenu(null); }}
@@ -319,7 +331,7 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
           <button className="btn ghost"
                   onClick={() => newGroupAndMove(contextMenu.slug)}
                   style={{ fontSize: 12, padding: "4px 10px", textAlign: "left", color: "var(--accent)" }}>
-            + new group...
+            + new team...
           </button>
         </div>
       )}
@@ -637,6 +649,9 @@ function App() {
         // Re-dispatched like meeting-change: the open chat's pinned decisions
         // and the decisions tab refetch (decisions.jsx).
         window.dispatchEvent(new CustomEvent("fw-decisions-refresh", { detail: data }));
+      } else if (kind === "staff-change") {
+        // Re-dispatched: staff.jsx reads the register again.
+        window.dispatchEvent(new CustomEvent("fw-staff-change", { detail: data }));
       } else if (kind === "tracker-change" || kind === "loop-fire") {
         // Views that care poll their own routes.
       }
@@ -826,13 +841,20 @@ function App() {
   );
 }
 
+// The grade beside the name in the chat's header.
+function ChatGrade({ slug }) {
+  const staff = useStaff();
+  const grade = staffEntry(staff, "grades", staffPerson(staff, slug).grade);
+  return grade ? <> <GradeSign grade={grade} size={16} /></> : null;
+}
+
 function MainHeader({ view, cousins, activeCousin }) {
   const c = cousins.find(x => x.slug === activeCousin);
   // The cousin's state in words beside its dot (views.jsx fleetState).
   const st = c && window.fleetState ? fleetState(c) : null;
   const titles = {
     chat: c ? (c.name || c.slug) : "Chat",
-    cousins: "Cousins",
+    cousins: "Staff",
     jobs: "Jobs",
     memory: "Memory",
     tokens: "Tokens",
@@ -842,7 +864,7 @@ function MainHeader({ view, cousins, activeCousin }) {
   };
   const paths = {
     chat: "/console/chat/@" + (activeCousin || "-"),
-    cousins: "/console/cousins",
+    cousins: "/console/staff",
     jobs: "/console/jobs",
     memory: "/console/memory",
     tokens: "/console/tokens",
@@ -857,7 +879,7 @@ function MainHeader({ view, cousins, activeCousin }) {
   const mobile = window.useMobileLayout ? useMobileLayout() : false;
   return (
     <div className="main-header">
-      <h1>{titles[view] || (extra && extra.label) || view}</h1>
+      <h1>{titles[view] || (extra && extra.label) || view}{view === "chat" && c && <ChatGrade slug={c.slug} />}</h1>
       <span className="path">{paths[view] || (extra ? "/console/" + view : "")}</span>
       <span className="spacer" />
       {view === "chat" && c && mobile && (

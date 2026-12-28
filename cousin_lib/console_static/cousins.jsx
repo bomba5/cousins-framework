@@ -1,4 +1,4 @@
-// Cousins view: cards, inspector drawer, editors, spawn / dismiss / flip
+// The Staff page: the cousins by team, inspector drawer, editors, spawn / dismiss / flip
 function CousinsView({ cousins, setCousins, setActiveCousin }) {
   const [selected, setSelected] = React.useState(null);
   const [spawning, setSpawning] = React.useState(false);
@@ -70,6 +70,12 @@ function CousinsView({ cousins, setCousins, setActiveCousin }) {
   const visibleCousins = cousins.filter(c => showHidden || !c.hidden);
   const hiddenCount = cousins.filter(c => c.hidden).length;
   const remoteCount = visibleCousins.filter(c => c.remote).length;
+  // Teams, grades and medals (staff.jsx). Until the register answers, one
+  // section holds everybody; before the fleet is here there is nobody to
+  // put on a team, or to give a medal to.
+  const staff = useStaff();
+  const [editingLists, setEditingLists] = React.useState(false);
+  const sections = staff && cousins.length ? staffSections(staff, visibleCousins, cousins) : [{ team: null, members: visibleCousins }];
 
   // Remote cousins (hive nodes on other machines): revoke the token,
   // then forget the row. There is no start/stop/pane: the console does
@@ -106,27 +112,43 @@ function CousinsView({ cousins, setCousins, setActiveCousin }) {
           {hiddenCount > 0 && !showHidden && <span style={{ marginLeft: 8, color: "var(--fg-3)" }}>· {hiddenCount} hidden</span>}
         </div>
         <div style={{ flex: 1 }} />
+        {staff && <button className="btn" data-edit-lists onClick={() => setEditingLists(true)}>teams, grades, medals</button>}
         <button className="btn primary" onClick={() => setSpawning(true)}>
           {I.plus} spawn cousin
         </button>
       </div>
 
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))", gap: 14 }}>
-        {visibleCousins.map(c => c.remote ? (
-          <RemoteCousinCard
-            key={c.slug} c={c}
-            onAct={actRemote}
-            onChat={() => setActiveCousin(c.slug)}
-          />
-        ) : (
-          <CousinCard
-            key={c.slug} c={c}
-            onClick={() => setSelected(c.slug)}
-            onAct={act}
-            onChat={() => setActiveCousin(c.slug)}
-          />
-        ))}
-      </div>
+      {cousins.length > 0 && <StaffNominations staff={staff} cousins={cousins} />}
+      {sections.map(({ team, members }) => (
+        <section key={team ? team.id : ""} className="staff-team" data-team={team ? team.id : ""}>
+          {(team || sections.length > 1) && (
+            <h2>
+              {team && <StaffPicture entry={team} kind="team" size={34} />}
+              <span>{team ? team.name : "no team"}</span>
+              {team && team.department && <span className="department">{team.department}</span>}
+              <span className="count">{members.length}</span>
+            </h2>
+          )}
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(340px, 1fr))", gap: 14 }}>
+            {members.map(c => c.remote ? (
+              <RemoteCousinCard
+                key={c.slug} c={c} staff={staff}
+                onAct={actRemote}
+                onChat={() => setActiveCousin(c.slug)}
+              />
+            ) : (
+              <CousinCard
+                key={c.slug} c={c} staff={staff}
+                onClick={() => setSelected(c.slug)}
+                onAct={act}
+                onChat={() => setActiveCousin(c.slug)}
+              />
+            ))}
+          </div>
+        </section>
+      ))}
+      <StaffFormer staff={staff} />
+      {editingLists && staff && <StaffListsModal staff={staff} onClose={() => setEditingLists(false)} />}
 
       {selected && (
         <Inspector
@@ -157,7 +179,15 @@ function CousinsView({ cousins, setCousins, setActiveCousin }) {
   );
 }
 
-function CousinCard({ c, onClick, onAct, onChat }) {
+// The grade beside a card's name, and under the role the medals.
+function CardGrade({ c, staff }) {
+  const me = staffPerson(staff, c.slug);
+  const grade = staffEntry(staff, "grades", me.grade);
+  return grade ? <span className="card-grade"><GradeSign grade={grade} size={15} />{grade.name}{me.lead ? ", leads" : ""}</span>
+    : me.lead ? <span className="card-grade">leads</span> : null;
+}
+
+function CousinCard({ c, staff, onClick, onAct, onChat }) {
   const isWorker = c.type === "worker";
   const st = window.fleetState ? fleetState(c)
     : { word: c.status === "running" ? (c.active ? "working" : "idle") : "stopped", tone: c.status === "running" ? "green" : "gray", pulse: !!c.active };
@@ -167,6 +197,7 @@ function CousinCard({ c, onClick, onAct, onChat }) {
         <CousinLed c={c} />
         <div className="name">{c.name}</div>
         <div className="slug">@{c.slug}</div>
+        <CardGrade c={c} staff={staff} />
         <div style={{ marginLeft: "auto", display: "flex", gap: 4 }}>
           {isWorker && <Pill tone="gray">worker</Pill>}
           {/* the state in words and colour, the same reading as the overview */}
@@ -174,6 +205,7 @@ function CousinCard({ c, onClick, onAct, onChat }) {
         </div>
       </div>
       <div className="role">{c.role}</div>
+      <MedalRow staff={staff} slug={c.slug} size={44} />
       {c.supervisor && c.supervisor.state === "failing" && (
         <div className="card-attention" data-runner-failing
              title="the supervisor left the runner down: start it again once the reason is fixed">
@@ -242,7 +274,7 @@ function CousinCard({ c, onClick, onAct, onChat }) {
 // this console (its queen). The card shows where it is and when it was
 // last heard from; online means a checkin within 2.5 checkin periods.
 // No start/stop/restart/pane: the console does not run it.
-function RemoteCousinCard({ c, onAct, onChat }) {
+function RemoteCousinCard({ c, staff, onAct, onChat }) {
   const state = c.remoteState || (c.online ? "online" : "offline");
   const tone = { online: "green", offline: "gray", pending: "amber", revoked: "red" }[state] || "gray";
   const label = state === "pending" ? "built, not checked in" : state;
@@ -253,12 +285,14 @@ function RemoteCousinCard({ c, onAct, onChat }) {
         <Led state={c.online ? "running" : "stopped"} pulse={c.online} />
         <div className="name">{c.name}</div>
         <div className="slug">@{c.slug}</div>
+        <CardGrade c={c} staff={staff} />
         <div style={{ marginLeft: "auto", display: "flex", gap: 4 }}>
           <Pill tone="cyan">remote</Pill>
           <Pill tone={tone}>{label}</Pill>
         </div>
       </div>
       <div className="role">{c.role}</div>
+      <MedalRow staff={staff} slug={c.slug} size={44} />
       <div style={{ margin: "4px 0" }}>
         <HeartbeatGraph state={c.online ? "idle" : "stopped"} width={240} height={22} />
       </div>
@@ -312,6 +346,8 @@ function Inspector({ cousin: c, onClose, onAct }) {
       </div>
       <div className="body">
         <RoleEditor cousin={c} />
+
+        <StaffPanel cousin={c} />
 
         <SectionLabel>identity</SectionLabel>
         <dl className="kv">
@@ -824,7 +860,7 @@ function HideCousinButton({ cousin: c }) {
   };
   return (
     <button className="btn" onClick={toggle} disabled={busy}
-      title="hidden cousins disappear from the sidebar and the Cousins view (Settings: show hidden reveals them)">
+      title="hidden cousins disappear from the sidebar and the Staff page (Settings: show hidden reveals them)">
       {hidden ? "unhide" : "hide"}
     </button>
   );

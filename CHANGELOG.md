@@ -3,6 +3,26 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.39.0 - 2026-12-28
+
+### Added
+
+- **Teams, grades and medals.** A team has a name and a department, a grade has a sign
+  beside the cousin's name, and a medal has a picture and is given by the operator with a
+  motivation. You write the lists yourself: the framework ships none. All of it is for
+  show: nothing reads a grade to allow something. See `docs/staff.md`.
+- `cousin-staff`: a cousin reads the teams, grades and medals, and nominates another
+  cousin for a medal. It never names or counts a hidden cousin.
+
+### Changed
+
+- **The Cousins page is now called Staff**, with the cousins by team. Its address is the
+  same.
+- **The sidebar's groups are the teams, one list for the whole install.** They were kept
+  per console user. The first user to open the console after the upgrade brings theirs
+  over, once, if there is no team yet; another user's old groups are not read any more.
+  What is folded stays per user.
+
 ## 4.38.1 - 2026-12-25
 
 ### Fixed

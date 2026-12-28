@@ -151,6 +151,8 @@ function liveEvents(onEvent) {
     };
     mine.onerror = () => {
       if (mine !== es) return;
+      // an error after a long silence: the other streams slept too
+      if (Date.now() - heardAt >= LIVE_RETURN_MS) wasSilent = true;
       drop();
       retry = setTimeout(open, Math.min(backoffMs, 15000));
       backoffMs = Math.min(backoffMs * 2, 15000);

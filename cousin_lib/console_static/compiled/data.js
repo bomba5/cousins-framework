@@ -135,6 +135,7 @@ function liveEvents(onEvent) {
     };
     mine.onerror = () => {
       if (mine !== es) return;
+      if (Date.now() - heardAt >= LIVE_RETURN_MS) wasSilent = true;
       drop();
       retry = setTimeout(open, Math.min(backoffMs, 15e3));
       backoffMs = Math.min(backoffMs * 2, 15e3);

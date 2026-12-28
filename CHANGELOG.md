@@ -3,6 +3,14 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.40.1 - 2026-12-28
+
+### Fixed
+
+- **An open chat reconnects too when the page wakes up with an error.** After a sleep the
+  page's live stream can end with an error instead of silence. It reconnected, but did not
+  tell the open chat, whose own stream could stay open and silent.
+
 ## 4.40.0 - 2026-12-28
 
 ### Added

@@ -152,6 +152,20 @@ class TestLiveEvents(unittest.TestCase):
         console.log(JSON.stringify([out, log]));""")
         self.assertEqual(got, [[[1, 0], [2, 1], [2, 0], [3, 1], [3, 1]], []])
 
+    def test_an_error_after_a_long_silence_tells_the_page_too(self):
+        # a phone that slept: its first sign of life can be the error
+        got = self.run_js("""
+        say(last()); now += 60000; last().onerror(); pass(1); const early = [...log];
+        say(last()); say(last());
+        console.log(JSON.stringify([opened(), early, log]));""")
+        self.assertEqual(got, [[2, 1], [], ["fw-live-back"]])
+
+    def test_a_short_break_does_not_restart_the_other_streams(self):
+        got = self.run_js("""
+        say(last()); pass(15); last().onerror(); pass(1); say(last());
+        console.log(JSON.stringify([opened(), log]));""")
+        self.assertEqual(got, [[2, 1], []])
+
     def test_closed_means_closed(self):
         got = self.run_js("""
         close(); pass(120);

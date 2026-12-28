@@ -35,8 +35,8 @@ more, and are gone when that user next collapses a team.
 
 You write the list of grades yourself, highest first: a name, a meaning and
 one of ten drawn signs (star, two stars, eagle, leaf, bars, stripes, dot). The
-sign stands beside the cousin's name in the sidebar, on its card and in the
-chat's header. The framework ships no grades.
+sign stands beside the cousin's name on its card and in the chat's header, not
+in the sidebar. The framework ships no grades.
 
 A grade that a cousin has cannot be removed. Change the cousin first.
 

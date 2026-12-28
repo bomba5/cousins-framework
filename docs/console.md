@@ -172,8 +172,7 @@ in as you, the phone included. A cousin on another machine shows none. You
 can group cousins into [teams](staff.md#teams): right-click one to move it to a team or make a new one, drag
 cousins between teams, drag teams to reorder, right-click a team to rename
 or delete it. The teams are the install's, the same on the Staff page and for
-every console user; which of them are folded is saved per user. A sign beside a
-name is the cousin's [grade](staff.md#grades).
+every console user; which of them are folded is saved per user.
 
 The page stays live over one server-sent-events stream: a snapshot on
 connect, then updates. If the connection drops it reconnects with backoff

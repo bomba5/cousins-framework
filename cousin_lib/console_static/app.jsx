@@ -223,7 +223,6 @@ function SidebarGroups({ cousins, activeCousin, view, showHidden, unread, onPick
       >
         <CousinLed c={c} />
         <span style={{ fontWeight: n ? 600 : 400 }}>{(c.name || c.slug).toLowerCase()}</span>
-        <GradeSign grade={staffEntry(staff, "grades", staffPerson(staff, c.slug).grade)} size={11} />
         {n > 0 && (
           <span className="unread-count" title={`${n} unread repl${n === 1 ? "y" : "ies"}`}>
             {n > 9 ? "9+" : n}

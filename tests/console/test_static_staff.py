@@ -38,6 +38,14 @@ class Markup(unittest.TestCase):
         self.assertIn('kind === "staff-change"', app)
         self.assertIn('"fw-staff-change"', _read("staff.jsx"))
 
+    def test_the_sidebar_shows_no_grade(self):
+        app = _read("app.jsx")
+        rows = app[app.index("function SidebarGroups("):app.index("function LoginScreen(")]
+        self.assertIn("open chat with @", rows)          # the cousins' rows are in it
+        self.assertNotIn("GradeSign", rows)
+        self.assertNotIn('"grades"', rows)
+        self.assertIn("<GradeSign", app)                 # the chat's header keeps its own
+
     def test_every_sign_the_server_takes_is_drawn(self):
         text = _read("staff.jsx")
         art = text[text.index("const SIGN_ART = {"):text.index("function GradeSign(")]

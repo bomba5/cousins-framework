@@ -301,6 +301,13 @@ function AgentField({ name, row, rule, value, onChange, disabled }) {
                value={value ?? ""} style={{ width: 90 }}
                onChange={e => onChange(e.target.value === "" ? null : Number(e.target.value))} />
       );
+    case "seconds":
+      // 0 is off; a value between 0 and the smallest one is refused by the route
+      return (
+        <input className="txt" type="number" min={row.min} max={row.max} step="1" disabled={disabled}
+               value={value ?? ""} style={{ width: 90 }}
+               onChange={e => onChange(e.target.value === "" ? null : Number(e.target.value))} />
+      );
     case "usd":
       // US dollars a UTC day, 0 is off; a negative value is refused by the route
       return (

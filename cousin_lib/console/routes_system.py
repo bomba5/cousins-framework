@@ -1013,7 +1013,7 @@ def _harness_keys():
     """The [agent] keys of config/harness.toml the console edits."""
     from cousin_lib import config as fwconfig
     return ("default_model", "default_effort", "commit_attribution", "thinking_display",
-            *fwconfig.CLI_EXTRAS)
+            *fwconfig.CLI_EXTRAS, *fwconfig.BACKGROUND_AFTER)
 
 
 def _harness_values(server):
@@ -1035,6 +1035,8 @@ def _harness_values(server):
         elif key in fwconfig.CLI_EXTRAS:
             values[key] = {"value": fwconfig.CLI_EXTRAS[key],
                            "source": "built-in default (the agent CLI's stock)"}
+        elif key in fwconfig.BACKGROUND_AFTER:
+            values[key] = {"value": fwconfig.BACKGROUND_AFTER[key], "source": "built-in default"}
         else:
             values[key] = {"value": None, "source": "unset: each cousin's own value, else"
                                                     " a spawn error for a {%s} placeholder"
@@ -1046,6 +1048,7 @@ def _harness_values(server):
             fwconfig.commit_attribution(server.root)
             fwconfig.thinking_display(server.root)
             fwconfig.cli_extras(server.root)
+            fwconfig.background_after(server.root)
         except fwconfig.MissingConfigError as err:
             error = str(err)
     # the host login's own list, when one is fetched (model_catalog): what a
@@ -1070,6 +1073,7 @@ def _check_harness(text):
         fwconfig.commit_attribution(root)
         fwconfig.thinking_display(root)
         fwconfig.cli_extras(root)
+        fwconfig.background_after(root)
         fwconfig.harness_config(root)
     try:
         _with_config(text, "harness.toml", run)
@@ -1437,6 +1441,11 @@ def register():
             elif key in fwconfig.CLI_EXTRAS:
                 try:
                     changes.append(("agent", key, fwconfig.check_cli_extra(key, value, key)))
+                except fwconfig.MissingConfigError as err:
+                    raise _err(400, str(err))
+            elif key in fwconfig.BACKGROUND_AFTER:
+                try:
+                    changes.append(("agent", key, fwconfig.check_background_after(value, key)))
                 except fwconfig.MissingConfigError as err:
                     raise _err(400, str(err))
             else:

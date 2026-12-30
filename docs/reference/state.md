@@ -74,7 +74,7 @@ built from it.
 
 | Store (under the home) | Level | Written by | Rebuilt from / wins |
 |---|---|---|---|
-| `data/inbox.db` | transactional | the runner's [inbox](../glossary.md#inbox), fed by chat, loops, meetings, peers, [flips](../glossary.md#flip) | the delivery queue: queued, claimed, done |
+| `data/inbox.db` | transactional | the runner's [inbox](../glossary.md#inbox), fed by chat, loops, meetings, peers, [flips](../glossary.md#flip) | the delivery queue: queued, claimed, done, and when the model read a row (`seen_at`) |
 | `data/chat.db` | transactional | the chat API, the `reply` tool, Telegram | **authoritative for chat**; a reply is committed here before its inbox row closes |
 | `data/chat-search.db` | projection | `chat_search` | the full-text index the chat collection of `search` reads: follows `chat.db` and done inbox rows incrementally; a cache, rebuilt when its stores are replaced or `cousin-memory reindex` runs ([chat history](../memory.md#chat-history)) |
 | `data/sessions.db` | transactional | `runner/session_store` | the SDK transcript; a login account resumes through the CLI's own transcript instead |

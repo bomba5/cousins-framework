@@ -2235,6 +2235,8 @@ class OpencodeRunner:
         run.entries.append(_entry("user", {"type": "text", "text": text}))
         self.stream.append("user", {"text": text[:TEXT_CHARS],
                                     "echo_of": match.row["id"] if match and match.row else None})
+        if match and match.row:
+            self.inbox.seen([match.row["id"]])
 
     def _on_error(self, run, error):
         if run is None or not self._live:

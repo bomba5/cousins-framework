@@ -23,6 +23,61 @@ class InboxCase(HermeticCase):
         self.inbox = Inbox(self.home)
 
 
+class TestReading(InboxCase):
+    """What the chat shows beside a sent message (Inbox.reading)."""
+
+    def state(self, message_id, user="Priya"):
+        return (self.inbox.reading(user).get(message_id) or {}).get("state")
+
+    def test_a_claimed_row_waits_until_the_model_has_it(self):
+        row = self.inbox.put(_item(message_id=5))
+        self.assertEqual(self.state(5), "waiting")
+        self.inbox.claim()
+        self.assertEqual(self.state(5), "waiting")
+        self.inbox.seen([row])
+        self.assertEqual(self.state(5), "seen")
+        at = self.inbox.reading("priya")[5]["at"]
+        self.inbox.seen([row])
+        self.inbox.done(row, "failed")      # the turn failed later: it was read all the same
+        self.assertEqual(self.inbox.reading("priya")[5], {"state": "seen", "at": at})
+
+    def test_a_row_put_back_waits_again(self):
+        row = self.inbox.put(_item(message_id=5))
+        for back in (lambda: self.inbox.requeue(row),
+                     lambda: self.inbox.requeue_claimant("me"),
+                     lambda: self.inbox.requeue_stale(-1)):
+            self.inbox.claim(claimant="me")
+            self.inbox.seen([row])
+            self.assertEqual(self.state(5), "seen")
+            back()
+            self.assertEqual(self.state(5), "waiting")
+
+    def test_a_row_closed_with_no_seen_time_is_seen_or_failed(self):
+        self.inbox.done(self.inbox.put(_item(message_id=6)), "delivered")
+        self.inbox.done(self.inbox.put(_item(message_id=7)), "failed")
+        self.assertEqual((self.state(6), self.state(7)), ("seen", "failed"))
+
+    def test_only_the_users_own_chat_is_named(self):
+        self.inbox.put(_item(message_id=8))
+        self.inbox.put(_item(thread="person:Sam", message_id=9))
+        self.inbox.put(_item(thread="peer:testa", message_id=10))
+        self.inbox.put(_item(thread="loop:x", source="loop"))
+        self.assertEqual(set(self.inbox.reading("sam")), {9})
+        self.assertEqual(set(self.inbox.reading("priya")), {8})
+
+    def test_a_store_another_process_holds_costs_the_mark_only(self):
+        row = self.inbox.put(_item(message_id=11))
+        with mock.patch("cousin_lib.runner.inbox.LOOK_WAIT_S", 0.05):
+            held = sqlite3.connect(self.inbox.path, isolation_level=None)
+            held.execute("BEGIN IMMEDIATE")
+            try:
+                self.inbox.seen([row])
+            finally:
+                held.execute("ROLLBACK")
+                held.close()
+        self.assertEqual(self.state(11), "waiting")
+
+
 class TestPutAndClaim(InboxCase):
     def test_put_returns_a_growing_id_and_claim_is_oldest_first(self):
         a = self.inbox.put(_item(body="one"))

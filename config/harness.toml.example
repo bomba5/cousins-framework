@@ -98,3 +98,11 @@
 #connectors = false
 #bundled_skills = false
 #tools_off = ["ReportFindings", "ScheduleWakeup", "Workflow"]
+#
+# Seconds a shell command, and a call to an MCP tool, of an sdk cousin runs
+# in front of the model before it moves to the background, so a message that
+# waits behind it gets through. 0 is never, else 5 to 600. A cousin's own
+# cousin.toml [agent] key overrides each one: give 0 to a cousin whose tool
+# waits on purpose. Absent in both: 30.
+#background_commands_after_s = 30
+#background_tools_after_s = 30

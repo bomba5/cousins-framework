@@ -450,6 +450,50 @@ def check_cli_extra(key, value, where):
     return sorted(set(value))
 
 
+# When a call the model waits on moves to the background, in seconds, as
+# [agent] keys (background_after). The agent CLI hands a message that comes
+# mid-turn to the model only when every call of the running step is over, so
+# this bounds how long a person waits behind one slow command or tool.
+BACKGROUND_AFTER = {"background_commands_after_s": 30, "background_tools_after_s": 30}
+BACKGROUND_AFTER_MIN, BACKGROUND_AFTER_MAX = 5, 600
+
+
+def background_after(root, agent_table=None):
+    """{"background_commands_after_s", "background_tools_after_s"}: how long
+    an sdk cousin's shell command, and its MCP tool call, runs in front of
+    the model before the CLI moves it to the background, where it runs on
+    and reports its result later. 0 never moves one. Each key alone: the
+    cousin's own cousin.toml [agent] value, else config/harness.toml
+    [agent]'s, else BACKGROUND_AFTER. A bad value at either level is loud
+    (MissingConfigError), as commit_attribution's is."""
+    own = agent_table or {}
+    install = {}
+    if not all(key in own for key in BACKGROUND_AFTER):
+        install = (_read_harness_toml(root) or {}).get("agent") or {}
+    if not isinstance(install, dict):
+        raise MissingConfigError("config/harness.toml [agent] must be a table")
+    out = {}
+    for key, default in BACKGROUND_AFTER.items():
+        if key in own:
+            out[key] = check_background_after(own[key], "cousin.toml [agent] " + key)
+        elif key in install:
+            out[key] = check_background_after(install[key], "config/harness.toml [agent] " + key)
+        else:
+            out[key] = default
+    return out
+
+
+def check_background_after(value, where):
+    """One of background_after's values, or MissingConfigError naming
+    `where`."""
+    if isinstance(value, bool) or not isinstance(value, int) \
+            or value != 0 and not BACKGROUND_AFTER_MIN <= value <= BACKGROUND_AFTER_MAX:
+        raise MissingConfigError("%s must be 0 (never) or a whole number of seconds from %d to %d,"
+                                 " got %r" % (where, BACKGROUND_AFTER_MIN, BACKGROUND_AFTER_MAX,
+                                              value))
+    return value
+
+
 def _check_thinking_display(value, where):
     if value not in THINKING_DISPLAYS:
         raise MissingConfigError("%s must be one of %s, got %r"

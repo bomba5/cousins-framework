@@ -98,6 +98,26 @@ ATTRIBUTION_OFF_SETTINGS = json.dumps({"includeCoAuthoredBy": False,
                                        "attribution": {"commit": "", "pr": ""}})
 
 
+# The CLI's own switches for config.background_after. It hands a message
+# written mid-turn to the model only when every call of the running step is
+# over; past its limit a call moves to the background, the step ends, and
+# the result follows as a task notification. In a session driven over a
+# stream an MCP call moves only with CLAUDE_AUTO_BACKGROUND_TASKS set, which
+# also moves a foreground subagent after the CLI's own two minutes. Measured
+# on CLI 2.1.354. A message sent with priority "now" is no way out: it waits
+# for a shell command all the same, and cuts an MCP call halfway.
+def _background_env(after):
+    env = {}
+    if after["background_commands_after_s"]:
+        env["CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS"] = \
+            str(after["background_commands_after_s"] * 1000)
+    if after["background_tools_after_s"]:
+        env["CLAUDE_AUTO_BACKGROUND_TASKS"] = "1"
+        env["CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS"] = \
+            str(after["background_tools_after_s"] * 1000)
+    return env
+
+
 # The SDK refuses one stream message over its max_buffer_size (1 MiB by
 # default) and the turn dies with CLIJSONDecodeError. A Read of an image
 # comes back as one message holding the whole file in base64, so any image
@@ -465,7 +485,7 @@ class SdkRunner:
                  drain_timeout_s=30.0, policy=None, registry=None, handoff_deadline_s=None,
                  session=PRIMARY, claim_kinds=None, exclude_kinds=(), memory_reviewer=None,
                  commit_attribution=None, thinking_display=None, secret_env=None,
-                 cli_extras=None):
+                 cli_extras=None, background_after=None):
         self.home = Path(home)
         # [agent] env_secrets (env_secrets.load, read by runner_for): added
         # to the CLI's environment and to the one .mcp.json is checked and
@@ -617,6 +637,8 @@ class SdkRunner:
         # [agent] connectors, bundled_skills, tools_off: the same, since each
         # of them is part of the cached prefix
         self.cli_extras = cli_extras or self._cli_extras()
+        # read once, like the extras: a session keeps what it started with
+        self.background_after = background_after or self._background_after()
         self.tool_context = tools.ToolContext(home=self.home, slug=slug, name=name,
                                               root=self.root, turn=self.turn,
                                               policy=self.policy, stream=self.stream,
@@ -724,6 +746,12 @@ class SdkRunner:
         from cousin_lib.config import cli_extras as resolve_cli_extras
         return resolve_cli_extras(self.root, self._agent_table())
 
+    def _background_after(self):
+        """config.background_after, resolved for this cousin as
+        _commit_attribution is."""
+        from cousin_lib.config import background_after as resolve_background_after
+        return resolve_background_after(self.root, self._agent_table())
+
     def _commit_attribution(self):
         """config.commit_attribution, resolved for this cousin: its own
         cousin.toml [agent] commit_attribution wins, else the install's
@@ -742,6 +770,7 @@ class SdkRunner:
         # never the secret.
         env = dict(self.secret_env, **accounts.account_env(self.account, self.root),
                    **AUTO_MEMORY_OFF)
+        env.update(_background_env(self.background_after))
         # The tools and hooks are in-process: no settings file is read
         # (setting_sources=[]) and none is written; the policy is a
         # PreToolUse hook, since bypassPermissions skips can_use_tool.
@@ -2187,6 +2216,11 @@ class SdkRunner:
             # would stop the reader that drains it (_Writer)
             try:
                 self._send_later(sdk, row, open_rows)
+                # the CLI holds it until the running step is over; its `user`
+                # event (echo_of this row) says when the model got it
+                self.stream.append("folded", {"inbox_id": row["id"],
+                                              "thread_id": row["thread_id"],
+                                              "text": row["body"][:2000]})
             except _Unrenderable as exc:
                 # not transient: this row fails, the live turn goes on, and
                 # the rest of this claim folds at once
@@ -2869,6 +2903,9 @@ class SdkRunner:
                                 echoed.add(row["id"])
                                 if row["id"] != first["id"]:
                                     self.turn.add(row)
+                            if echoes:      # off the loop: a held store must not stop the reader
+                                await asyncio.to_thread(self.inbox.seen,
+                                                        [row["id"] for row in echoes])
                         if self._carrying and isinstance(msg, (sdk.UserMessage, sdk.AssistantMessage)):
                             # the CLI is at work: the normal bound from here on
                             self._carry_seen = True

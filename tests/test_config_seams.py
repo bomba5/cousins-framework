@@ -239,6 +239,39 @@ class CliExtrasSeam(unittest.TestCase):
                 config.cli_extras(self._root(), config.tomllib.loads(line))
 
 
+class BackgroundAfterSeam(unittest.TestCase):
+    """[agent] background_commands_after_s and background_tools_after_s:
+    config/harness.toml, each overridden alone by a cousin's own. Unset
+    anywhere: 30 seconds."""
+
+    def _root(self, text=None):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        if text is not None:
+            (root / "config").mkdir()
+            (root / "config" / "harness.toml").write_text(text)
+        return root
+
+    def test_unset_is_thirty_seconds_for_both(self):
+        self.assertEqual(config.background_after(self._root()),
+                         {"background_commands_after_s": 30, "background_tools_after_s": 30})
+
+    def test_the_install_and_then_the_cousin_decide_each_alone(self):
+        root = self._root("[agent]\nbackground_commands_after_s = 60\n"
+                          "background_tools_after_s = 90\n")
+        self.assertEqual(config.background_after(root, {"background_tools_after_s": 0}),
+                         {"background_commands_after_s": 60, "background_tools_after_s": 0})
+
+    def test_a_value_the_cli_would_not_take_is_loud_at_either_level(self):
+        for bad in ("true", "4", "601", "-1", "30.5", '"30"'):
+            with self.subTest(bad), self.assertRaises(config.MissingConfigError):
+                config.background_after(self._root(
+                    "[agent]\nbackground_commands_after_s = %s\n" % bad))
+        with self.assertRaises(config.MissingConfigError):
+            config.background_after(self._root(), {"background_tools_after_s": 1})
+
+
 class ThinkingDisplaySeam(unittest.TestCase):
     """config/harness.toml [agent] thinking_display, overridden by a cousin's
     own cousin.toml [agent] thinking_display. Unset anywhere: summarized."""

@@ -169,6 +169,7 @@ class FakeRunner:
             if not self._interrupt.is_set():
                 consumed.append(row)
                 self.turn.add(row)
+                self.inbox.seen([row["id"]])
             else:
                 self.inbox.requeue(row["id"])
 
@@ -234,6 +235,7 @@ class FakeRunner:
             self.stream.append("turn_start", {"inbox_ids": [first["id"]],
                                               "bodies": [first["body"]],
                                               "thread_id": first["thread_id"]})
+            self.inbox.seen([first["id"]])
             deadline = time.monotonic() + self.turn_seconds
             interrupted = False
             for step in self.script:

@@ -390,6 +390,23 @@ class TestSdkRunner(HermeticCase):
         r, _ = self._runner([])
         self.assertEqual(r.options().thinking, {"type": "adaptive", "display": "omitted"})
 
+    def test_a_slow_call_moves_to_the_background_after_thirty_seconds_by_default(self):
+        r, _ = self._runner([])
+        env = r.options().env
+        self.assertEqual(env["CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS"], "30000")
+        self.assertEqual(env["CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS"], "30000")
+        # without it the CLI moves no MCP call in a session driven over a stream
+        self.assertEqual(env["CLAUDE_AUTO_BACKGROUND_TASKS"], "1")
+
+    def test_a_cousin_whose_tool_waits_on_purpose_keeps_it_in_front(self):
+        (self.home / "cousin.toml").write_text(
+            (self.home / "cousin.toml").read_text() + "background_tools_after_s = 0\n")
+        r, _ = self._runner([])
+        env = r.options().env
+        self.assertNotIn("CLAUDE_AUTO_BACKGROUND_TASKS", env)
+        self.assertNotIn("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", env)
+        self.assertEqual(env["CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS"], "30000")
+
     def test_an_openrouter_account_keeps_the_clis_own_display(self):
         r, _ = self._runner([])
         r.account = dataclasses.replace(r.account, kind="openrouter")
@@ -632,6 +649,34 @@ class TestSdkRunner(HermeticCase):
         res = _results(r)
         self.assertEqual(len(res), 1)
         self.assertEqual(sorted(res[0]["inbox_ids"]), sorted([a.inbox_id, b.inbox_id]))
+
+    def test_a_folded_message_is_waiting_until_the_model_takes_it_in(self):
+        """Handed to the CLI at once, read only when the running step is
+        over: the stream says both, and the chat reads the difference."""
+        r, made = self._runner([[init_msg(), assistant(tool="Bash"), "PAUSE",
+                                 assistant(text="x"), result()]])
+        r.start()
+        first = Item("operator:priya", "chat", "first", sender="priya", message_id=71)
+        second = Item("operator:priya", "chat", "second", sender="priya", message_id=72)
+        a = r.enqueue(first)
+        self.assertTrue(_wait(lambda: made.get("client") and made["client"].paused))
+        self.assertTrue(_wait(lambda: r.inbox.reading("priya").get(71, {}).get("state") == "seen"))
+        # like the CLI: the echo comes after the running step, not at once
+        client = made["client"]
+        client._queue_echo = lambda message: client.stream.insert(1, echo(message))
+        b = r.enqueue(second)
+        self.assertTrue(_wait(lambda: any(e["kind"] == "folded" for e in r.events())))
+        folded = [e["payload"] for e in r.events() if e["kind"] == "folded"]
+        self.assertEqual(folded, [{"inbox_id": b.inbox_id, "thread_id": "operator:priya",
+                                   "text": "second"}])
+        self.assertEqual(r.inbox.reading("priya")[72]["state"], "waiting")
+        made["client"].resume()
+        self.assertTrue(_wait(lambda: _results(r)))
+        self.assertEqual(r.inbox.reading("priya")[72]["state"], "seen")
+        self.assertIsNotNone(r.inbox.get(a.inbox_id))
+        order = [e["kind"] for e in r.events()
+                 if e["kind"] == "folded" or e["payload"].get("echo_of") == b.inbox_id]
+        self.assertEqual(order, ["folded", "user"])
 
     def test_a_fold_that_lands_mid_stream_is_echoed_and_closed_by_the_first_result(self):
         r, made = self._runner([[init_msg(), "PAUSE", assistant(text="answer"), result()]])

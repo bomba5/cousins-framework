@@ -155,6 +155,18 @@ def cli_extras_of(agent, root):
         raise RunnerError(str(err))
 
 
+def background_after_of(agent, root):
+    """config.background_after, checked at runner start like
+    commit_attribution_of: a bad value is configuration (RunnerError,
+    exit 2)."""
+    from cousin_lib.config import MissingConfigError
+    from cousin_lib.config import background_after as resolve
+    try:
+        return resolve(root, agent)
+    except MissingConfigError as err:
+        raise RunnerError(str(err))
+
+
 def strict_harness_of(agent):
     """[agent] strict_harness, checked like reply_gate: a value that is
     not true or false is configuration (RunnerError, exit 2)."""
@@ -325,6 +337,7 @@ def runner_for(home, *, kind=None):
                       effort=effort_of(agent), commit_attribution=commit_attribution,
                       thinking_display=thinking_display_of(agent, root_for(home)),
                       cli_extras=cli_extras_of(agent, root_for(home)),
+                      background_after=background_after_of(agent, root_for(home)),
                       policy=policy, secret_env=secret_env)
         if side:
             return sessions.Sessions(home, kinds=side, **common)
@@ -862,6 +875,9 @@ def _serve(runner, once, harness=None):
         extras = getattr(getattr(runner, "primary", runner), "cli_extras", None)
         if extras is not None:
             head["cli_extras"] = extras
+        after = getattr(getattr(runner, "primary", runner), "background_after", None)
+        if after is not None:
+            head["background_after"] = after
         runner.stream.append("runner", head)
         if harness is not None:
             # the versions this runner runs (harness_at_start), right after

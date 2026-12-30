@@ -3,6 +3,30 @@
 The version lives in `pyproject.toml`. `cousin-version` prints it and
 `cousin-version bump [major|minor|patch]` changes it. Newest first.
 
+## 4.41.0 - 2026-12-30
+
+### Added
+
+- **A slow command no longer holds your message back** (`sdk`). A cousin reads a message
+  that comes while it works only when every call of the running step is over. A shell
+  command or an MCP tool call that runs longer than 30 seconds now moves to the
+  background, where it runs on and reports its result later. `[agent]
+  background_commands_after_s` and `background_tools_after_s` change that for one cousin
+  or, in `config/harness.toml`, for all; `0` turns it off. Both are in the console, on the
+  cousin's agent panel and under System.
+- **Your message says whether the cousin has read it.** Beside its time stands *waiting*,
+  then *seen*, until the cousin answers. `GET /api/messages` carries it as `reading`.
+- The reasoning pane shows a message where it arrived, marked *waiting* and then *seen
+  after*, and a line where the cousin read it. Until now it appeared only once it was
+  read. A new stream event, `folded`, carries it.
+
+### Changed
+
+- **A cousin answers a message that comes while it works before it goes on.** The contract
+  every cousin runs under now says so. The prompt cache starts over once with it.
+- The reasoning pane shows the time of a message on your device's clock, like the chat. It
+  was UTC.
+
 ## 4.40.1 - 2026-12-28
 
 ### Fixed

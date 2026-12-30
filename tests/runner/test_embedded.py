@@ -2,6 +2,7 @@
 cousin, what a lost answer or a lost app costs, the reply gate, sessions and
 generations. The app is the shipped client with a scripted model, or a bare
 caller where a test needs to misbehave."""
+import dataclasses
 import importlib.util
 import json
 import os
@@ -435,7 +436,9 @@ class TestACutTurn(EmbeddedCase):
                 self.assertTrue(_results(r)[-1]["interrupted"])
 
     def offered(self, r, row_id):
+        # a turn `next` would hand out: a cut one is over a moment later
         self.assertTrue(_wait(lambda: r._live is not None and not r._live.over
+                              and r._live.cut is None
                               and (r._live.row or {}).get("id") == row_id, timeout=8))
 
     def test_a_program_that_dies_before_it_takes_a_turn_costs_no_message(self):
@@ -690,6 +693,27 @@ class TestACutTurn(EmbeddedCase):
         self.assertEqual(r.inbox.get(first.inbox_id)["detail"], "no file caf?")
         self.assertEqual(app.next()["message"], second.inbox_id)
         self.assertIsInstance(app.call("say", text="caf\udce9")["id"], int)
+
+    def test_a_message_is_seen_once_the_app_has_it(self):
+        r = self.runner()
+        say = lambda body, n: r.enqueue(dataclasses.replace(_op(body), message_id=n))
+        state = lambda n: r.inbox.reading("priya")[n]["state"]
+        app = Caller(r)
+        app.open()
+        say("first", 11)
+        self.assertTrue(_wait(lambda: r._live is not None))
+        time.sleep(2 * r.poll_s)                        # offered: the app may be loading its model
+        self.assertEqual(state(11), "waiting")
+        turn = app.next()["id"]
+        self.assertTrue(_wait(lambda: state(11) == "seen"))
+        app.call("watch", turn=turn)
+        second = say("second", 12)
+        self.assertTrue(app.call("watch", turn=turn, wait=10)["messages"])
+        time.sleep(2 * r.poll_s)
+        self.assertEqual(state(12), "waiting")
+        app.call("watch", turn=turn, seen=[second.inbox_id])
+        self.assertTrue(_wait(lambda: state(12) == "seen"))
+        app.call("done", turn=turn)
 
     def test_a_result_that_cannot_be_written_keeps_no_row(self):
         for broken in ("the row's", "the turn's"):

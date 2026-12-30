@@ -1229,6 +1229,7 @@ class TmuxRunner:
             self.stream.append("turn_start", {"inbox_ids": [row["id"]], "bodies": [row["body"]],
                                               "thread_id": row["thread_id"]})
             self.stream.append("user", {"text": text[:blocks.TEXT_CHARS], "echo_of": row["id"]})
+            self.inbox.seen([row["id"]])
             return
         if e.nonce and e.nonce in self._closed_nonces:
             self.stream.append("duplicate_delivery", {"nonce": e.nonce, "prompt_id": e.prompt_id})

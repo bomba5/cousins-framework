@@ -610,6 +610,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
   const [pollError, setPollError] = React.useState(null);
   const [loaded, setLoaded] = React.useState(false);
   const [totalCount, setTotalCount] = React.useState(0);
+  const [reading, setReading] = React.useState({});
   const scrollerRef = React.useRef(null);
   const atBottomRef = React.useRef(true);
   const searchActive = (search || "").trim().length >= 2;
@@ -667,6 +668,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
         const d = await r.json();
         if (cancelled) return;
         setPollError(d.error || null);
+        if (!searchActive) setReading((prev) => sameReading(prev, d.reading || {}) ? prev : d.reading || {});
         rev = !searchActive && typeof d.rev === "number" ? d.rev : null;
         if (asked && d.reset) {
           rev = null;
@@ -1029,6 +1031,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
   const noUser = !chatUser;
   const shownError = error && pollError ? `${error} · refresh failed: ${pollError}` : error || pollError;
   const showSecondaryBar = searchActive || !loaded || !!shownError || noUser;
+  const lastReply = messages.reduce((at, m, i) => m.type !== "user" ? i : at, -1);
   return /* @__PURE__ */ React.createElement(React.Fragment, null, showSecondaryBar && /* @__PURE__ */ React.createElement("div", { style: {
     display: "flex",
     alignItems: "center",
@@ -1063,6 +1066,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
     messages.map((m, i) => /* @__PURE__ */ React.createElement(
       ChatBubble,
       {
+        reading: i > lastReply && m.type === "user" ? reading[m.id] : null,
         key: m.id || m.timestamp,
         msg: m,
         cousin: c,
@@ -2120,6 +2124,7 @@ function rpModel(events) {
   let recalls = [];
   let turn = null, meta = {}, thinkSince = null;
   let gateRow = null;
+  const waits = {};
   const newMeta = () => {
     meta = {};
     return meta;
@@ -2187,6 +2192,10 @@ function rpModel(events) {
       return;
     }
     if (k === "runner") {
+      Object.keys(waits).forEach((id) => {
+        waits[id].waiting = false;
+        waits[id].again = true;
+      });
       Object.keys(strip.tasks).forEach((id) => {
         const t = strip.tasks[id];
         if (t.ended == null) {
@@ -2245,6 +2254,11 @@ function rpModel(events) {
         strip.session = { model: p.model || null, auth: p.apiKeySource == null ? null : p.apiKeySource === "none" ? "your login" : "API key (" + p.apiKeySource + ")" };
         return;
       case "turn_start":
+        (p.inbox_ids || []).forEach((id) => {
+          const at = waits[id] ? rows.indexOf(waits[id]) : -1;
+          if (at >= 0) rows.splice(at, 1);
+          delete waits[id];
+        });
         turn = { t: "turn", key, ev, thread: p.thread_id || null, bodies: p.bodies || [], user: null, recall: null, meta: newMeta() };
         recalls = [];
         rows.push(turn);
@@ -2255,7 +2269,40 @@ function rpModel(events) {
         rows.push(gateRow);
         return;
       }
-      case "user":
+      case "folded": {
+        const row = {
+          t: "turn",
+          mid: true,
+          key,
+          ev,
+          thread: null,
+          bodies: [],
+          user: String(p.text || ""),
+          recall: null,
+          from: p.thread_id,
+          since: ts,
+          waiting: true,
+          seen: null
+        };
+        waits[p.inbox_id] = row;
+        rows.push(row);
+        return;
+      }
+      case "user": {
+        const ids = (p.echoes || [p.echo_of]).filter((id) => waits[id]);
+        if (ids.length) {
+          ids.forEach((id) => {
+            const row = waits[id];
+            delete waits[id];
+            row.waiting = row.again = false;
+            row.seen = ts;
+            if (ids.length === 1) row.user = String(p.text || "");
+            row.recall = recalls.shift() || null;
+            if (rows[rows.length - 1] !== row)
+              rows.push({ t: "line", key: key + ":" + id, ev, cls: "rp-dim", text: "reads the message of " + rpTurnHead(row).head });
+          });
+          return;
+        }
         if (lastGate) {
           lastGate.detail = (lastGate.detail ? lastGate.detail + "\n" : "") + String(p.text || "");
           return;
@@ -2266,6 +2313,7 @@ function rpModel(events) {
         }
         rows.push({ t: "turn", mid: true, key, ev, thread: null, bodies: [], user: String(p.text || ""), recall: recalls.shift() || null });
         return;
+      }
       case "recall":
         if (!turn) return;
         if (turn.user == null && turn.recall == null) turn.recall = p;
@@ -2464,6 +2512,10 @@ function rpFooterParts(meta) {
   if (m.checkpoint) parts.push("checkpoint");
   return parts;
 }
+function rpClock(ts, secs) {
+  const d = new Date(ts * 1e3), two = (n) => String(n).padStart(2, "0");
+  return two(d.getHours()) + ":" + two(d.getMinutes()) + (secs ? ":" + two(d.getSeconds()) : "");
+}
 function rpTurnHead(turn) {
   const src = turn.user != null ? turn.user : String((turn.bodies || [])[0] || "");
   const lines = src.split("\n");
@@ -2472,8 +2524,11 @@ function rpTurnHead(turn) {
   if (/^\[[^\]]+\]/.test(lines[0] || "")) {
     title = lines[0];
     rest = lines.slice(/^\[in reply to #/.test(lines[1] || "") ? 2 : 1).join("\n");
-    const m = /^\[[^\]]+\]\s+\S+\s+from\s+(.+?)\s+at\s+\d{4}-\d{2}-\d{2}[ T](\d{2}:\d{2})/.exec(title);
-    head = m ? m[1] + " " + m[2] : title;
+    const m = /^\[[^\]]+\]\s+\S+\s+from\s+(.+?)\s+at\s+(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})( UTC)?/.exec(title);
+    head = m ? m[1] + " " + (m[4] ? rpClock(Date.parse(m[2] + "T" + m[3] + "Z") / 1e3) : m[3]) : title;
+  } else if (turn.since != null) {
+    head = String(turn.from || "").replace(/^[^:]*:/, "") + " " + rpClock(turn.since);
+    title = head;
   }
   return { head: rpCut(head, 90), title, snippet: rpCut(rest.replace(/\s+/g, " ").trim(), 110), full: src };
 }
@@ -2702,7 +2757,7 @@ function RpRow({ row, now, activeTool, slug }) {
       const h = rpTurnHead(row);
       const rc = row.recall;
       const hits = rc && rc.hits;
-      return /* @__PURE__ */ React.createElement("details", { className: "rp-turn" + (row.mid ? " mid" : "") }, /* @__PURE__ */ React.createElement("summary", { title: h.title || void 0 }, /* @__PURE__ */ React.createElement("span", { className: "rp-turn-head" }, h.head || "turn"), hits > 0 && /* @__PURE__ */ React.createElement("span", { className: "rp-chip rp-recall-chip", title: rpRecallTitle(rc) + " (open to see them)" }, "recall ", hits), /* @__PURE__ */ React.createElement("span", { className: "rp-turn-snip" }, h.snippet)), /* @__PURE__ */ React.createElement("div", { className: "rp-turn-full" }, h.full), rc && slug && /* @__PURE__ */ React.createElement(RpRecall, { recall: rc, slug }));
+      return /* @__PURE__ */ React.createElement("details", { className: "rp-turn" + (row.mid ? " mid" : "") }, /* @__PURE__ */ React.createElement("summary", { title: h.title || void 0 }, /* @__PURE__ */ React.createElement("span", { className: "rp-turn-head" }, h.head || "turn"), row.waiting && /* @__PURE__ */ React.createElement("span", { className: "rp-chip is-warn", title: "handed to the running turn: the cousin reads it when its running step is over" }, "waiting ", rpElapsed(Math.max(0, now / 1e3 - row.since))), row.again && /* @__PURE__ */ React.createElement("span", { className: "rp-chip is-warn", title: "the runner restarted before the cousin read it: it comes again as a turn of its own" }, "not read yet"), row.seen != null && /* @__PURE__ */ React.createElement("span", { className: "rp-chip", title: "arrived " + rpClock(row.since, true) + ", read " + rpClock(row.seen, true) }, "seen after ", rpElapsed(Math.max(0, row.seen - row.since))), hits > 0 && /* @__PURE__ */ React.createElement("span", { className: "rp-chip rp-recall-chip", title: rpRecallTitle(rc) + " (open to see them)" }, "recall ", hits), /* @__PURE__ */ React.createElement("span", { className: "rp-turn-snip" }, h.snippet)), /* @__PURE__ */ React.createElement("div", { className: "rp-turn-full" }, h.full), rc && slug && /* @__PURE__ */ React.createElement(RpRecall, { recall: rc, slug }));
     }
     case "tool":
     case "reply": {
@@ -2825,7 +2880,19 @@ function placeTouchMenu(anchor, h, viewH, touchY) {
   if (anchor.bottom + gap + h <= viewH - gap) return anchor.bottom + gap;
   return touchY > viewH / 2 ? gap : Math.max(gap, viewH - gap - h);
 }
-function ChatBubble({ msg, cousin, search, isLast, onReply, chatUser, mediaShown, onOpenMedia }) {
+function ReadMark({ reading }) {
+  if (!reading) return null;
+  if (reading.state === "waiting")
+    return /* @__PURE__ */ React.createElement("span", { className: "chat-read is-waiting", title: "the cousin reads it when its running step is over" }, /* @__PURE__ */ React.createElement("span", { className: "rp-spin" }), "waiting");
+  if (reading.state === "seen")
+    return /* @__PURE__ */ React.createElement("span", { className: "chat-read is-seen", title: "the cousin read it at " + rpClock(reading.at, true) }, "✓ seen");
+  return /* @__PURE__ */ React.createElement("span", { className: "chat-read is-failed" }, "not delivered");
+}
+function sameReading(a, b) {
+  const ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && ka.every((k) => b[k] && b[k].state === a[k].state && b[k].at === a[k].at);
+}
+function ChatBubble({ msg, reading, cousin, search, isLast, onReply, chatUser, mediaShown, onOpenMedia }) {
   const isUser = msg.type === "user";
   let replyQuote = null;
   if (msg.reply_to) {
@@ -3115,7 +3182,7 @@ function ChatBubble({ msg, cousin, search, isLast, onReply, chatUser, mediaShown
       ))
     ),
     /* @__PURE__ */ React.createElement("div", { ref: divRef, className: "chat-md", dangerouslySetInnerHTML: { __html: rendered } }),
-    /* @__PURE__ */ React.createElement("div", { className: "chat-meta" }, copied && /* @__PURE__ */ React.createElement("span", { className: "chat-copied" }, copied), fmtShortTime(msg.timestamp))
+    /* @__PURE__ */ React.createElement("div", { className: "chat-meta" }, copied && /* @__PURE__ */ React.createElement("span", { className: "chat-copied" }, copied), /* @__PURE__ */ React.createElement(ReadMark, { reading }), fmtShortTime(msg.timestamp))
   ), chips.length > 0 && /* @__PURE__ */ React.createElement("div", { style: {
     marginTop: 4,
     display: "flex",
@@ -3279,4 +3346,4 @@ function fmtShortTime(ts) {
     return "";
   }
 }
-Object.assign(window, { ChatView, ChatBubble, PaneView, RunnerPaneView, rpModel, rpCompact, runnerEventLine, runnerEventBody, paneLiveness, runnerFleetKey, renderMarkdown, resolveChatUser, groupReactions });
+Object.assign(window, { ChatView, ChatBubble, ReadMark, sameReading, PaneView, RunnerPaneView, rpModel, rpCompact, runnerEventLine, runnerEventBody, paneLiveness, runnerFleetKey, renderMarkdown, resolveChatUser, groupReactions });

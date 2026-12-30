@@ -247,6 +247,21 @@ function AgentField({ name, row, rule, value, onChange, disabled }) {
           onChange: (e) => onChange(e.target.value === "" ? null : Number(e.target.value))
         }
       );
+    case "seconds":
+      return /* @__PURE__ */ React.createElement(
+        "input",
+        {
+          className: "txt",
+          type: "number",
+          min: row.min,
+          max: row.max,
+          step: "1",
+          disabled,
+          value: value ?? "",
+          style: { width: 90 },
+          onChange: (e) => onChange(e.target.value === "" ? null : Number(e.target.value))
+        }
+      );
     case "usd":
       return /* @__PURE__ */ React.createElement(
         "input",

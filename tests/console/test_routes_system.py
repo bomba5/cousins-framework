@@ -886,6 +886,20 @@ class AgentDefaults(ConsoleCase):
         status, _ = self.post("/api/system/agent-defaults", {"thinking_display": "raw"})
         self.assertEqual(status, 400)
 
+    def test_the_background_limits_are_thirty_seconds_until_set(self):
+        path = self.root / "config" / "harness.toml"
+        path.write_text("[agent]\n")
+        self.serve()
+        _, body = self.get("/api/system/agent-defaults")
+        self.assertEqual(body["values"]["background_tools_after_s"],
+                         {"value": 30, "source": "built-in default"})
+        status, body = self.post("/api/system/agent-defaults", {"background_tools_after_s": 0})
+        self.assertEqual(status, 200, body)
+        self.assertEqual(body["values"]["background_tools_after_s"],
+                         {"value": 0, "source": "config/harness.toml [agent]"})
+        status, _ = self.post("/api/system/agent-defaults", {"background_commands_after_s": 2})
+        self.assertEqual(status, 400)
+
     def test_the_cli_extras_are_the_clis_stock_until_set(self):
         path = self.root / "config" / "harness.toml"
         path.write_text("[agent]\n")

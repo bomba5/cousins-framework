@@ -153,6 +153,7 @@ class _Live:
         self.folded = {}         # row id -> (row, content): handed to the app mid-turn
         self.seen = set()        # the folded rows the app says it has
         self.handed = set()      # those `watch` gave it, whether it says so or not
+        self.shown = set()       # the rows the chat shows as seen
         self.calls = {}          # call id -> [Event, (text, is_error)]
         self.open_tools = {}     # the app's own tools still running: id -> (name, input)
         self.replied = hooks.ReplyLedger()
@@ -975,6 +976,7 @@ class EmbeddedRunner:
             if not live.handoff:
                 self._take_interrupts(live)
                 self._fold(live)
+                self._show_seen(live)
             with self._cv:
                 if live.done is None and live.cut is None:
                     self._cv.wait(self.poll_s)
@@ -987,6 +989,15 @@ class EmbeddedRunner:
             live.over = True
             self._cv.notify_all()
         self._close_open_tools(live)
+
+    def _show_seen(self, live):
+        """The chat's *seen*: once the app has the row, not when it is offered."""
+        with self._cv:
+            new = [] if live.taken is None else \
+                [row["id"] for row in live.rows() if row["id"] not in live.shown]
+            live.shown.update(new)
+        if new:
+            self.inbox.seen(new)
 
     def _take_interrupts(self, live):
         """The console's interrupt rows, on their own path (FakeRunner's rule)."""

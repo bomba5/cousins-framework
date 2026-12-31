@@ -744,6 +744,13 @@ process.stdout.write(JSON.stringify([show(rpModel(again))[2],
         self.assertEqual(got[0], ["turn", False, True, None, "jo 09:40"])
         self.assertEqual(got[1], ["turn", "tool", "tool", "boot", "turn"])
 
+    def test_a_message_the_turn_ended_without_reading_stops_waiting(self):
+        """Closed with the turn it shows no mark; back in the queue it says so."""
+        got = self.run_node(self.WAITING + """
+const end = (p) => show(rpModel(evs.concat([E(30, "result", {is_error: true, inbox_ids: [], ...p})])))[2];
+process.stdout.write(JSON.stringify([end({inbox_ids: [5]}), end({requeued: [5]}), end({})]));""")
+        self.assertEqual([g[1:3] for g in got], [[False, False], [False, True], [True, False]])
+
     def test_the_chat_says_waiting_then_seen(self):
         """Only on what the cousin has not answered yet."""
         self.assertIn('reading={i > lastReply && m.type === "user" ? reading[m.id] : null}', self.chat)

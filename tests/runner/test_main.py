@@ -370,6 +370,36 @@ class TestAuthLane(HermeticCase):
         self.assertEqual(rc, 0, err)
         self.assertEqual(seen["child"], {k: None for k in shell})
 
+    def test_a_background_switch_from_the_shell_never_overrules_a_zero(self):
+        shell = {"CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS": "30000",
+                 "CLAUDE_AUTO_BACKGROUND_TASKS": "1",
+                 "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS": "30000"}
+        seen = {}
+
+        class _Client:
+            def __init__(self, options):
+                # the SDK starts the CLI with {**os.environ, **options.env}
+                child = {**os.environ, **options.env}
+                seen["child"] = {k: child.get(k) for k in shell}
+
+            async def connect(self, prompt=None):
+                pass
+
+            async def disconnect(self):
+                pass
+
+            async def interrupt(self):
+                pass
+        os.environ.update(shell)
+        home = temp_home(self, runner="sdk")
+        (home / "cousin.toml").write_text(
+            (home / "cousin.toml").read_text()
+            + "background_commands_after_s = 0\nbackground_tools_after_s = 0\n")
+        with mock.patch("cousin_lib.runner.sdk._default_factory", _Client):
+            rc, err = _run(["--home", str(home), "--once"])
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(seen["child"], {k: None for k in shell})
+
     def test_the_key_lane_carries_only_its_file_key(self):
         home = temp_home(self, runner="sdk")
         root = home.parent.parent

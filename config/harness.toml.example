@@ -101,8 +101,10 @@
 #
 # Seconds a shell command, and a call to an MCP tool, of an sdk cousin runs
 # in front of the model before it moves to the background, so a message that
-# waits behind it gets through. 0 is never, else 5 to 600. A cousin's own
-# cousin.toml [agent] key overrides each one: give 0 to a cousin whose tool
-# waits on purpose. Absent in both: 30.
+# waits behind it gets through. 5 to 600, or 0: then a tool call never moves,
+# and a command only when its timeout runs out (two minutes, or what the
+# command asks for), the CLI's own rule. A cousin's own cousin.toml [agent]
+# key overrides each one: give 0 to a cousin whose tool waits on purpose.
+# Absent in both: 30.
 #background_commands_after_s = 30
 #background_tools_after_s = 30

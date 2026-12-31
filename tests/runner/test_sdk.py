@@ -678,6 +678,29 @@ class TestSdkRunner(HermeticCase):
                  if e["kind"] == "folded" or e["payload"].get("echo_of") == b.inbox_id]
         self.assertEqual(order, ["folded", "user"])
 
+    def test_a_folded_event_that_cannot_be_written_puts_no_handed_over_row_back(self):
+        """The CLI has the message by then: back in the queue it would be
+        claimed a second time."""
+        from unittest import mock
+        r, made = self._runner([[init_msg(), assistant(tool="Bash"), "PAUSE",
+                                 assistant(text="x"), result()]])
+        append, back = r.stream.append, []
+
+        def full(kind, *a, **kw):
+            if kind == "folded":
+                raise OSError("no space left")
+            return append(kind, *a, **kw)
+        r.start()
+        r.enqueue(self._op("first"))
+        self.assertTrue(_wait(lambda: made.get("client") and made["client"].paused))
+        requeue = r.inbox.requeue
+        with mock.patch.object(r.stream, "append", full), \
+                mock.patch.object(r.inbox, "requeue",
+                                  lambda i, *a, **kw: (back.append(i), requeue(i, *a, **kw))):
+            b = r.enqueue(self._op("second"))
+            self.assertTrue(_wait(lambda: r.inbox.get(b.inbox_id)["state"] == "done"))
+        self.assertNotIn(b.inbox_id, back)
+
     def test_a_fold_that_lands_mid_stream_is_echoed_and_closed_by_the_first_result(self):
         r, made = self._runner([[init_msg(), "PAUSE", assistant(text="answer"), result()]])
         r.start()

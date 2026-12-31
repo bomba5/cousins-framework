@@ -227,14 +227,16 @@ class Inbox:
     def seen(self, inbox_ids):
         """The model has these rows now. A row folded into a running turn is
         claimed at once and handed over only when the running step is over;
-        the chat shows the difference (reading). The first time counts. A
-        mark lost to a store another process holds costs the chat a time,
-        never the turn."""
+        the chat shows the difference (reading). The first time counts, and
+        a row that is back in the queue meanwhile waits again. A mark lost
+        to a store another process holds costs the chat a time, never the
+        turn."""
         now = time.time()
         try:
             with self._db(LOOK_WAIT_S) as conn:
-                conn.executemany("UPDATE inbox SET seen_at=? WHERE id=? AND seen_at IS NULL",
-                                 [(now, inbox_id) for inbox_id in inbox_ids])
+                conn.executemany("UPDATE inbox SET seen_at=?"
+                                 " WHERE id=? AND seen_at IS NULL AND state!=?",
+                                 [(now, inbox_id, QUEUED) for inbox_id in inbox_ids])
         except sqlite3.OperationalError:
             pass
 

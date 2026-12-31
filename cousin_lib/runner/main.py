@@ -58,6 +58,7 @@ import tomllib
 from pathlib import Path
 
 from cousin_lib import accounts
+from cousin_lib.config import BACKGROUND_ENV
 from cousin_lib.delivery import RUNNER_KINDS, lane_refusal
 from cousin_lib.runner import restart_note
 from cousin_lib.runner.base import RunnerError
@@ -70,6 +71,10 @@ KINDS = RUNNER_KINDS      # the runners runner_for builds, one list (delivery)
 # cousin's account (accounts.account_env, in options.env) is the only
 # source of credentials: the key, the token and the config dir.
 AUTH_ENV = accounts.AUTH_VARS
+
+# Inherited switches removed for the same reason: a cousin whose setting is
+# 0 passes none, and one from the shell would count as its own.
+INHERITED_ENV = AUTH_ENV + BACKGROUND_ENV
 
 # `--once` gives up on a runner that stays `errored` this long, past the
 # runner's own drain_timeout_s when it has one (_errored_budget).
@@ -594,7 +599,7 @@ def runner_main(argv=None):
             except RunnerError as err:
                 print("cousin-runner: %s" % err, file=sys.stderr)
                 return 2
-            for name in AUTH_ENV:
+            for name in INHERITED_ENV:
                 os.environ.pop(name, None)
             try:
                 harness = harness_at_start(

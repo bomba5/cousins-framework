@@ -456,14 +456,19 @@ def check_cli_extra(key, value, where):
 # this bounds how long a person waits behind one slow command or tool.
 BACKGROUND_AFTER = {"background_commands_after_s": 30, "background_tools_after_s": 30}
 BACKGROUND_AFTER_MIN, BACKGROUND_AFTER_MAX = 5, 600
+# The agent CLI's own switches for it, which the sdk runner sets
+# (sdk._background_env) and runner.main removes from what it inherits.
+BACKGROUND_ENV = ("CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS", "CLAUDE_AUTO_BACKGROUND_TASKS",
+                  "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS")
 
 
 def background_after(root, agent_table=None):
     """{"background_commands_after_s", "background_tools_after_s"}: how long
     an sdk cousin's shell command, and its MCP tool call, runs in front of
     the model before the CLI moves it to the background, where it runs on
-    and reports its result later. 0 never moves one. Each key alone: the
-    cousin's own cousin.toml [agent] value, else config/harness.toml
+    and reports its result later. 0 sets no limit here: an MCP call is then
+    never moved, a command by the CLI's own rule, when its timeout runs out
+    (two minutes unless the call sets another). Each key alone: the cousin's own cousin.toml [agent] value, else config/harness.toml
     [agent]'s, else BACKGROUND_AFTER. A bad value at either level is loud
     (MissingConfigError), as commit_attribution's is."""
     own = agent_table or {}
@@ -488,7 +493,7 @@ def check_background_after(value, where):
     `where`."""
     if isinstance(value, bool) or not isinstance(value, int) \
             or value != 0 and not BACKGROUND_AFTER_MIN <= value <= BACKGROUND_AFTER_MAX:
-        raise MissingConfigError("%s must be 0 (never) or a whole number of seconds from %d to %d,"
+        raise MissingConfigError("%s must be 0 (no limit) or a whole number of seconds from %d to %d,"
                                  " got %r" % (where, BACKGROUND_AFTER_MIN, BACKGROUND_AFTER_MAX,
                                               value))
     return value

@@ -2410,6 +2410,14 @@ function rpModel(events) {
       case "result":
         meta.result = p;
         strip.turns += 1;
+        (p.inbox_ids || []).filter((id) => waits[id]).forEach((id) => {
+          waits[id].waiting = false;
+          delete waits[id];
+        });
+        (p.requeued || []).filter((id) => waits[id]).forEach((id) => {
+          waits[id].waiting = false;
+          waits[id].again = true;
+        });
         rows.push({ t: "footer", key, ev, meta });
         return;
     }
@@ -2757,7 +2765,7 @@ function RpRow({ row, now, activeTool, slug }) {
       const h = rpTurnHead(row);
       const rc = row.recall;
       const hits = rc && rc.hits;
-      return /* @__PURE__ */ React.createElement("details", { className: "rp-turn" + (row.mid ? " mid" : "") }, /* @__PURE__ */ React.createElement("summary", { title: h.title || void 0 }, /* @__PURE__ */ React.createElement("span", { className: "rp-turn-head" }, h.head || "turn"), row.waiting && /* @__PURE__ */ React.createElement("span", { className: "rp-chip is-warn", title: "handed to the running turn: the cousin reads it when its running step is over" }, "waiting ", rpElapsed(Math.max(0, now / 1e3 - row.since))), row.again && /* @__PURE__ */ React.createElement("span", { className: "rp-chip is-warn", title: "the runner restarted before the cousin read it: it comes again as a turn of its own" }, "not read yet"), row.seen != null && /* @__PURE__ */ React.createElement("span", { className: "rp-chip", title: "arrived " + rpClock(row.since, true) + ", read " + rpClock(row.seen, true) }, "seen after ", rpElapsed(Math.max(0, row.seen - row.since))), hits > 0 && /* @__PURE__ */ React.createElement("span", { className: "rp-chip rp-recall-chip", title: rpRecallTitle(rc) + " (open to see them)" }, "recall ", hits), /* @__PURE__ */ React.createElement("span", { className: "rp-turn-snip" }, h.snippet)), /* @__PURE__ */ React.createElement("div", { className: "rp-turn-full" }, h.full), rc && slug && /* @__PURE__ */ React.createElement(RpRecall, { recall: rc, slug }));
+      return /* @__PURE__ */ React.createElement("details", { className: "rp-turn" + (row.mid ? " mid" : "") }, /* @__PURE__ */ React.createElement("summary", { title: h.title || void 0 }, /* @__PURE__ */ React.createElement("span", { className: "rp-turn-head" }, h.head || "turn"), row.waiting && /* @__PURE__ */ React.createElement("span", { className: "rp-chip is-warn", title: "handed to the running turn: the cousin reads it when its running step is over" }, "waiting ", rpElapsed(Math.max(0, now / 1e3 - row.since))), row.again && /* @__PURE__ */ React.createElement("span", { className: "rp-chip is-warn", title: "the cousin did not read it in this turn: it comes again as a turn of its own" }, "not read yet"), row.seen != null && /* @__PURE__ */ React.createElement("span", { className: "rp-chip", title: "arrived " + rpClock(row.since, true) + ", read " + rpClock(row.seen, true) }, "seen after ", rpElapsed(Math.max(0, row.seen - row.since))), hits > 0 && /* @__PURE__ */ React.createElement("span", { className: "rp-chip rp-recall-chip", title: rpRecallTitle(rc) + " (open to see them)" }, "recall ", hits), /* @__PURE__ */ React.createElement("span", { className: "rp-turn-snip" }, h.snippet)), /* @__PURE__ */ React.createElement("div", { className: "rp-turn-full" }, h.full), rc && slug && /* @__PURE__ */ React.createElement(RpRecall, { recall: rc, slug }));
     }
     case "tool":
     case "reply": {

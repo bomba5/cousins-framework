@@ -2579,6 +2579,10 @@ function rpModel(events) {
       case "result":
         meta.result = p;
         strip.turns += 1;
+        // not read in this turn: closed with it, or back in the queue for a
+        // turn of its own (a usage limit, a lost login)
+        (p.inbox_ids || []).filter(id => waits[id]).forEach(id => { waits[id].waiting = false; delete waits[id]; });
+        (p.requeued || []).filter(id => waits[id]).forEach(id => { waits[id].waiting = false; waits[id].again = true; });
         rows.push({ t: "footer", key, ev, meta });
         return;
     }
@@ -3018,7 +3022,7 @@ function RpRow({ row, now, activeTool, slug }) {
           <summary title={h.title || undefined}>
             <span className="rp-turn-head">{h.head || "turn"}</span>
             {row.waiting && <span className="rp-chip is-warn" title="handed to the running turn: the cousin reads it when its running step is over">waiting {rpElapsed(Math.max(0, now / 1000 - row.since))}</span>}
-            {row.again && <span className="rp-chip is-warn" title="the runner restarted before the cousin read it: it comes again as a turn of its own">not read yet</span>}
+            {row.again && <span className="rp-chip is-warn" title="the cousin did not read it in this turn: it comes again as a turn of its own">not read yet</span>}
             {row.seen != null && <span className="rp-chip" title={"arrived " + rpClock(row.since, true) + ", read " + rpClock(row.seen, true)}>seen after {rpElapsed(Math.max(0, row.seen - row.since))}</span>}
             {hits > 0 && <span className="rp-chip rp-recall-chip" title={rpRecallTitle(rc) + " (open to see them)"}>recall {hits}</span>}
             <span className="rp-turn-snip">{h.snippet}</span>

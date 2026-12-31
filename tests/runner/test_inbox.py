@@ -52,6 +52,16 @@ class TestReading(InboxCase):
             back()
             self.assertEqual(self.state(5), "waiting")
 
+    def test_a_mark_that_comes_after_the_way_back_is_none(self):
+        row = self.inbox.put(_item(message_id=5))
+        self.inbox.claim()
+        self.inbox.requeue(row)
+        self.inbox.seen([row])              # late: the row is queued again
+        self.assertEqual(self.state(5), "waiting")
+        self.inbox.claim()
+        self.inbox.seen([row])
+        self.assertEqual(self.state(5), "seen")
+
     def test_a_row_closed_with_no_seen_time_is_seen_or_failed(self):
         self.inbox.done(self.inbox.put(_item(message_id=6)), "delivered")
         self.inbox.done(self.inbox.put(_item(message_id=7)), "failed")
@@ -67,6 +77,7 @@ class TestReading(InboxCase):
 
     def test_a_store_another_process_holds_costs_the_mark_only(self):
         row = self.inbox.put(_item(message_id=11))
+        self.inbox.claim()
         with mock.patch("cousin_lib.runner.inbox.LOOK_WAIT_S", 0.05):
             held = sqlite3.connect(self.inbox.path, isolation_level=None)
             held.execute("BEGIN IMMEDIATE")

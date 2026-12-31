@@ -2216,11 +2216,6 @@ class SdkRunner:
             # would stop the reader that drains it (_Writer)
             try:
                 self._send_later(sdk, row, open_rows)
-                # the CLI holds it until the running step is over; its `user`
-                # event (echo_of this row) says when the model got it
-                self.stream.append("folded", {"inbox_id": row["id"],
-                                              "thread_id": row["thread_id"],
-                                              "text": row["body"][:2000]})
             except _Unrenderable as exc:
                 # not transient: this row fails, the live turn goes on, and
                 # the rest of this claim folds at once
@@ -2237,6 +2232,18 @@ class SdkRunner:
                 # this row (it could not be handed over) and the rest,
                 # claimed here and never offered: back to the queue
                 for rest in rows[i:]:
+                    self.inbox.requeue(rest["id"])
+                raise
+            try:
+                # the CLI holds it until the running step is over; its `user`
+                # event (echo_of this row) says when the model got it
+                self.stream.append("folded", {"inbox_id": row["id"],
+                                              "thread_id": row["thread_id"],
+                                              "text": row["body"][:2000]})
+            except Exception:
+                # this row is handed over and stays with the turn; the rest
+                # was never offered
+                for rest in rows[i + 1:]:
                     self.inbox.requeue(rest["id"])
                 raise
 
@@ -2903,7 +2910,9 @@ class SdkRunner:
                                 echoed.add(row["id"])
                                 if row["id"] != first["id"]:
                                     self.turn.add(row)
-                            if echoes:      # off the loop: a held store must not stop the reader
+                            if echoes:
+                                # off the loop, which stays free; the reader waits
+                                # for the mark, LOOK_WAIT_S at most (inbox.seen)
                                 await asyncio.to_thread(self.inbox.seen,
                                                         [row["id"] for row in echoes])
                         if self._carrying and isinstance(msg, (sdk.UserMessage, sdk.AssistantMessage)):

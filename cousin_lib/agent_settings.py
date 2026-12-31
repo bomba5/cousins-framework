@@ -114,8 +114,9 @@ SCHEMA = {
     "background_commands_after_s": {
         "type": "seconds", "lanes": ("sdk",), "min": 0, "max": BACKGROUND_AFTER_MAX,
         "hint": "a shell command still running after this many seconds moves to the"
-                " background, so a waiting message gets through; 0 is never; unset is the"
-                " install default"},
+                " background, so a waiting message gets through; 0 leaves it to the CLI,"
+                " which moves one when its timeout runs out (two minutes, or what the"
+                " command asks for); unset is the install default"},
     "background_tools_after_s": {
         "type": "seconds", "lanes": ("sdk",), "min": 0, "max": BACKGROUND_AFTER_MAX,
         "hint": "the same for a call to an MCP tool. 0 for a cousin whose tool waits on"

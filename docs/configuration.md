@@ -472,8 +472,8 @@ ASCII letter or digit becomes `-`, so `/a/b` is `-a-b` and `/tmp/x_/w.v2` is
 | `connectors` | `true` | whether an `sdk` cousin's session gets the claude.ai connectors of its login (mail, calendar, drive). `false` passes the CLI's own `disableClaudeAiConnectors` setting. A login with no connectors has none either way |
 | `bundled_skills` | `true` | whether the skills the agent CLI ships with load in an `sdk` cousin's session. The cousin's own [skills](reference/skills.md) load either way. `false` passes the CLI's `disableBundledSkills` setting. Turn it off together with the `Workflow` tool (`tools_off`): without its skill, that tool carries its whole manual itself |
 | `tools_off` | `[]` | tools of the agent CLI an `sdk` cousin's session starts without, by name: `["ReportFindings", "ScheduleWakeup", "Workflow"]`. This saves the tool's description; to refuse calls, use `policy.toml`. The framework's own tools (`mcp__cousin`) cannot be listed |
-| `background_commands_after_s` | `30` | seconds a shell command of an `sdk` cousin runs in front of the model. One that runs longer moves to the background: it runs on, and its result follows as a notification. `0` never moves one, else 5 to 600 |
-| `background_tools_after_s` | `30` | the same for a call to an MCP tool |
+| `background_commands_after_s` | `30` | seconds a shell command of an `sdk` cousin runs in front of the model. One that runs longer moves to the background: it runs on, and its result follows as a notification. 5 to 600, or `0` for the CLI's own rule: a command moves when its timeout runs out, two minutes unless the command asks for another |
+| `background_tools_after_s` | `30` | the same for a call to an MCP tool; `0` never moves one |
 
 Those last three are what the CLI brings into a session of its own accord,
 and every call of the session reads it again. A cousin's own `[agent]` key of
@@ -1082,14 +1082,19 @@ seconds) override the same keys of `config/harness.toml [agent]` for this cousin
 alone, `sdk` lane only. The agent CLI hands a message that comes mid-turn to the
 model when every call of the running step is over, so these bound how long a
 person waits behind one slow call; calls that run one after the other each have
-their own limit. Give a cousin `background_tools_after_s = 0` when one of its tools
-waits on purpose, such as one that listens for a player. They set
+their own limit. A command also moves when its own timeout runs out, two minutes
+unless it asks for another, whatever the limit here: `background_commands_after_s`
+only makes that sooner, and `0` leaves it at that. Give a cousin
+`background_tools_after_s = 0` when one of its tools waits on purpose, such as one
+that listens for a player. They set
 `CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS`, and `CLAUDE_AUTO_BACKGROUND_TASKS` with
 `CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS`; the second of those also moves a foreground
 subagent after the CLI's own two minutes. A background command ends with the
 session, and the CLI stops one after 30 minutes: longer work belongs in a
-[job](commands.md). They are read when the runner starts (`background_after` in
-its head `runner` event), and a bad value is refused there, exit 2.
+[job](commands.md). The runner removes all three from the environment it was
+started with, so only these keys decide. They are read when the runner starts
+(`background_after` in its head `runner` event), and a bad value is refused there,
+exit 2.
 
 `rollover_at_tokens` (a whole number, unset by default; the console takes 50000
 to 2000000) is the same limit in tokens, on the `sdk` and `opencode` lanes: the

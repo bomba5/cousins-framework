@@ -12,7 +12,8 @@ The version lives in `pyproject.toml`. `cousin-version` prints it and
   command or an MCP tool call that runs longer than 30 seconds now moves to the
   background, where it runs on and reports its result later. `[agent]
   background_commands_after_s` and `background_tools_after_s` change that for one cousin
-  or, in `config/harness.toml`, for all; `0` turns it off. Both are in the console, on the
+  or, in `config/harness.toml`, for all. With `0` a tool call never moves, and a command only
+  when its own timeout runs out, as before. Both are in the console, on the
   cousin's agent panel and under System.
 - **Your message says whether the cousin has read it.** Beside its time stands *waiting*,
   then *seen*, until the cousin answers. `GET /api/messages` carries it as `reading`.

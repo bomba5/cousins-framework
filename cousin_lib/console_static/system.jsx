@@ -695,8 +695,8 @@ function SysAgentDefaultsPanel() {
              onChange={e => setDraft({ ...draft, [key]: e.target.value })} />
       {src(key)}
       <span className="hint">{key === "background_commands_after_s"
-        ? "sdk cousins: a shell command still running after this many seconds moves to the background, so a message that waits gets through. 0 is never. A cousin's own setting overrides this."
-        : "the same for a call to an MCP tool. Give a cousin whose tool waits on purpose 0 in its own settings."}</span>
+        ? "sdk cousins: a shell command still running after this many seconds moves to the background, so a message that waits gets through. 0 leaves it to the CLI, which moves one when its timeout runs out (two minutes, or what the command asks for). A cousin's own setting overrides this."
+        : "the same for a call to an MCP tool, where 0 is never. Give a cousin whose tool waits on purpose 0 in its own settings."}</span>
     </div>)}
     <div><button className="btn primary" style={{ fontSize: 10, padding: "2px 8px", minHeight: 18 }} disabled={!st.exists} onClick={save}>save</button></div>
     <SysNote msg={msg} />

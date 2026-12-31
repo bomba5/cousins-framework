@@ -25,6 +25,7 @@ const good = () => ({ok: true, json: async () => ({messages: [], rev: 1})});
 const c = {slug: "wren"}, chatUser = "priya", search = "", searchActive = false;
 let cancelled = false, fresh = true, rev = null, showArchived = false;
 const setMessages = () => {}, setTotalCount = () => {}, setLoaded = () => {};
+const setReading = () => {};
 const MAX_CHAT_IMAGES = 2, attachments = [], picked = [];
 const addAttachment = (f, name) => { picked.push(name); };
 """

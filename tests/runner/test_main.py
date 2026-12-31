@@ -295,6 +295,11 @@ class TestLock(HermeticCase):
         self.assertIn("cannot open the runner lock", err)
 
 
+# what every session of the lane carries, whatever its account
+SESSION_ENV = {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1",
+               "CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS": "30000",
+               "CLAUDE_AUTO_BACKGROUND_TASKS": "1",
+               "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS": "30000"}
 AUTH = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL")
 
 
@@ -328,7 +333,7 @@ class TestAuthLane(HermeticCase):
     def test_the_login_lane_carries_no_inherited_credential(self):
         home = temp_home(self, runner="sdk")
         seen = self._capture(home)
-        self.assertEqual(seen["options_env"], {"CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"})
+        self.assertEqual(seen["options_env"], SESSION_ENV)
         self.assertEqual(seen["environ"], {k: None for k in AUTH})
 
     def test_no_auth_or_provider_variable_from_the_shell_reaches_the_child(self):
@@ -365,6 +370,36 @@ class TestAuthLane(HermeticCase):
         self.assertEqual(rc, 0, err)
         self.assertEqual(seen["child"], {k: None for k in shell})
 
+    def test_a_background_switch_from_the_shell_never_overrules_a_zero(self):
+        shell = {"CLAUDE_CODE_AUTO_BACKGROUND_TIMEOUT_MS": "30000",
+                 "CLAUDE_AUTO_BACKGROUND_TASKS": "1",
+                 "CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS": "30000"}
+        seen = {}
+
+        class _Client:
+            def __init__(self, options):
+                # the SDK starts the CLI with {**os.environ, **options.env}
+                child = {**os.environ, **options.env}
+                seen["child"] = {k: child.get(k) for k in shell}
+
+            async def connect(self, prompt=None):
+                pass
+
+            async def disconnect(self):
+                pass
+
+            async def interrupt(self):
+                pass
+        os.environ.update(shell)
+        home = temp_home(self, runner="sdk")
+        (home / "cousin.toml").write_text(
+            (home / "cousin.toml").read_text()
+            + "background_commands_after_s = 0\nbackground_tools_after_s = 0\n")
+        with mock.patch("cousin_lib.runner.sdk._default_factory", _Client):
+            rc, err = _run(["--home", str(home), "--once"])
+        self.assertEqual(rc, 0, err)
+        self.assertEqual(seen["child"], {k: None for k in shell})
+
     def test_the_key_lane_carries_only_its_file_key(self):
         home = temp_home(self, runner="sdk")
         root = home.parent.parent
@@ -376,7 +411,7 @@ class TestAuthLane(HermeticCase):
         self.assertEqual(seen["options_env"], {
             "ANTHROPIC_API_KEY": "sk-from-file",
             "CLAUDE_CONFIG_DIR": str(root / "data" / "accounts" / "wren"),
-            "CLAUDE_CODE_DISABLE_AUTO_MEMORY": "1"})
+            **SESSION_ENV})
         self.assertEqual(seen["environ"], {k: None for k in AUTH})
 
     def test_agent_model_effort_and_account_reach_the_options(self):
@@ -432,6 +467,14 @@ class TestAuthLane(HermeticCase):
         rc, err = _run(["--home", str(home), "--once"])
         self.assertEqual(rc, 2)
         self.assertIn("thinking_display", err)
+
+    def test_a_background_limit_out_of_range_is_exit_2_at_start(self):
+        home = temp_home(self, runner="sdk")
+        (home / "cousin.toml").write_text(
+            (home / "cousin.toml").read_text() + "background_commands_after_s = 2\n")
+        rc, err = _run(["--home", str(home), "--once"])
+        self.assertEqual(rc, 2)
+        self.assertIn("background_commands_after_s", err)
 
     def test_a_non_boolean_cousin_commit_attribution_is_exit_2_at_start(self):
         # bool("false") is True, so this must

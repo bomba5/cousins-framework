@@ -490,7 +490,9 @@ function SysAgentDefaultsPanel() {
       thinking_display: d.values.thinking_display.source.startsWith("config") ? d.values.thinking_display.value : "",
       connectors: d.values.connectors.source.startsWith("config") ? String(d.values.connectors.value) : "",
       bundled_skills: d.values.bundled_skills.source.startsWith("config") ? String(d.values.bundled_skills.value) : "",
-      tools_off: [].concat(d.values.tools_off.value || []).join(" ")
+      tools_off: [].concat(d.values.tools_off.value || []).join(" "),
+      background_commands_after_s: d.values.background_commands_after_s.source.startsWith("config") ? String(d.values.background_commands_after_s.value) : "",
+      background_tools_after_s: d.values.background_tools_after_s.source.startsWith("config") ? String(d.values.background_tools_after_s.value) : ""
     });
   }, []);
   React.useEffect(() => {
@@ -514,6 +516,10 @@ function SysAgentDefaultsPanel() {
     const off = draft.tools_off.split(/[\s,]+/).filter(Boolean);
     if (off.length) body.tools_off = off;
     else body.remove.push("tools_off");
+    for (const key of ["background_commands_after_s", "background_tools_after_s"]) {
+      if (draft[key] !== "") body[key] = Number(draft[key]);
+      else body.remove.push(key);
+    }
     const res = await sysSend("POST", "/api/system/agent-defaults", body);
     setMsg(res.ok ? { ok: true, text: "saved to config/harness.toml" } : { ok: false, text: res.d.error || `HTTP ${res.status}` });
     if (res.ok) load();
@@ -536,7 +542,19 @@ function SysAgentDefaultsPanel() {
       placeholder: "none, or names: Workflow ScheduleWakeup",
       onChange: (e) => setDraft({ ...draft, tools_off: e.target.value })
     }
-  ), src("tools_off"), /* @__PURE__ */ React.createElement("span", { className: "hint" }, "sdk cousins: tools of the agent CLI a session starts without, by name. Every tool left in is read again on every call.")), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("button", { className: "btn primary", style: { fontSize: 10, padding: "2px 8px", minHeight: 18 }, disabled: !st.exists, onClick: save }, "save")), /* @__PURE__ */ React.createElement(SysNote, { msg }), /* @__PURE__ */ React.createElement(SysRestartOffer, { applies: st.applies }));
+  ), src("tools_off"), /* @__PURE__ */ React.createElement("span", { className: "hint" }, "sdk cousins: tools of the agent CLI a session starts without, by name. Every tool left in is read again on every call.")), ["background_commands_after_s", "background_tools_after_s"].map((key) => /* @__PURE__ */ React.createElement("div", { className: "field", key }, /* @__PURE__ */ React.createElement("label", null, key), /* @__PURE__ */ React.createElement(
+    "input",
+    {
+      className: "txt",
+      type: "number",
+      min: "0",
+      max: "600",
+      step: "1",
+      value: draft[key],
+      placeholder: "unset (built-in: 30)",
+      onChange: (e) => setDraft({ ...draft, [key]: e.target.value })
+    }
+  ), src(key), /* @__PURE__ */ React.createElement("span", { className: "hint" }, key === "background_commands_after_s" ? "sdk cousins: a shell command still running after this many seconds moves to the background, so a message that waits gets through. 0 leaves it to the CLI, which moves one when its timeout runs out (two minutes, or what the command asks for). A cousin's own setting overrides this." : "the same for a call to an MCP tool, where 0 is never. Give a cousin whose tool waits on purpose 0 in its own settings."))), /* @__PURE__ */ React.createElement("div", null, /* @__PURE__ */ React.createElement("button", { className: "btn primary", style: { fontSize: 10, padding: "2px 8px", minHeight: 18 }, disabled: !st.exists, onClick: save }, "save")), /* @__PURE__ */ React.createElement(SysNote, { msg }), /* @__PURE__ */ React.createElement(SysRestartOffer, { applies: st.applies }));
 }
 function sysFieldToInput(kind, value) {
   if (value === null || value === void 0) return "";

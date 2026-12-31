@@ -177,6 +177,21 @@ class ThinkingDisplay(_Case):
         self.assertIn("thinking_display", ctx.exception.errors)
 
 
+class BackgroundAfter(_Case):
+    def test_the_sdk_lane_offers_both_and_refuses_what_the_runner_would(self):
+        home = self.cousin('runner = "sdk"\n')
+        rows = agent_settings.describe(home, self.root)["settings"]
+        for key in ("background_commands_after_s", "background_tools_after_s"):
+            self.assertNotIn(key, agent_settings.lane_keys("opencode"))
+            self.assertEqual((rows[key]["value"], rows[key]["set"], rows[key]["type"]),
+                             (30, False, "seconds"))
+            self.assertEqual(agent_settings.validate(home, self.root, {key: 0}), {key: 0})
+            for bad in (3, 601, True, "30"):
+                with self.assertRaises(agent_settings.SettingsError) as ctx:
+                    agent_settings.validate(home, self.root, {key: bad})
+                self.assertIn(key, ctx.exception.errors)
+
+
 class CommitAttribution(_Case):
     """Every kind reads [agent] commit_attribution (runner/main
     commit_attribution_of), so every lane lists it, a bool or unset."""

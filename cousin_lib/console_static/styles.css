@@ -978,6 +978,11 @@ select.sel-inline:focus { border-color: var(--accent); }
   user-select: none;
 }
 .chat-copied { margin-right: 8px; color: var(--accent); }
+.chat-read { margin-right: 8px; white-space: nowrap; }
+.chat-read.is-waiting { color: var(--amber); }
+.chat-read.is-waiting .rp-spin { width: 8px; height: 8px; margin-right: 4px; vertical-align: -1px; }
+.chat-read.is-seen { color: var(--green); }
+.chat-read.is-failed { color: var(--red); }
 
 /* The message actions button (Reply, Copy, reactions) in the bubble's
    corner, shown while a mouse hovers the bubble or the button has the

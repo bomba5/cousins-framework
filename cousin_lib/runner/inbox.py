@@ -68,7 +68,9 @@ class Inbox:
         with self._db() as conn:
             conn.execute(_SCHEMA)
             # a producer's idempotency key (delivery.keyed): one row per key
-            add_columns(conn, "inbox", {"dedup_key": "TEXT", "quote": "TEXT"})
+            # seen_at: when the model had the row (seen), not when it was claimed
+            add_columns(conn, "inbox", {"dedup_key": "TEXT", "quote": "TEXT",
+                                        "seen_at": "REAL"})
             conn.execute("CREATE INDEX IF NOT EXISTS inbox_claim"
                          " ON inbox(state, priority, id)")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS inbox_dedup"
@@ -222,6 +224,48 @@ class Inbox:
                 "UPDATE inbox SET state=?, outcome=?, detail=?, done_at=?"
                 " WHERE id=?", (DONE, outcome, detail, time.time(), inbox_id))
 
+    def seen(self, inbox_ids):
+        """The model has these rows now. A row folded into a running turn is
+        claimed at once and handed over only when the running step is over;
+        the chat shows the difference (reading). The first time counts, and
+        a row that is back in the queue meanwhile waits again. A mark lost
+        to a store another process holds costs the chat a time, never the
+        turn."""
+        now = time.time()
+        try:
+            with self._db(LOOK_WAIT_S) as conn:
+                conn.executemany("UPDATE inbox SET seen_at=?"
+                                 " WHERE id=? AND seen_at IS NULL AND state!=?",
+                                 [(now, inbox_id, QUEUED) for inbox_id in inbox_ids])
+        except sqlite3.OperationalError:
+            pass
+
+    def reading(self, user, *, limit=20):
+        """{chat message id: {"state", "at"}} for the newest `limit` chat
+        rows on `user`'s own thread: `waiting` since it was put, `seen`
+        when the model got it, `failed` when it was closed without the
+        model having it. A row closed by a runner that never says when
+        counts as seen from its claim."""
+        with self._db() as conn:
+            rows = conn.execute(
+                "SELECT message_id, state, outcome, created_at, claimed_at, done_at, seen_at"
+                " FROM (SELECT * FROM inbox ORDER BY id DESC LIMIT 500)"
+                " WHERE source='chat' AND message_id IS NOT NULL"
+                " AND lower(thread_id) IN (?, ?) ORDER BY id DESC LIMIT ?",
+                ("operator:" + user.lower(), "person:" + user.lower(), limit)).fetchall()
+        out = {}
+        for message_id, state, outcome, created, claimed, done, seen in rows:
+            if seen is not None:
+                now = {"state": "seen", "at": seen}
+            elif state != DONE:
+                now = {"state": "waiting", "at": created}
+            elif outcome == "failed":
+                now = {"state": "failed", "at": done}
+            else:
+                now = {"state": "seen", "at": claimed or done}
+            out.setdefault(message_id, now)
+        return out
+
     def done_if_queued(self, inbox_id, outcome, detail="", *, body):
         """Close a row only while it is still queued with exactly `body`;
         False otherwise. A close decided on a snapshot (a duplicate
@@ -251,7 +295,7 @@ class Inbox:
         with self._db(wait_s) as conn:
             conn.execute(
                 "UPDATE inbox SET state=?, outcome=NULL, claimant='',"
-                " claimed_at=NULL, done_at=NULL WHERE id=?",
+                " claimed_at=NULL, done_at=NULL, seen_at=NULL WHERE id=?",
                 (QUEUED, inbox_id))
 
     def requeue_claimant(self, claimant):
@@ -259,7 +303,7 @@ class Inbox:
         side session that gave up). Returns how many."""
         with self._db() as conn:
             cur = conn.execute(
-                "UPDATE inbox SET state=?, claimant='', claimed_at=NULL"
+                "UPDATE inbox SET state=?, claimant='', claimed_at=NULL, seen_at=NULL"
                 " WHERE state=? AND claimant=?", (QUEUED, CLAIMED, claimant))
             return cur.rowcount
 
@@ -302,7 +346,7 @@ class Inbox:
         cutoff = time.time() - float(older_than_s)
         with self._db() as conn:
             cur = conn.execute(
-                "UPDATE inbox SET state=?, claimant='', claimed_at=NULL"
+                "UPDATE inbox SET state=?, claimant='', claimed_at=NULL, seen_at=NULL"
                 " WHERE state=? AND claimed_at IS NOT NULL AND claimed_at <= ?",
                 (QUEUED, CLAIMED, cutoff))
             return cur.rowcount

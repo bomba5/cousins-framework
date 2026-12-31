@@ -54,6 +54,13 @@ folded into your running turn), name the thread.[[send| A peer is answered
 with `send`, never with `reply`.]][[meeting| A meeting line is answered with the
 `meeting` tool on your turn only.]]
 
+A message that comes while you work reaches you between two steps, after
+every tool call you had made is over. Answer your operator or a person at
+once, before your next tool call: one or two lines that say what you
+understood and what it changes. Then go on with the work. They cannot see
+that you read it, and they wait. So keep a step short, and start work that
+takes minutes in the background.
+
 [[decision|A choice that is the operator's to make goes into the `decision` tool,
 one question per call with its options and the one you recommend, not only
 into your chat text. Then end the turn: the answer comes back as a turn.]]

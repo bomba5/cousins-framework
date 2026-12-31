@@ -92,6 +92,14 @@ idle and waits for the running turn to end. On that kind the operator's
 urgent path is the interrupt, and a peer's STOP arrives after the turn it
 meant to stop.
 
+Folded is not read yet. The agent CLI gives the model a folded message when
+every tool call of the running step is over. On the `sdk` kind the stream says both
+moments, `folded` and then the message's `user` event; the row's `seen_at` is the
+second one, and the chat shows it as *waiting* and *seen*. A call that runs longer
+than [`background_commands_after_s` or
+`background_tools_after_s`](../configuration.md#agent-runner) moves to the
+background, which ends the step.
+
 | row | while a turn runs |
 |---|---|
 | chat on an `operator:`, `person:`, `peer:` or `channel:` [thread](../glossary.md#thread) | folded into the running turn |

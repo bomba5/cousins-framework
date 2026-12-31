@@ -33,7 +33,9 @@ import tomllib
 from pathlib import Path
 
 from cousin_lib import accounts, delivery
-from cousin_lib.config import CLI_EXTRAS, MissingConfigError, check_cli_extra, cli_extras
+from cousin_lib.config import (BACKGROUND_AFTER, BACKGROUND_AFTER_MAX, CLI_EXTRAS,
+                               MissingConfigError, background_after, check_background_after,
+                               check_cli_extra, cli_extras)
 
 TMUX_LEGACY = "tmux-legacy"
 # The lane whose model change is checked with one smallest model turn before
@@ -107,6 +109,19 @@ SCHEMA = {
     "tools_off": {"type": "tool_list", "lanes": ("sdk",),
                   "hint": "tools of the agent CLI this cousin's sessions start without,"
                           " by name; unset is the install default"},
+    # config.background_after: a slow call must not hold a message back;
+    # unset is config/harness.toml [agent]'s install default (_default)
+    "background_commands_after_s": {
+        "type": "seconds", "lanes": ("sdk",), "min": 0, "max": BACKGROUND_AFTER_MAX,
+        "hint": "a shell command still running after this many seconds moves to the"
+                " background, so a waiting message gets through; 0 leaves it to the CLI,"
+                " which moves one when its timeout runs out (two minutes, or what the"
+                " command asks for); unset is the install default"},
+    "background_tools_after_s": {
+        "type": "seconds", "lanes": ("sdk",), "min": 0, "max": BACKGROUND_AFTER_MAX,
+        "hint": "the same for a call to an MCP tool. 0 for a cousin whose tool waits on"
+                " purpose, such as one that listens for a player; unset is the install"
+                " default"},
     # runner/main.harness_at_start: a harness that is not
     # config/harness.lock.toml's refuses the start instead of warning
     "strict_harness": {"type": "bool", "lanes": ("sdk", "opencode", "tmux"), "default": False,
@@ -252,6 +267,11 @@ def _check_value(key, value, lane, home):
     if key in CLI_EXTRAS:
         try:
             return check_cli_extra(key, value, key)
+        except MissingConfigError as err:
+            raise ValueError(str(err).removeprefix(key).lstrip(": "))
+    if kind == "seconds":
+        try:
+            return check_background_after(value, key)
         except MissingConfigError as err:
             raise ValueError(str(err).removeprefix(key).lstrip(": "))
     if kind == "bool":
@@ -517,6 +537,11 @@ def _default(key, agent, root):
             return cli_extras(root)[key]
         except MissingConfigError:       # the install's file is wrong: its own editor says so
             return CLI_EXTRAS[key]
+    if key in BACKGROUND_AFTER:
+        try:
+            return background_after(root)[key]
+        except MissingConfigError:       # as above
+            return BACKGROUND_AFTER[key]
     if key == "rollover_at_percent":
         from cousin_lib.runner.rollover import ROLLOVER_AT_PERCENT
         return float(ROLLOVER_AT_PERCENT)

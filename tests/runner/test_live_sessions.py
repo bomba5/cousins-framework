@@ -57,7 +57,9 @@ class TestLiveSideSession(HermeticCase):
             (home / sub).mkdir(parents=True)
         (home / "cousin.toml").write_text(
             '[cousin]\nslug = "wren"\nname = "Wren"\n\n[operator]\nname = "Priya"\n\n'
-            '[agent]\nrunner = "sdk"\n\n[agent.sessions]\nperson = "own"\n')
+            # the long command stays in front: the primary must be busy
+            '[agent]\nrunner = "sdk"\nbackground_commands_after_s = 0\n\n'
+            '[agent.sessions]\nperson = "own"\n')
         os.environ["FRAMEWORK_ROOT"] = str(root)
         s = sessions.Sessions(home, kinds=("person",), model=MODEL, idle_timeout_s=180)
         self.addCleanup(lambda: s.stop(timeout=30))

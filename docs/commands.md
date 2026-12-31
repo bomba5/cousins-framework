@@ -294,7 +294,9 @@ after a stop it does not (see
 SIGTERM or SIGINT, then stops the runner with a 30 second timeout
 (`runner.main.STOP_TIMEOUT_S`). `--once`
 exits instead when the inbox is drained and no turn is running, on SIGTERM or
-SIGINT, or when the runner gives up. `--runner sdk|fake|opencode|tmux|embedded` overrides the
+SIGINT, or when the runner gives up. A command that moved to the background
+([`background_commands_after_s`](configuration.md#agent-runner)) ends with the
+session: under `--once` it is lost when the turn ends before it. `--runner sdk|fake|opencode|tmux|embedded` overrides the
 cousin's `[agent] runner`. `--reap-pane` is the `tmux` kind's cleanup: with no
 runner holding the cousin's lock, it kills that cousin's pane (exit 0 whether
 or not one was there) instead of leaving an unsupervised turn running; with a

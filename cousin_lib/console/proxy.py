@@ -34,6 +34,7 @@ import email.utils
 import json
 import pathlib
 import re
+import sqlite3
 import time
 import urllib.error
 import urllib.parse
@@ -254,6 +255,17 @@ def _media_file(cousin, stored):
     return folder, candidate.name
 
 
+def _reading(cousin, user):
+    """Which of `user`'s newest messages the cousin's model has, by message
+    id (Inbox.reading); {} when its inbox does not answer: the history is
+    not held back for it."""
+    from cousin_lib.runner.inbox import Inbox
+    try:
+        return {str(k): v for k, v in Inbox(cousin.home).reading(user).items()}
+    except (OSError, sqlite3.Error):
+        return {}
+
+
 def _annotate(cousin, messages):
     """Project each row's attachment as `{"url", "kind"}`: the inbox
     files named by the message id (its pictures, then its voice
@@ -403,6 +415,8 @@ def register():
         if status == 200 and isinstance(body, dict):
             _annotate(cousin, body.get("messages") or [])
             body["cousin"] = cousin.slug
+            if serves_locally(cousin):
+                body["reading"] = _reading(cousin, q.get("user"))
         return status, body
 
     @router.route("GET", "/api/search")

@@ -702,6 +702,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
   const [pollError, setPollError] = React.useState(null);  // the poll's own, gone with the next good one
   const [loaded, setLoaded] = React.useState(false);
   const [totalCount, setTotalCount] = React.useState(0);
+  const [reading, setReading] = React.useState({});        // message id -> has the cousin read it (#834)
   const scrollerRef = React.useRef(null);
   const atBottomRef = React.useRef(true);
 
@@ -763,6 +764,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
         const d = await r.json();
         if (cancelled) return;
         setPollError(d.error || null);
+        if (!searchActive) setReading(prev => sameReading(prev, d.reading || {}) ? prev : d.reading || {});
         rev = !searchActive && typeof d.rev === "number" ? d.rev : null;
         if (asked && d.reset) {
           // more changed than a poll carries (a whole thread archived):
@@ -1155,6 +1157,8 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
   // chat has stopped refreshing
   const shownError = error && pollError ? `${error} · refresh failed: ${pollError}` : error || pollError;
   const showSecondaryBar = searchActive || !loaded || !!shownError || noUser;
+  // the newest message the cousin wrote: what came after it is unanswered
+  const lastReply = messages.reduce((at, m, i) => (m.type !== "user" ? i : at), -1);
   return (
     <React.Fragment>
       {showSecondaryBar && (
@@ -1202,6 +1206,7 @@ function ChatBody({ cousin, search, setSearch, chatUser, sessionUser, showArchiv
         )}
         {messages.map((m, i) => (
           <ChatBubble
+            reading={i > lastReply && m.type === "user" ? reading[m.id] : null}
             key={m.id || m.timestamp}
             msg={m}
             cousin={c}
@@ -2340,6 +2345,9 @@ function rpModel(events) {
   let turn = null, meta = {}, thinkSince = null;
   // the gate row whose send-back message (a user event) comes next
   let gateRow = null;
+  // messages handed to the running turn that the model has not read yet,
+  // by inbox id: a row where each arrived, until its user event names it
+  const waits = {};
   const newMeta = () => { meta = {}; return meta; };
   (events || []).forEach((ev, i) => {
     const p = ev.payload || {};
@@ -2413,6 +2421,8 @@ function rpModel(events) {
       return;
     }
     if (k === "runner") {
+      // what the old CLI had not read is queued again, for a turn of its own
+      Object.keys(waits).forEach(id => { waits[id].waiting = false; waits[id].again = true; });
       // a new runner is a new CLI: the old one's tasks went with it
       Object.keys(strip.tasks).forEach(id => {
         const t = strip.tasks[id];
@@ -2454,6 +2464,12 @@ function rpModel(events) {
         strip.session = { model: p.model || null, auth: p.apiKeySource == null ? null : (p.apiKeySource === "none" ? "your login" : "API key (" + p.apiKeySource + ")") };
         return;
       case "turn_start":
+        (p.inbox_ids || []).forEach(id => {
+          // never read in the turn it was handed to: this turn is its own
+          const at = waits[id] ? rows.indexOf(waits[id]) : -1;
+          if (at >= 0) rows.splice(at, 1);
+          delete waits[id];
+        });
         turn = { t: "turn", key, ev, thread: p.thread_id || null, bodies: p.bodies || [], user: null, recall: null, meta: newMeta() };
         recalls = [];
         rows.push(turn);
@@ -2464,13 +2480,37 @@ function rpModel(events) {
         rows.push(gateRow);
         return;
       }
-      case "user":
+      case "folded": {
+        const row = { t: "turn", mid: true, key, ev, thread: null, bodies: [], user: String(p.text || ""), recall: null,
+                      from: p.thread_id, since: ts, waiting: true, seen: null };
+        waits[p.inbox_id] = row;
+        rows.push(row);
+        return;
+      }
+      case "user": {
+        // a message the model takes in now: its row stays where it arrived,
+        // marked, and a line says where the model read it
+        const ids = (p.echoes || [p.echo_of]).filter(id => waits[id]);
+        if (ids.length) {
+          ids.forEach(id => {
+            const row = waits[id];
+            delete waits[id];
+            row.waiting = row.again = false;
+            row.seen = ts;
+            if (ids.length === 1) row.user = String(p.text || "");
+            row.recall = recalls.shift() || null;
+            if (rows[rows.length - 1] !== row)
+              rows.push({ t: "line", key: key + ":" + id, ev, cls: "rp-dim", text: "reads the message of " + rpTurnHead(row).head });
+          });
+          return;
+        }
         // a gate's send-back is the gate's text, not a message: onto its row
         if (lastGate) { lastGate.detail = (lastGate.detail ? lastGate.detail + "\n" : "") + String(p.text || ""); return; }
         if (turn && turn.user == null) { turn.user = String(p.text || ""); return; }
         // a message folded into the running turn: its own divider
         rows.push({ t: "turn", mid: true, key, ev, thread: null, bodies: [], user: String(p.text || ""), recall: recalls.shift() || null });
         return;
+      }
       case "recall":
         if (!turn) return;
         if (turn.user == null && turn.recall == null) turn.recall = p;
@@ -2539,6 +2579,10 @@ function rpModel(events) {
       case "result":
         meta.result = p;
         strip.turns += 1;
+        // not read in this turn: closed with it, or back in the queue for a
+        // turn of its own (a usage limit, a lost login)
+        (p.inbox_ids || []).filter(id => waits[id]).forEach(id => { waits[id].waiting = false; delete waits[id]; });
+        (p.requeued || []).filter(id => waits[id]).forEach(id => { waits[id].waiting = false; waits[id].again = true; });
         rows.push({ t: "footer", key, ev, meta });
         return;
     }
@@ -2669,6 +2713,12 @@ function rpFooterParts(meta) {
 
 // A turn's divider: the envelope's first line and the start of the message,
 // without the line that quotes the message it answers (chat_api.quoted).
+// "09:48" on this device's clock for a stream time (seconds).
+function rpClock(ts, secs) {
+  const d = new Date(ts * 1000), two = (n) => String(n).padStart(2, "0");
+  return two(d.getHours()) + ":" + two(d.getMinutes()) + (secs ? ":" + two(d.getSeconds()) : "");
+}
+
 function rpTurnHead(turn) {
   const src = turn.user != null ? turn.user : String((turn.bodies || [])[0] || "");
   const lines = src.split("\n");
@@ -2677,9 +2727,14 @@ function rpTurnHead(turn) {
   if (/^\[[^\]]+\]/.test(lines[0] || "")) {
     title = lines[0];
     rest = lines.slice(/^\[in reply to #/.test(lines[1] || "") ? 2 : 1).join("\n");
-    // "[operator:x] chat from x at 2026-09-25 09:48 UTC" reads as "x 09:48"
-    const m = /^\[[^\]]+\]\s+\S+\s+from\s+(.+?)\s+at\s+\d{4}-\d{2}-\d{2}[ T](\d{2}:\d{2})/.exec(title);
-    head = m ? m[1] + " " + m[2] : title;
+    // "[operator:x] chat from x at 2026-09-25 09:48 UTC" reads as "x" and
+    // that time on this device's clock, as the chat beside it shows it
+    const m = /^\[[^\]]+\]\s+\S+\s+from\s+(.+?)\s+at\s+(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})( UTC)?/.exec(title);
+    head = m ? m[1] + " " + (m[4] ? rpClock(Date.parse(m[2] + "T" + m[3] + "Z") / 1000) : m[3]) : title;
+  } else if (turn.since != null) {
+    // a message still waiting is its body alone: who and when come beside it
+    head = String(turn.from || "").replace(/^[^:]*:/, "") + " " + rpClock(turn.since);
+    title = head;
   }
   return { head: rpCut(head, 90), title, snippet: rpCut(rest.replace(/\s+/g, " ").trim(), 110), full: src };
 }
@@ -2966,6 +3021,9 @@ function RpRow({ row, now, activeTool, slug }) {
         <details className={"rp-turn" + (row.mid ? " mid" : "")}>
           <summary title={h.title || undefined}>
             <span className="rp-turn-head">{h.head || "turn"}</span>
+            {row.waiting && <span className="rp-chip is-warn" title="handed to the running turn: the cousin reads it when its running step is over">waiting {rpElapsed(Math.max(0, now / 1000 - row.since))}</span>}
+            {row.again && <span className="rp-chip is-warn" title="the cousin did not read it in this turn: it comes again as a turn of its own">not read yet</span>}
+            {row.seen != null && <span className="rp-chip" title={"arrived " + rpClock(row.since, true) + ", read " + rpClock(row.seen, true)}>seen after {rpElapsed(Math.max(0, row.seen - row.since))}</span>}
             {hits > 0 && <span className="rp-chip rp-recall-chip" title={rpRecallTitle(rc) + " (open to see them)"}>recall {hits}</span>}
             <span className="rp-turn-snip">{h.snippet}</span>
           </summary>
@@ -3203,13 +3261,29 @@ function placeTouchMenu(anchor, h, viewH, touchY) {
   return touchY > viewH / 2 ? gap : Math.max(gap, viewH - gap - h);
 }
 
+// What a sent message is waiting for, beside its time: shown until the
+// cousin answers. `waiting` is stored and not read yet, `seen` is read.
+function ReadMark({ reading }) {
+  if (!reading) return null;
+  if (reading.state === "waiting")
+    return <span className="chat-read is-waiting" title="the cousin reads it when its running step is over"><span className="rp-spin" />waiting</span>;
+  if (reading.state === "seen")
+    return <span className="chat-read is-seen" title={"the cousin read it at " + rpClock(reading.at, true)}>✓ seen</span>;
+  return <span className="chat-read is-failed">not delivered</span>;
+}
+
+function sameReading(a, b) {
+  const ka = Object.keys(a), kb = Object.keys(b);
+  return ka.length === kb.length && ka.every(k => b[k] && b[k].state === a[k].state && b[k].at === a[k].at);
+}
+
 // An attachment is a file the cousin's chat server wrote (the inbox) or a
 // generated asset; the console projects it as `attachment: {url, kind}`
 // on the message, and a message with several files (pictures, a voice
 // message) as `attachments` too. attachmentsMedia (media.jsx) resolves
 // them, a `data:` image echo included, and InlineMedia renders each by
 // kind: several pictures sit in a row that wraps.
-function ChatBubble({ msg, cousin, search, isLast, onReply, chatUser, mediaShown, onOpenMedia }) {
+function ChatBubble({ msg, reading, cousin, search, isLast, onReply, chatUser, mediaShown, onOpenMedia }) {
   const isUser = msg.type === "user";
   // Parse incoming reply_to. The server stores it as a JSON string when the
   // sender provided a dict; older rows may already be objects.
@@ -3516,6 +3590,7 @@ function ChatBubble({ msg, cousin, search, isLast, onReply, chatUser, mediaShown
         <div ref={divRef} className="chat-md" dangerouslySetInnerHTML={{ __html: rendered }} />
         <div className="chat-meta">
           {copied && <span className="chat-copied">{copied}</span>}
+          <ReadMark reading={reading} />
           {fmtShortTime(msg.timestamp)}
         </div>
       </div>
@@ -3645,4 +3720,4 @@ function fmtShortTime(ts) {
   } catch (e) { return ""; }
 }
 
-Object.assign(window, { ChatView, ChatBubble, PaneView, RunnerPaneView, rpModel, rpCompact, runnerEventLine, runnerEventBody, paneLiveness, runnerFleetKey, renderMarkdown, resolveChatUser, groupReactions });
+Object.assign(window, { ChatView, ChatBubble, ReadMark, sameReading, PaneView, RunnerPaneView, rpModel, rpCompact, runnerEventLine, runnerEventBody, paneLiveness, runnerFleetKey, renderMarkdown, resolveChatUser, groupReactions });

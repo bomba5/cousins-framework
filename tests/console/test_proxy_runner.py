@@ -71,6 +71,21 @@ class RunnerProxyCase(unittest.TestCase):
             server.stop()
 
 
+class TestReading(RunnerProxyCase):
+    def test_the_history_says_which_message_the_cousin_has_read(self):
+        self._toml(_closed_port(), runner="fake")
+        sent = [self._post("/api/chat/send", cousin="testa", user="Priya", message=m)[1]["id"]
+                for m in ("one", "two")]
+        inbox = Inbox(self.home)
+        inbox.seen([inbox.claim()[0]["id"]])
+        _, body = self._get("/api/messages", cousin="testa", user="Priya")
+        self.assertEqual({k: v["state"] for k, v in body["reading"].items()},
+                         {str(sent[0]): "seen", str(sent[1]): "waiting"})
+        # a poll for changes carries it too: being read changes no message
+        _, body = self._get("/api/messages", cousin="testa", user="Priya", changed=body["rev"])
+        self.assertEqual((body["messages"], len(body["reading"])), ([], 2))
+
+
 class TestParity(RunnerProxyCase):
     def test_every_read_answers_the_chat_servers_body(self):
         def calls():
@@ -86,6 +101,8 @@ class TestParity(RunnerProxyCase):
                  self._get("/api/messages", cousin="testa", user="Priya", limit="1"),
                  self._get("/api/search", cousin="testa", q="quokka"),
                  self._get("/api/messages", cousin="testa", user="Priya", limit="ten"))
+        for _, body in local[:2]:       # a chat server on another machine has no inbox to ask
+            self.assertEqual(body.pop("reading"), {})
         self.assertEqual(local, via_server)
         self.assertEqual(local[3], (400, {"error": "limit must be an integer"}))
 

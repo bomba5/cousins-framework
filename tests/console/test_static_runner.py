@@ -6,6 +6,7 @@ day and the daily cost cap. The routes it
 calls are the spec's (the chat module's own test checks every route
 against docs/reference/console-api.md)."""
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -506,9 +507,9 @@ class TestRunnerPaneFolded(unittest.TestCase):
         self.src = self.chat[self.chat.index("function runnerEventLine("):
                              self.chat.index("function RunnerPaneView(")]
 
-    def run_node(self, body):
+    def run_node(self, body, tz="UTC"):
         out = subprocess.run(["node", "-e", self.src + body], capture_output=True,
-                             text=True, timeout=30)
+                             text=True, timeout=30, env=dict(os.environ, TZ=tz))
         self.assertEqual(out.returncode, 0, out.stderr)
         return json.loads(out.stdout)
 
@@ -701,6 +702,68 @@ const m = rpModel([
 process.stdout.write(JSON.stringify(m.rows.map(r => [r.t + (r.mid ? ":mid" : ""), r.recall && r.recall.hits])));""")
         self.assertEqual(got, [["turn", 3], ["turn:mid", 5], ["turn:mid", 0],
                                ["turn", None], ["turn:mid", 2]])
+
+    WAITING = """
+const E = (seq, kind, payload) => ({seq, ts: 1790502000 + seq, kind, payload});
+const evs = [
+  E(1, "turn_start", {inbox_ids: [4], bodies: ["a"]}), E(2, "user", {text: "a", echo_of: 4}),
+  E(3, "tool", {id: "t1", name: "Bash", input: {command: "sleep 20"}}),
+  E(5, "folded", {inbox_id: 5, thread_id: "operator:jo", text: "and this?"}),
+  E(6, "tool", {id: "t2", name: "Bash", input: {command: "ls"}}),
+  E(20, "tool_result", {tool_use_id: "t1", text: "ok"}), E(21, "tool_result", {tool_use_id: "t2", text: "ok"}),
+];
+const read = [E(22, "recall", {hits: 2}),
+              E(22, "user", {text: "[operator:jo] chat from jo at 2026-09-27 09:40 UTC\\n\\nand this?", echo_of: 5}),
+              E(23, "text", {text: "yes"})];
+const show = (m) => m.rows.map(r => [r.t, !!r.waiting, !!r.again, r.seen && r.seen - r.since,
+                                     r.t === "turn" ? rpTurnHead(r).head : r.text || null]);
+"""
+
+    def test_a_waiting_message_stands_where_it_arrived_until_it_is_read(self):
+        got = self.run_node(self.WAITING + """
+const m = rpModel(evs.concat(read));
+process.stdout.write(JSON.stringify({before: show(rpModel(evs)), after: show(m), recall: m.rows[2].recall.hits,
+  full: rpTurnHead(m.rows[2]).snippet}));""", tz="Europe/Copenhagen")
+        self.assertEqual(got["before"], [["turn", False, False, None, ""],
+                                         ["tool", False, False, None, None],
+                                         ["turn", True, False, None, "jo 11:40"],
+                                         ["tool", False, False, None, None]])
+        self.assertEqual(got["after"], [["turn", False, False, None, ""],
+                                        ["tool", False, False, None, None],
+                                        ["turn", False, False, 17, "jo 11:40"],
+                                        ["tool", False, False, None, None],
+                                        ["line", False, False, None, "reads the message of jo 11:40"],
+                                        ["text", False, False, None, None]])
+        self.assertEqual((got["recall"], got["full"]), (2, "and this?"))
+
+    def test_a_message_the_turn_never_read_moves_to_its_own_turn(self):
+        got = self.run_node(self.WAITING + """
+const again = evs.concat([E(30, "runner", {kind: "sdk"})]);
+process.stdout.write(JSON.stringify([show(rpModel(again))[2],
+  rpModel(again.concat([E(31, "turn_start", {inbox_ids: [5], bodies: ["and this?"]})])).rows.map(r => r.t + (r.mid ? ":mid" : ""))]));""")
+        self.assertEqual(got[0], ["turn", False, True, None, "jo 09:40"])
+        self.assertEqual(got[1], ["turn", "tool", "tool", "boot", "turn"])
+
+    def test_a_message_the_turn_ended_without_reading_stops_waiting(self):
+        """Closed with the turn it shows no mark; back in the queue it says so."""
+        got = self.run_node(self.WAITING + """
+const end = (p) => show(rpModel(evs.concat([E(30, "result", {is_error: true, inbox_ids: [], ...p})])))[2];
+process.stdout.write(JSON.stringify([end({inbox_ids: [5]}), end({requeued: [5]}), end({})]));""")
+        self.assertEqual([g[1:3] for g in got], [[False, False], [False, True], [True, False]])
+
+    def test_the_chat_says_waiting_then_seen(self):
+        """Only on what the cousin has not answered yet."""
+        self.assertIn('reading={i > lastReply && m.type === "user" ? reading[m.id] : null}', self.chat)
+        self.assertIn("<ReadMark reading={reading} />", self.chat)
+        mark = self.chat[self.chat.index("function ReadMark("):self.chat.index("function sameReading(")]
+        for word in ("waiting</span>", "✓ seen</span>", "not delivered"):
+            self.assertIn(word, mark)
+        same = self.chat[self.chat.index("function sameReading("):self.chat.index("function ChatBubble(")]
+        out = subprocess.run(["node", "-e", same + """
+const w = {"5": {state: "waiting", at: 1}}, s = {"5": {state: "seen", at: 2}};
+process.stdout.write(JSON.stringify([sameReading(w, {"5": {state: "waiting", at: 1}}), sameReading(w, s), sameReading(w, {}), sameReading({}, {})]));"""],
+                             capture_output=True, text=True, timeout=30)
+        self.assertEqual(json.loads(out.stdout), [True, False, False, True], out.stderr)
 
     def test_every_runner_kind_has_a_row_or_a_home(self):
         """The kinds the runners emit that are not turn content (auth,
